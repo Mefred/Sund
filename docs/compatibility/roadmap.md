@@ -1,31 +1,36 @@
 # Compatibility & Development Roadmap
 
-## Phase 1 (this session) — Foundation ✅
+## Phase 1 — Foundation ✅
 
 * Deterministic engine, fabric, wire formats, IPv4/ARP/ICMP, switching.
 * PC/Switch/Router models; IOS CLI subset; `.sund` format; headless CLI.
 * Milestones: two PCs ping through a switch ✅; cross-subnet ping through
-  a router ✅; ~60 tests; benchmarks established.
+  a router ✅; benchmarks established.
 
-## Phase 2 — Interop foundations (next)
+## Phase 2 — Interop foundations (in progress)
 
-1. **Packet Tracer loader RE**: locate the `.pkt` open path via Zword
-   (strings → callers → decryption). Deliver: container reader + honest
-   import report v2.
-2. **CLI corpus comparison**: harvest PT's IOS responses (controlled
+1. **Packet Tracer loader RE** ✅: full `.pkt` transport confirmed
+   (Twofish-EAX + XOR + `qCompress` + XML) and validated against shipped
+   samples; `sund inspect` reports decoded XML metadata honestly.
+2. **Partial PT topology import** ✅ (current milestone): decrypted XML is
+   parsed into a conservative PC/switch/router subset with per-item
+   diagnostics, config filtering, and `sund import` → `.sund`. See
+   `pkt-import.md` for exactly what is and is not mapped.
+3. **CLI corpus comparison** 📋: harvest PT's IOS responses (controlled
    observation) and align our error/help text.
-3. **STP (802.1D)**: makes multi-switch topologies safe; prerequisite for
-   realistic labs.
-4. **TCP/UDP stacks + DHCP + DNS**: real transport, server devices.
-5. **Performance pass**: release-build profiling, allocator tuning,
+4. **STP (802.1D)** 📋: makes multi-switch topologies safe; prerequisite
+   for realistic labs.
+5. **TCP/UDP stacks + DHCP + DNS** 📋: real transport, server devices.
+6. **Performance pass** 📋: release-build profiling, allocator tuning,
    snapshot-on-write for GUI undo.
 
 ## Phase 3 — Depth
 
 * OSPF (single area first), RSTP, EtherChannel, IPv6/ND, ACLs.
 * L3 switch, server devices, activity evaluation v2 against real state.
-* PT topology import for supported features; compatibility regression
-  suite with independently created fixtures.
+* Broaden PT topology import (additional devices/features) only where the
+  native simulation can represent them; compatibility regression suite
+  with independently created fixtures.
 
 ## Phase 4 — Frontend maturity
 

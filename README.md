@@ -37,7 +37,7 @@ connectivity checks.
 | `sund-devices` | Device kernels (IPv4 host/router, L2 switch) and device models |
 | `sund-ios` | Independent Cisco IOS-compatible command interpreter |
 | `sund-topology` | Declarative topologies and the versioned `.sund` file format |
-| `sund-compat` | Packet Tracer file inspection (honest reporting; import in progress) |
+| `sund-compat` | Packet Tracer container decoding and partial XML topology import (honest diagnostics) |
 | `sund-activity` | Activity/assessment model evaluated against real simulation state |
 | `sund-cli` | Headless runner, demos, console, benchmarks |
 | `sund-gui` | GPUI-based topology editor (in development) |
@@ -51,7 +51,10 @@ scenarios replay bit-identically.
 cargo run -p sund-cli -- demo two-pcs        # two PCs through a switch
 cargo run -p sund-cli -- demo two-subnets    # two subnets through a router
 cargo run -p sund-cli -- bench               # scheduler + fabric benchmarks
-cargo run -p sund-cli -- console fixtures/two-pcs.sund PC0
+cargo run -p sund-cli -- inspect lab.pkt      # decrypt and inspect a PT save
+cargo run -p sund-cli -- import lab.pkt lab.sund  # partial, with diagnostics
+cargo run -p sund-cli -- console lab.sund Router0 # imported device CLI
+cargo run -p sund-cli -- ping lab.sund --from Router0 --to 10.0.0.2
 cargo test --workspace                       # full test suite
 ```
 

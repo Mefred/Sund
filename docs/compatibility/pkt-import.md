@@ -16,6 +16,18 @@ Not supported: `.pkz` ZIP containers (reported), and `.pkt` variants whose
 EAX tag does not validate under the confirmed parameters (reported as a
 decode error; no guessing).
 
+## Usage
+
+```sh
+sund inspect lab.pkt                 # decoded XML metadata, counts, notes
+sund import lab.pkt lab.sund         # writes topology after a build check
+sund ping lab.sund --from R0 --to 10.0.0.2
+```
+
+The importer refuses to write output if decoded XML cannot be parsed or if
+the resulting topology fails the normal `TopologySpec::build()` validation.
+Warnings and info notes are printed but do not block writing; errors do.
+
 ## Mapped
 
 | PT concept | Sund mapping | Notes |
