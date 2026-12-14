@@ -150,6 +150,11 @@ impl DnsZone {
         self.records.get(&canonical(name)).cloned()
     }
 
+    /// Removes all `A` records for a name. Returns true if any existed.
+    pub fn remove(&mut self, name: &str) -> bool {
+        self.records.remove(&canonical(name)).is_some()
+    }
+
     /// Number of distinct names in the zone.
     pub fn len(&self) -> usize {
         self.records.len()
@@ -225,7 +230,10 @@ mod tests {
         assert_eq!(zone.len(), 1);
         assert_eq!(zone.resolve("PC0.EXAMPLE"), Some(vec![ip(10), ip(11)]));
         assert_eq!(zone.resolve("other"), None);
-        assert_eq!(zone.entries(), vec![("pc0.example".to_string(), vec![ip(10), ip(11)])]);
+        assert_eq!(
+            zone.entries(),
+            vec![("pc0.example".to_string(), vec![ip(10), ip(11)])]
+        );
     }
 
     #[test]
@@ -233,5 +241,14 @@ mod tests {
         let mut zone = DnsZone::new();
         assert!(zone.insert("", ip(1)).is_err());
         assert!(zone.insert("a..b", ip(1)).is_err());
+    }
+
+    #[test]
+    fn records_can_be_removed() {
+        let mut zone = DnsZone::new();
+        zone.insert("a.local", ip(1)).unwrap();
+        assert!(zone.remove("A.LOCAL."));
+        assert!(!zone.remove("a.local"));
+        assert!(zone.is_empty());
     }
 }

@@ -59,10 +59,15 @@ are noted where known.
   * egress interface down → Destination Unreachable (host unreachable);
   * datagram > egress MTU → dropped, logged (no fragmentation; documented
     gap — "fragmentation needed" ICMP is planned with PMTUD work).
-* Hosts: deliver only to own addresses; non-IP or foreign frames ignored.
-* UDP/TCP delivered locally: no transport stack yet; a TCP/UDP datagram
-  addressed to us earns an ICMP Port Unreachable (honest on the wire,
-  visible in packet inspection).
+* Hosts: deliver only to own addresses; limited broadcast
+  (`255.255.255.255`) is also delivered locally to UDP services and is
+  never forwarded.
+* UDP: datagrams are decoded and the checksum is verified using the IP
+  source/destination. Known service ports (67/68 DHCP, 53 DNS) and active
+  client source ports are dispatched; unknown UDP/TCP ports still earn an
+  ICMP Port Unreachable (honest on the wire, visible in packet
+  inspection).
+* TCP: no connection stack yet; datagrams earn an ICMP Port Unreachable.
 
 ## 5. ICMP (RFC 792)
 
@@ -81,7 +86,42 @@ are noted where known.
   Verified with mixed connected+static tables.
 * PCs use a default gateway (static default route).
 
-## 7. Packet Tracer behavioral notes (observed)
+## 7. DHCPv4 and DNS applications
+
+These applications live on the shared IPv4 stack, so a router can be both
+the L3 gateway and the DHCP/DNS server. There is no separate server device
+model yet.
+
+### DHCPv4 (RFC 2131 subset)
+
+* Client starts on an administratively up but unnumbered interface with
+  source `0.0.0.0`, destination `255.255.255.255`, and L2 broadcast.
+* Full DISCOVER → OFFER → REQUEST → ACK exchange is implemented on the
+  wire; OFFER/REQUEST include requested IP and server identifier. NAK is
+  handled as a failed attempt.
+* Client retries a bounded number of times at 2 s virtual time and then
+  records a failure; no renewal/expiration timers are scheduled, so the
+  simulation still reaches quiescence. Lease expiry is lazy in the server
+  pool.
+* On ACK the client applies the address and mask, installs the advertised
+  default router as a static default route, and records DNS servers.
+* Server pools advertise network/mask, default router, DNS servers, and
+  lease time. DISCOVER reserves idempotently, REQUEST commits the binding,
+  and RELEASE/DECLINE remove it. Pool generation skips the server's own
+  interface addresses in the subnet.
+
+### DNS (UDP/53, `A` records)
+
+* Clients send one UDP query with a deterministic transaction ID and a
+  deterministic local source port, then wait up to 2 s virtual time.
+* Servers answer from a static authoritative zone with `A` records, or
+  return NXDOMAIN for unknown names in the class/type form used by the
+  query. A stack with an empty zone silently ignores queries.
+* Responses are correlated by transaction ID, source port, and echoed
+  question; malformed/mismatched responses are ignored. Timeouts and
+  NXDOMAIN are recorded as explicit outcomes.
+
+## 8. Packet Tracer behavioral notes (observed)
 
 * Packet Tracer's ping (5 probes, 2 s interval, 2 s timeout) matches our
   IOS profile; its PC ping uses the Windows output format, which Sund
@@ -101,6 +141,10 @@ are noted where known.
 | Cross-subnet ping via router + TTL decrement | `tests/two_subnets_through_router.rs` |
 | No route → ICMP unreachable per probe | same file |
 | Longest-prefix with static + connected | same file |
+| DHCP DORA through a switch, pool commit, MAC learning | `sund-devices/tests/dhcp_dns_through_switch.rs` |
+| DNS A resolution, NXDOMAIN, server timeout | same file |
+| Failed DHCP still reaches quiescence | same file |
+| DHCP/DNS console setup and running-config round-trip | `sund-ios/tests/dhcp_dns_cli.rs` |
 | Wire formats & checksums | `sund-packet` unit tests |
 | Scheduler ordering/cancel/snapshot | `sund-core` unit tests |
 | Fabric timing/queueing/snapshot/disconnect | `sund-sim` unit tests |

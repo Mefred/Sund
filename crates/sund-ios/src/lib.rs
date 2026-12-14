@@ -44,6 +44,9 @@ pub mod handlers {
     pub const TERMINAL_LENGTH: u16 = 26;
     pub const IPCONFIG: u16 = 27;
     pub const ARP_PC: u16 = 28;
+    pub const SHOW_DHCP_BINDING: u16 = 29;
+    pub const SHOW_IP_HOST: u16 = 30;
+    pub const NSLOOKUP: u16 = 31;
 
     // Config
     pub const CONF_TERM: u16 = 40;
@@ -60,6 +63,10 @@ pub mod handlers {
     pub const VLAN: u16 = 51;
     pub const NO_VLAN: u16 = 52;
     pub const DO: u16 = 53;
+    pub const IP_DHCP_POOL: u16 = 54;
+    pub const NO_IP_DHCP_POOL: u16 = 55;
+    pub const IP_HOST: u16 = 56;
+    pub const NO_IP_HOST: u16 = 57;
 
     // Interface config
     pub const IF_IP_ADDRESS: u16 = 60;
@@ -74,6 +81,12 @@ pub mod handlers {
     pub const SW_ACCESS_VLAN: u16 = 71;
     pub const SW_TRUNK_ALLOWED: u16 = 72;
     pub const SW_TRUNK_NATIVE: u16 = 73;
+
+    // DHCP pool config
+    pub const POOL_NETWORK: u16 = 74;
+    pub const POOL_DEFAULT_ROUTER: u16 = 75;
+    pub const POOL_DNS_SERVER: u16 = 76;
+    pub const POOL_LEASE: u16 = 77;
 
     // Line config
     pub const LINE_PASSWORD: u16 = 80;

@@ -13,6 +13,7 @@ commands mutate it, and `ping` actually runs the simulation.
 | Privileged EXEC | `NAME#` | `enable` |
 | Global config | `NAME(config)#` | `configure terminal` |
 | Interface config | `NAME(config-if)#` | `interface NAME` |
+| DHCP pool config | `NAME(config-dhcp)#` | `ip dhcp pool NAME` (router) |
 | Line config | `NAME(config-line)#` | `line console 0` |
 | VLAN config | `NAME(config-vlan)#` | `vlan ID` |
 | PC console | `NAME>` | session start (PCs) |
@@ -41,7 +42,8 @@ to privileged EXEC; `do CMD` runs an EXEC command from config modes.
 `show interfaces [IF]`, `show ip interface brief`, `show running-config`
 (priv), `show startup-config` (priv), `show ip route` (router),
 `show arp`/`show ip arp` (router/PC), `show mac address-table` (switch,
-both hyphenations), `show vlan brief` (switch), `ping ADDR`,
+both hyphenations), `show vlan brief` (switch),
+`show ip dhcp binding` (router), `show ip host table` (router), `ping ADDR`,
 `terminal length N` (accepted, no paging), `write [memory]` (priv),
 `copy running-config startup-config` (priv), `erase startup-config` (priv),
 `reload` (priv).
@@ -50,6 +52,8 @@ both hyphenations), `show vlan brief` (switch), `ping ADDR`,
 `hostname NAME`, `enable secret PW`, `enable password PW`,
 `no enable secret|password`, `ip route DST MASK NEXT` (next hop address or
 outgoing interface), `no ip route DST MASK`, `interface IF`,
+`ip dhcp pool NAME` (router), `no ip dhcp pool NAME` (router),
+`ip host NAME ADDR` (router), `no ip host NAME` (router),
 `line console 0`, `vlan ID` (switch), `no vlan ID` (switch), `end`,
 `exit`, `do CMD`.
 
@@ -61,6 +65,12 @@ switch: `switchport mode access|trunk`,
 `switchport access vlan ID`, `switchport trunk allowed vlan
 all|LIST|add LIST|remove LIST`, `switchport trunk native vlan ID`.
 
+**DHCP pool config (router)**: `network ADDR MASK`,
+`default-router ADDR`, `dns-server ADDR`, `lease DAYS [HOURS [MINUTES]]`.
+The pool skips the router's own configured interface addresses in the
+configured subnet. One pool per stack is supported; the pool name is
+cosmetic metadata for `show running-config`.
+
 **Line config**: `password PW`, `login`, `no login`,
 `exec-timeout MIN` (accepted), `no exec-timeout`.
 
@@ -68,8 +78,15 @@ all|LIST|add LIST|remove LIST`, `switchport trunk native vlan ID`.
 
 **PC console** (Packet Tracer-style)
 `ipconfig [/all]`, `ipconfig /ip ADDR MASK [/gw GW]`, `ipconfig /dg GW`,
-`ipconfig /dns ADDR`, `ping ADDR` (Windows-format output), `arp [-a]`,
+`ipconfig /dns ADDR`, `ipconfig /dhcp`, `nslookup NAME [SERVER]`,
+`ping ADDR` (Windows-format output), `arp [-a]`,
 `show interfaces`.
+
+`ipconfig /dhcp` performs a complete DISCOVER/OFFER/REQUEST/ACK exchange
+against the configured DHCP pool, applies the lease to the interface,
+installs a default route, and records the first advertised DNS server.
+`nslookup` sends a real UDP/53 query; the default server is the PC's
+configured DNS server, or `SERVER` can override it.
 
 ## 4. Ping behavior
 
@@ -113,4 +130,6 @@ all|LIST|add LIST|remove LIST`, `switchport trunk native vlan ID`.
   strict IPv4 parsing (`sund-ios` unit tests).
 * PC console: `ipconfig` address + gateway application, invalid-address
   error (`tests/pc_ipconfig.rs`).
+* DHCP/DNS through the console: pool setup, `ipconfig /dhcp`, `nslookup`,
+  and running-config round-trip (`tests/dhcp_dns_cli.rs`).
 * Topology loading via the CLI path (`sund-topology` tests).

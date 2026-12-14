@@ -22,6 +22,8 @@ decode error; no guessing).
 sund inspect lab.pkt                 # decoded XML metadata, counts, notes
 sund import lab.pkt lab.sund         # writes topology after a build check
 sund ping lab.sund --from R0 --to 10.0.0.2
+sund dhcp lab.sund --from PC0
+sund nslookup lab.sund --from PC0 --name host.example --server A.B.C.D
 ```
 
 The importer refuses to write output if decoded XML cannot be parsed or if
@@ -32,7 +34,7 @@ Warnings and info notes are printed but do not block writing; errors do.
 
 | PT concept | Sund mapping | Notes |
 |---|---|---|
-| `PC-PT` / `Server-PT` / `Laptop-PT` hosts | `pc` node | Server services are not modelled; imported as a plain host. Static IP/mask/gateway from the port become `ipconfig /ip ... /gw ...`. DHCP is not imported. |
+| `PC-PT` / `Server-PT` / `Laptop-PT` hosts | `pc` node | Imported as a plain host. Static IP/mask/gateway from the port become `ipconfig /ip ... /gw ...`. PT server-service definitions and DHCP client config are not imported. |
 | 2960/2950-style switches | `switch` (`Switch2960`) | Port count inferred from model name (`2960-24TT` → 24+2). Unsupported port naming causes the device to be skipped. |
 | ISR routers (1841/1941/2811/2901/2911…) | `router` (`RouterPorts`) | FastEthernet/GigabitEthernet/Serial layout inferred from model + referenced ports; only two-level `Fa/Gi x/y` and `Serial0/0/x` are modelled. |
 | Copper/serial links | `LinkSpec` | Endpoints resolved by numeric index (6.x) or `save-ref-id` (9.x). Links to unsupported devices/ports are skipped with diagnostics. |
@@ -44,7 +46,9 @@ Warnings and info notes are printed but do not block writing; errors do.
 - Multilayer switches, access points, wireless, controllers, IoT, power,
   coaxial/media devices.
 - Three-level interface names (`GigabitEthernet0/0/0`, etc.).
-- DHCP/SLAAC client configuration, server services.
+- DHCP/SLAAC client configuration and PT server-service definitions
+  (Sund currently offers DHCP/DNS service capability through router stacks,
+  but this importer does not synthesize it from PT service tables).
 - Routing protocols, ACLs/NAT, crypto, VTY/console line details, banners,
   spanning-tree tuning, and other IOS features not in Sund's CLI model.
 - PT activity/assessment data (`.pka` scoring), physical workspace layout,

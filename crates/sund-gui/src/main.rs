@@ -950,6 +950,7 @@ impl SundApp {
             .map(|s| match s.mode() {
                 Mode::GlobalConfig => "(config)# ".to_string(),
                 Mode::IfConfig(_) => "(config-if)# ".to_string(),
+                Mode::DhcpPoolConfig => "(config-dhcp)# ".to_string(),
                 Mode::LineConfig => "(config-line)# ".to_string(),
                 Mode::VlanConfig(_) => "(config-vlan)# ".to_string(),
                 Mode::PrivExec => "# ".to_string(),

@@ -17,20 +17,28 @@
 //!   datagram, per RFC 792.
 
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use sund_core::SimTime;
+use sund_packet::MacAddr;
 use sund_packet::arp::ArpPacket;
-use sund_packet::ethernet::{EtherType, Frame, DEFAULT_MTU};
+use sund_packet::dhcp::{
+    DHCP_CLIENT_PORT, DHCP_SERVER_PORT, DhcpMessage, DhcpOption, MessageType, Op,
+};
+use sund_packet::dns::{CLASS_IN, DNS_PORT, DnsMessage, DnsRecord, TYPE_A};
+use sund_packet::ethernet::{DEFAULT_MTU, EtherType, Frame};
 use sund_packet::icmp::{
-    Icmpv4, CODE_HOST_UNREACHABLE, CODE_NET_UNREACHABLE, CODE_PORT_UNREACHABLE,
-    CODE_TTL_EXPIRED, TYPE_DEST_UNREACHABLE, TYPE_ECHO_REPLY, TYPE_ECHO_REQUEST,
-    TYPE_TIME_EXCEEDED,
+    CODE_HOST_UNREACHABLE, CODE_NET_UNREACHABLE, CODE_PORT_UNREACHABLE, CODE_TTL_EXPIRED, Icmpv4,
+    TYPE_DEST_UNREACHABLE, TYPE_ECHO_REPLY, TYPE_ECHO_REQUEST, TYPE_TIME_EXCEEDED,
 };
 use sund_packet::ipv4::{Ipv4Packet, Ipv4Protocol};
 use sund_packet::mac::BROADCAST;
-use sund_packet::MacAddr;
+use sund_packet::udp::UdpDatagram;
+pub use sund_protocols::dhcp::{
+    DhcpClientSession, DhcpClientState, DhcpOffer, DhcpOutcome, DhcpServerLeases,
+};
+use sund_protocols::dns::{DnsQuerySession, DnsQueryState, DnsZone};
 use sund_protocols::ping::{PingConfig, PingOutcome, PingSession};
 use sund_sim::NetCtx;
 
@@ -46,6 +54,12 @@ pub const ARP_PENDING_QUEUE_LEN: usize = 8;
 pub const DEFAULT_TTL: u8 = 255;
 /// Host TTL (PCs commonly use 128; routers 255). PCs use this.
 pub const HOST_TTL: u8 = 128;
+/// Virtual time between DHCP client retries/timeout checks.
+pub const DHCP_TIMEOUT_INTERVAL: Duration = Duration::from_secs(2);
+/// Number of DISCOVER retries before a DHCP client gives up.
+pub const DHCP_MAX_RETRIES: u8 = 2;
+/// Virtual time allowed for a DNS answer.
+pub const DNS_TIMEOUT_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Device timer kinds used by [`IpStack`]. Allocated from the shared
 /// device timer space (see `sund-devices` docs).
@@ -60,6 +74,10 @@ pub mod timers {
     pub const PING_SEND: u16 = 2;
     /// Check ping timeouts; aux = ping session id.
     pub const PING_TIMEOUT: u16 = 3;
+    /// DHCP client retry/timeout; aux = DHCP transaction id.
+    pub const DHCP_TIMEOUT: u16 = 7;
+    /// DNS query timeout; aux = DNS transaction id.
+    pub const DNS_TIMEOUT: u16 = 8;
 
     /// Packs a timer id.
     pub const fn id(kind: u16, aux: u32) -> DeviceTimerId {
@@ -200,7 +218,11 @@ impl Route {
 
     /// Prefix length implied by the mask.
     pub fn prefix_len(&self) -> u8 {
-        self.mask.octets().iter().map(|b| b.count_ones() as u8).sum()
+        self.mask
+            .octets()
+            .iter()
+            .map(|b| b.count_ones() as u8)
+            .sum()
     }
 
     /// Renders IOS style, e.g. `10.0.0.0/8 via 10.0.0.254`.
@@ -233,10 +255,12 @@ impl StaticRouteTable {
     /// Adds a static route, replacing an identical (dst, mask, gateway)
     /// entry first.
     pub fn add(&mut self, route: Route) {
-        self.routes
-            .retain(|r| !(r.dst == route.dst && r.mask == route.mask && r.gateway == route.gateway));
+        self.routes.retain(|r| {
+            !(r.dst == route.dst && r.mask == route.mask && r.gateway == route.gateway)
+        });
         self.routes.push(route);
-        self.routes.sort_by_key(|r| (std::cmp::Reverse(r.prefix_len()), r.distance));
+        self.routes
+            .sort_by_key(|r| (std::cmp::Reverse(r.prefix_len()), r.distance));
     }
 
     /// Removes all static routes covering exactly `dst`/`mask`.
@@ -346,6 +370,84 @@ struct PendingPacket {
     encoded: Vec<u8>,
 }
 
+/// A DHCP client acquisition in progress.
+#[derive(Clone, Debug)]
+pub struct DhcpClientRuntime {
+    /// Device-agnostic DORA state machine.
+    pub session: DhcpClientSession,
+    /// Port used to send DISCOVER/REQUEST and receive OFFER/ACK.
+    pub port: u16,
+    /// DISCOVER retries remaining before acquisition fails.
+    pub retries_left: u8,
+}
+
+/// A DNS lookup in progress.
+#[derive(Clone, Debug)]
+pub struct DnsQueryRuntime {
+    /// Device-agnostic query state machine.
+    pub session: DnsQuerySession,
+    /// Server the query was sent to.
+    pub server: Ipv4Addr,
+    /// Ephemeral source port used for correlation.
+    pub src_port: u16,
+}
+
+/// The result of one DHCP acquisition attempt, kept for CLI/headless
+/// inspection. Exactly one of `outcome` and `error` is set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DhcpAttemptResult {
+    /// Client hardware address that made the request.
+    pub mac: [u8; 6],
+    /// Successful configuration, if any.
+    pub outcome: Option<DhcpOutcome>,
+    /// Failure reason, if any.
+    pub error: Option<String>,
+}
+
+impl DhcpAttemptResult {
+    /// Short IOS-style summary line.
+    pub fn summary(&self) -> String {
+        match (&self.outcome, &self.error) {
+            (Some(outcome), _) => format!(
+                "DHCP assigned {} mask {} via {} from {}",
+                outcome.ip,
+                outcome.mask.map_or("?".to_string(), |m| m.to_string()),
+                outcome.gateway.map_or("?".to_string(), |g| g.to_string()),
+                outcome.server
+            ),
+            (None, Some(error)) => format!("DHCP failed: {error}"),
+            (None, None) => "DHCP ended without a result".to_string(),
+        }
+    }
+}
+
+/// The rendered result of a DNS lookup, kept for CLI/headless inspection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DnsLookupResult {
+    /// Canonical queried name.
+    pub name: String,
+    /// Addresses from the answer, in wire order.
+    pub addresses: Vec<Ipv4Addr>,
+    /// True for an authoritative negative answer.
+    pub nxdomain: bool,
+    /// Failure reason, if any.
+    pub error: Option<String>,
+}
+
+impl DnsLookupResult {
+    /// IOS-style summary line.
+    pub fn summary(&self) -> String {
+        if let Some(error) = &self.error {
+            format!("{}: {}", self.name, error)
+        } else if self.nxdomain {
+            format!("{}: host not found (NXDOMAIN)", self.name)
+        } else {
+            let addresses: Vec<String> = self.addresses.iter().map(ToString::to_string).collect();
+            format!("{}: {}", self.name, addresses.join(", "))
+        }
+    }
+}
+
 /// The IPv4 kernel.
 #[derive(Clone, Debug)]
 pub struct IpStack {
@@ -367,8 +469,24 @@ pub struct IpStack {
     pub ping_sessions: Vec<PingSession>,
     /// Finished ping outcomes (bounded history).
     pub last_ping_outcomes: Vec<(Ipv4Addr, PingOutcome)>,
+    /// Active DHCP client acquisitions.
+    pub dhcp_sessions: Vec<DhcpClientRuntime>,
+    /// Finished DHCP attempts (bounded history).
+    pub last_dhcp_results: Vec<DhcpAttemptResult>,
+    /// DHCP server pool; `None` means this stack offers no addresses.
+    pub dhcp_pool: Option<DhcpServerLeases>,
+    /// IOS pool name (cosmetic: one pool per stack in this version).
+    pub dhcp_pool_name: Option<String>,
+    /// Static authoritative DNS zone served on UDP/53.
+    pub dns_zone: DnsZone,
+    /// Active DNS client lookups.
+    pub dns_queries: Vec<DnsQueryRuntime>,
+    /// Finished DNS lookups (bounded history).
+    pub last_dns_results: Vec<DnsLookupResult>,
     /// IP identification counter for outgoing datagrams.
     ident: u16,
+    /// Deterministic application transaction id counter.
+    app_xid: u16,
 }
 
 /// Formats a duration as whole or fractional seconds ("2 s", "0.5 s").
@@ -380,9 +498,41 @@ fn format_secs(d: Duration) -> String {
     }
 }
 
+fn format_mac(mac: [u8; 6]) -> String {
+    mac.iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn dhcp_reply_from_pool(
+    pool: &DhcpServerLeases,
+    kind: MessageType,
+    xid: u32,
+    mac: [u8; 6],
+    yiaddr: Ipv4Addr,
+    server: Ipv4Addr,
+) -> DhcpMessage {
+    let mut reply = DhcpMessage::reply(Op::BootReply, kind, xid, mac, yiaddr, server);
+    if let Some(mask) = pool.mask() {
+        reply.options.push(DhcpOption::SubnetMask(mask));
+    }
+    if let Some(gateway) = pool.gateway() {
+        reply.options.push(DhcpOption::Router(gateway));
+    }
+    for dns in pool.dns() {
+        reply.options.push(DhcpOption::DnsServer(*dns));
+    }
+    reply
+        .options
+        .push(DhcpOption::LeaseTime(pool.lease_seconds() as u32));
+    reply
+}
+
 impl IpStack {
     /// Creates a stack with `num_ports` interface slots (all unset).
-    pub fn new(hostname: String, num_ports: u16, forwarding: bool) -> Self {        IpStack {
+    pub fn new(hostname: String, num_ports: u16, forwarding: bool) -> Self {
+        IpStack {
             hostname,
             forwarding,
             origin_ttl: if forwarding { DEFAULT_TTL } else { HOST_TTL },
@@ -392,7 +542,15 @@ impl IpStack {
             pending: HashMap::new(),
             ping_sessions: Vec::new(),
             last_ping_outcomes: Vec::new(),
+            dhcp_sessions: Vec::new(),
+            last_dhcp_results: Vec::new(),
+            dhcp_pool: None,
+            dhcp_pool_name: None,
+            dns_zone: DnsZone::new(),
+            dns_queries: Vec::new(),
+            last_dns_results: Vec::new(),
             ident: 0,
+            app_xid: 0,
         }
     }
 
@@ -412,7 +570,9 @@ impl IpStack {
 
     /// Mutable interface access.
     pub fn interface_mut(&mut self, port: u16) -> Option<&mut IpInterface> {
-        self.interfaces.get_mut(port as usize).and_then(|o| o.as_mut())
+        self.interfaces
+            .get_mut(port as usize)
+            .and_then(|o| o.as_mut())
     }
 
     /// Finds the interface whose subnet contains `ip` with an address.
@@ -449,11 +609,13 @@ impl IpStack {
                         distance: 0,
                     };
                     if r.matches(ip)
-                        && best.as_ref().map(|b| {
-                            (std::cmp::Reverse(r.prefix_len()), r.distance)
-                                > (std::cmp::Reverse(b.prefix_len()), b.distance)
-                        })
-                        .unwrap_or(true)
+                        && best
+                            .as_ref()
+                            .map(|b| {
+                                (std::cmp::Reverse(r.prefix_len()), r.distance)
+                                    > (std::cmp::Reverse(b.prefix_len()), b.distance)
+                            })
+                            .unwrap_or(true)
                     {
                         best = Some(r);
                     }
@@ -492,22 +654,107 @@ impl IpStack {
         payload: Vec<u8>,
     ) -> Result<(), SendError> {
         let route = self.lookup_route(dst).ok_or(SendError::NoRoute)?;
+        let src = self
+            .interface(route.out_iface)
+            .filter(|i| i.is_usable())
+            .and_then(|i| i.ip)
+            .ok_or(SendError::InterfaceDown)?;
+        self.send_ipv4_from(ctx, src, dst, protocol, payload)
+    }
+
+    /// Sends an IPv4 datagram with an explicit source address. Routing and
+    /// ARP still select the egress interface and next hop. Applications
+    /// needing a specific source (multi-homed hosts, DHCP) use this form.
+    pub fn send_ipv4_from(
+        &mut self,
+        ctx: &mut NetCtx,
+        src: Ipv4Addr,
+        dst: Ipv4Addr,
+        protocol: Ipv4Protocol,
+        payload: Vec<u8>,
+    ) -> Result<(), SendError> {
+        let route = self.lookup_route(dst).ok_or(SendError::NoRoute)?;
         let next_hop = route.gateway.unwrap_or(dst);
         let iface_idx = route.out_iface;
-        let iface = self
-            .interface(iface_idx)
+        self.interface(iface_idx)
             .filter(|i| i.is_usable())
-            .ok_or(SendError::InterfaceDown)?
-            .clone();
+            .ok_or(SendError::InterfaceDown)?;
 
-        let ttl = self.origin_ttl;
-        let mut pkt = Ipv4Packet::new(iface.ip.unwrap(), dst, protocol, payload);
-        pkt.ttl = ttl;
+        let mut pkt = Ipv4Packet::new(src, dst, protocol, payload);
+        pkt.ttl = self.origin_ttl;
         self.ident = self.ident.wrapping_add(1);
         pkt.identification = self.ident;
-        let encoded = pkt.encode();
+        self.send_via_arp(ctx, iface_idx, next_hop, pkt.encode())
+    }
 
-        self.send_via_arp(ctx, iface_idx, next_hop, encoded)
+    /// Sends a unicast UDP datagram. The source address is taken from the
+    /// egress interface, and the UDP checksum includes the IP pseudo-header.
+    pub fn send_udp(
+        &mut self,
+        ctx: &mut NetCtx,
+        dst: Ipv4Addr,
+        src_port: u16,
+        dst_port: u16,
+        payload: Vec<u8>,
+    ) -> Result<(), SendError> {
+        let route = self.lookup_route(dst).ok_or(SendError::NoRoute)?;
+        let src = self
+            .interface(route.out_iface)
+            .filter(|i| i.is_usable())
+            .and_then(|i| i.ip)
+            .ok_or(SendError::InterfaceDown)?;
+        let udp = UdpDatagram::new(src_port, dst_port, payload)
+            .with_checksum(IpAddr::V4(src), IpAddr::V4(dst));
+        self.send_ipv4_from(ctx, src, dst, Ipv4Protocol::Udp, udp.encode())
+    }
+
+    /// Sends a UDP datagram to the limited broadcast address out of `port`.
+    ///
+    /// This bypasses routing and ARP entirely: an unconfigured DHCP client
+    /// has neither a route nor an address, and a server replying to such a
+    /// client cannot ARP for `0.0.0.0`. Frames are addressed to the Ethernet
+    /// broadcast MAC so switches flood them within the VLAN.
+    pub fn send_broadcast_udp(
+        &mut self,
+        ctx: &mut NetCtx,
+        port: u16,
+        src_port: u16,
+        dst_port: u16,
+        payload: Vec<u8>,
+    ) -> Result<(), SendError> {
+        let src = self
+            .interface(port)
+            .and_then(|i| i.ip)
+            .unwrap_or(Ipv4Addr::UNSPECIFIED);
+        self.send_broadcast_udp_from(ctx, port, src, src_port, dst_port, payload)
+    }
+
+    /// Like [`IpStack::send_broadcast_udp`], but with an explicit IP source.
+    /// DHCP clients use `0.0.0.0` even if an old address is still assigned.
+    pub fn send_broadcast_udp_from(
+        &mut self,
+        ctx: &mut NetCtx,
+        port: u16,
+        src: Ipv4Addr,
+        src_port: u16,
+        dst_port: u16,
+        payload: Vec<u8>,
+    ) -> Result<(), SendError> {
+        let iface = self
+            .interface(port)
+            .filter(|i| i.admin_up)
+            .cloned()
+            .ok_or(SendError::InterfaceDown)?;
+        let dst = Ipv4Addr::BROADCAST;
+        let udp = UdpDatagram::new(src_port, dst_port, payload)
+            .with_checksum(IpAddr::V4(src), IpAddr::V4(dst));
+        let mut pkt = Ipv4Packet::new(src, dst, Ipv4Protocol::Udp, udp.encode());
+        pkt.ttl = self.origin_ttl;
+        self.ident = self.ident.wrapping_add(1);
+        pkt.identification = self.ident;
+        let frame = Frame::new(BROADCAST, iface.mac, EtherType::Ipv4, pkt.encode());
+        self.emit(ctx, port, frame);
+        Ok(())
     }
 
     /// Transmits an already-encoded datagram toward `next_hop` out of
@@ -527,12 +774,7 @@ impl IpStack {
             .ok_or(SendError::InterfaceDown)?;
 
         if let Some(entry) = self.arp.get(next_hop, now).copied() {
-            let frame = Frame::new(
-                entry.mac,
-                iface.mac,
-                EtherType::Ipv4,
-                encoded,
-            );
+            let frame = Frame::new(entry.mac, iface.mac, EtherType::Ipv4, encoded);
             self.emit(ctx, iface.port, frame);
             return Ok(());
         }
@@ -576,7 +818,11 @@ impl IpStack {
 
     /// Counts and transmits a frame out of an interface.
     fn emit(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
-        if let Some(iface) = self.interfaces.get_mut(port as usize).and_then(|o| o.as_mut()) {
+        if let Some(iface) = self
+            .interfaces
+            .get_mut(port as usize)
+            .and_then(|o| o.as_mut())
+        {
             iface.counters.packets_out += 1;
             iface.counters.bytes_out += frame.wire_len() as u64;
         }
@@ -596,7 +842,11 @@ impl IpStack {
             return;
         };
         // Count everything the port delivered (before filtering).
-        if let Some(iface) = self.interfaces.get_mut(port as usize).and_then(|o| o.as_mut()) {
+        if let Some(iface) = self
+            .interfaces
+            .get_mut(port as usize)
+            .and_then(|o| o.as_mut())
+        {
             iface.counters.packets_in += 1;
             iface.counters.bytes_in += frame.wire_len() as u64;
         }
@@ -609,21 +859,19 @@ impl IpStack {
                     self.receive_arp(ctx, port, arp);
                 }
             }
-            EtherType::Ipv4 => {
-                match Ipv4Packet::decode(&frame.payload) {
-                    Ok(pkt) => {
-                        let pkt = pkt.into_unpadded();
-                        self.receive_ipv4(ctx, port, pkt);
-                    }
-                    Err(e) => {
-                        ctx.log(
-                            sund_sim::LogKind::Info,
-                            Some(port),
-                            format!("dropped malformed IPv4 packet: {e}"),
-                        );
-                    }
+            EtherType::Ipv4 => match Ipv4Packet::decode(&frame.payload) {
+                Ok(pkt) => {
+                    let pkt = pkt.into_unpadded();
+                    self.receive_ipv4(ctx, port, pkt);
                 }
-            }
+                Err(e) => {
+                    ctx.log(
+                        sund_sim::LogKind::Info,
+                        Some(port),
+                        format!("dropped malformed IPv4 packet: {e}"),
+                    );
+                }
+            },
             other => {
                 ctx.log(
                     sund_sim::LogKind::Info,
@@ -720,7 +968,9 @@ impl IpStack {
 
     /// Processes an IPv4 datagram that arrived on `port`.
     pub fn receive_ipv4(&mut self, ctx: &mut NetCtx, port: u16, pkt: Ipv4Packet) {
-        if self.owns_ip(pkt.dst) {
+        // Limited broadcast is delivered to local UDP services (DHCP) on
+        // every host/router. There is no DHCP relay, so it is never forwarded.
+        if self.owns_ip(pkt.dst) || pkt.dst.is_broadcast() {
             self.deliver_locally(ctx, port, pkt);
         } else if self.forwarding {
             self.forward(ctx, port, pkt);
@@ -735,26 +985,37 @@ impl IpStack {
 
     fn deliver_locally(&mut self, ctx: &mut NetCtx, port: u16, pkt: Ipv4Packet) {
         match pkt.protocol {
-            Ipv4Protocol::Icmp => {
-                match Icmpv4::decode(&pkt.payload) {
-                    Ok(icmp) => self.receive_icmp(ctx, port, pkt.src, icmp, pkt.ttl),
-                    Err(e) => ctx.log(
-                        sund_sim::LogKind::Info,
-                        Some(port),
-                        format!("malformed ICMP from {}: {e}", pkt.src),
-                    ),
+            Ipv4Protocol::Icmp => match Icmpv4::decode(&pkt.payload) {
+                Ok(icmp) => self.receive_icmp(ctx, port, pkt.src, icmp, pkt.ttl),
+                Err(e) => ctx.log(
+                    sund_sim::LogKind::Info,
+                    Some(port),
+                    format!("malformed ICMP from {}: {e}", pkt.src),
+                ),
+            },
+            Ipv4Protocol::Udp => match UdpDatagram::decode(&pkt.payload) {
+                Ok(udp) => {
+                    if !udp.verify_checksum(IpAddr::V4(pkt.src), IpAddr::V4(pkt.dst)) {
+                        ctx.log(
+                            sund_sim::LogKind::FrameDrop,
+                            Some(port),
+                            format!("dropped UDP from {} with bad checksum", pkt.src),
+                        );
+                    } else {
+                        self.receive_udp(ctx, port, pkt.src, udp, &pkt);
+                    }
                 }
-            }
-            Ipv4Protocol::Udp | Ipv4Protocol::Tcp => {
-                // No transport layer yet: answer with ICMP port
-                // unreachable so behavior is honest on the wire.
+                Err(e) => ctx.log(
+                    sund_sim::LogKind::Info,
+                    Some(port),
+                    format!("malformed UDP from {}: {e}", pkt.src),
+                ),
+            },
+            // TCP has no transport/services yet: answer with ICMP port
+            // unreachable so behavior stays honest on the wire.
+            Ipv4Protocol::Tcp => {
                 let icmp = Icmpv4::dest_unreachable(CODE_PORT_UNREACHABLE, &pkt.encode());
-                let _ = self.send_ipv4(
-                    ctx,
-                    pkt.src,
-                    Ipv4Protocol::Icmp,
-                    icmp.encode(),
-                );
+                let _ = self.send_ipv4(ctx, pkt.src, Ipv4Protocol::Icmp, icmp.encode());
             }
             other => {
                 ctx.log(
@@ -766,7 +1027,394 @@ impl IpStack {
         }
     }
 
-    fn receive_icmp(&mut self, ctx: &mut NetCtx, port: u16, src: Ipv4Addr, icmp: Icmpv4, pkt_ttl: u8) {
+    /// Dispatches a locally delivered UDP datagram to a service or an
+    /// outstanding client query. Unknown ports still get ICMP port
+    /// unreachable, matching the pre-application behavior.
+    fn receive_udp(
+        &mut self,
+        ctx: &mut NetCtx,
+        port: u16,
+        src: Ipv4Addr,
+        udp: UdpDatagram,
+        original: &Ipv4Packet,
+    ) {
+        match udp.dst_port {
+            DHCP_CLIENT_PORT => self.receive_dhcp_client(ctx, port, src, udp),
+            DHCP_SERVER_PORT => self.receive_dhcp_server(ctx, port, src, udp),
+            DNS_PORT => self.receive_dns(ctx, port, src, udp),
+            other => {
+                if self.dns_queries.iter().any(|q| q.src_port == other) {
+                    self.receive_dns(ctx, port, src, udp);
+                } else {
+                    let icmp = Icmpv4::dest_unreachable(CODE_PORT_UNREACHABLE, &original.encode());
+                    let _ = self.send_ipv4(ctx, src, Ipv4Protocol::Icmp, icmp.encode());
+                }
+            }
+        }
+    }
+
+    /// Handles an OFFER/ACK/NAK addressed to a DHCP client session.
+    fn receive_dhcp_client(
+        &mut self,
+        ctx: &mut NetCtx,
+        port: u16,
+        src: Ipv4Addr,
+        udp: UdpDatagram,
+    ) {
+        let msg = match DhcpMessage::decode(&udp.payload) {
+            Ok(msg) => msg,
+            Err(e) => {
+                ctx.log(
+                    sund_sim::LogKind::Info,
+                    Some(port),
+                    format!("malformed DHCP reply from {src}: {e}"),
+                );
+                return;
+            }
+        };
+        if msg.op != Op::BootReply {
+            return;
+        }
+        let xid = msg.xid;
+        let Some(idx) = self
+            .dhcp_sessions
+            .iter()
+            .position(|r| r.session.xid() == xid)
+        else {
+            ctx.log(
+                sund_sim::LogKind::Info,
+                Some(port),
+                format!("ignored DHCP reply for unknown transaction {xid}"),
+            );
+            return;
+        };
+        let offer = DhcpOffer {
+            server: msg.server_identifier().unwrap_or(src),
+            ip: msg.yiaddr,
+            mask: msg.subnet_mask(),
+            gateway: msg.routers().into_iter().next(),
+            dns: msg.dns_servers(),
+            lease: msg.lease_time().map(|s| Duration::from_secs(s as u64)),
+        };
+        match msg.message_type() {
+            Some(MessageType::Offer) => {
+                if self.dhcp_sessions[idx].session.on_offer(xid, offer.clone()) {
+                    ctx.log(
+                        sund_sim::LogKind::App,
+                        Some(port),
+                        format!("DHCP OFFER {} from {}", offer.ip, offer.server),
+                    );
+                }
+            }
+            Some(MessageType::Ack) => {
+                if self.dhcp_sessions[idx].session.on_ack(xid, offer) {
+                    let outcome = self.dhcp_sessions[idx]
+                        .session
+                        .outcome()
+                        .cloned()
+                        .expect("ACK sets an outcome");
+                    self.apply_dhcp_outcome(ctx, port, &outcome);
+                    self.finish_dhcp(ctx, idx, Some(outcome), None);
+                }
+            }
+            Some(MessageType::Nak) => {
+                self.dhcp_sessions[idx]
+                    .session
+                    .on_nak(xid, "received DHCP NAK");
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    Some(port),
+                    format!("DHCP NAK from {src}"),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Handles DISCOVER/REQUEST addressed to the DHCP server pool.
+    fn receive_dhcp_server(
+        &mut self,
+        ctx: &mut NetCtx,
+        port: u16,
+        src: Ipv4Addr,
+        udp: UdpDatagram,
+    ) {
+        let msg = match DhcpMessage::decode(&udp.payload) {
+            Ok(msg) => msg,
+            Err(e) => {
+                ctx.log(
+                    sund_sim::LogKind::Info,
+                    Some(port),
+                    format!("malformed DHCP request from {src}: {e}"),
+                );
+                return;
+            }
+        };
+        if msg.op != Op::BootRequest {
+            return;
+        }
+        let Some(kind) = msg.message_type() else {
+            return;
+        };
+        let Some(server_ip) = self.interface(port).and_then(|i| i.ip) else {
+            ctx.log(
+                sund_sim::LogKind::Info,
+                Some(port),
+                "DHCP request on an unnumbered interface; no server identifier",
+            );
+            return;
+        };
+        let mac = msg.client_mac();
+        let now_ticks = ctx.now().as_duration().as_secs();
+        let xid = msg.xid;
+
+        let reply = {
+            let Some(pool) = self.dhcp_pool.as_mut() else {
+                ctx.log(
+                    sund_sim::LogKind::Info,
+                    Some(port),
+                    "DHCP request received but no pool is configured",
+                );
+                return;
+            };
+            match kind {
+                MessageType::Discover => {
+                    let Some(offer) = pool.offer(mac, now_ticks) else {
+                        ctx.log(
+                            sund_sim::LogKind::App,
+                            Some(port),
+                            format!(
+                                "DHCP DISCOVER from {} rejected: pool exhausted",
+                                format_mac(mac)
+                            ),
+                        );
+                        return;
+                    };
+                    ctx.log(
+                        sund_sim::LogKind::App,
+                        Some(port),
+                        format!(
+                            "DHCP DISCOVER from {} -> OFFER {}",
+                            format_mac(mac),
+                            offer.ip
+                        ),
+                    );
+                    dhcp_reply_from_pool(pool, MessageType::Offer, xid, mac, offer.ip, server_ip)
+                }
+                MessageType::Request => {
+                    let requested = msg.requested_ip().unwrap_or(Ipv4Addr::UNSPECIFIED);
+                    if !pool.commit(mac, requested, now_ticks) {
+                        ctx.log(
+                            sund_sim::LogKind::App,
+                            Some(port),
+                            format!("DHCP REQUEST from {} rejected with NAK", format_mac(mac)),
+                        );
+                        DhcpMessage::reply(
+                            Op::BootReply,
+                            MessageType::Nak,
+                            xid,
+                            mac,
+                            Ipv4Addr::UNSPECIFIED,
+                            server_ip,
+                        )
+                    } else {
+                        ctx.log(
+                            sund_sim::LogKind::App,
+                            Some(port),
+                            format!("DHCP REQUEST from {} -> ACK {}", format_mac(mac), requested),
+                        );
+                        dhcp_reply_from_pool(pool, MessageType::Ack, xid, mac, requested, server_ip)
+                    }
+                }
+                MessageType::Release | MessageType::Decline => {
+                    pool.release(mac);
+                    return;
+                }
+                _ => return,
+            }
+        };
+
+        let bytes = reply.encode();
+        if let Err(e) =
+            self.send_broadcast_udp(ctx, port, DHCP_SERVER_PORT, DHCP_CLIENT_PORT, bytes)
+        {
+            ctx.log(
+                sund_sim::LogKind::Info,
+                Some(port),
+                format!("could not send DHCP reply: {e:?}"),
+            );
+        }
+    }
+
+    /// Handles a DNS query (server side) or a matching response (client).
+    fn receive_dns(&mut self, ctx: &mut NetCtx, port: u16, src: Ipv4Addr, udp: UdpDatagram) {
+        let msg = match DnsMessage::decode(&udp.payload) {
+            Ok(msg) => msg,
+            Err(e) => {
+                ctx.log(
+                    sund_sim::LogKind::Info,
+                    Some(port),
+                    format!("malformed DNS message from {src}: {e}"),
+                );
+                return;
+            }
+        };
+        if msg.is_response() {
+            let Some(question) = msg.questions.first() else {
+                return;
+            };
+            let Some(idx) = self
+                .dns_queries
+                .iter()
+                .position(|q| q.session.id() == msg.id && q.src_port == udp.dst_port)
+            else {
+                return; // response for a query we did not send
+            };
+            let addresses = msg.addresses();
+            let accepted = self.dns_queries[idx].session.on_response(
+                msg.id,
+                question.name.as_str(),
+                addresses.clone(),
+                msg.is_nxdomain(),
+            );
+            if accepted {
+                let error = match self.dns_queries[idx].session.state() {
+                    DnsQueryState::Failed(e) => Some(e.clone()),
+                    _ => None,
+                };
+                let name = self.dns_queries[idx].session.name().to_string();
+                self.finish_dns(ctx, idx, addresses, msg.is_nxdomain(), error);
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    Some(port),
+                    format!("DNS lookup {} resolved", name),
+                );
+            }
+            return;
+        }
+
+        if self.dns_zone.is_empty() {
+            return; // no service; the query is silently ignored
+        }
+        let Some(question) = msg.questions.first() else {
+            return;
+        };
+        let reply = if question.qtype == TYPE_A
+            && question.qclass == CLASS_IN
+            && let Some(addresses) = self.dns_zone.resolve(question.name.as_str())
+        {
+            let answers = addresses
+                .into_iter()
+                .filter_map(|ip| DnsRecord::a(question.name.as_str(), ip, 60).ok())
+                .collect();
+            DnsMessage::response(msg.id, question, answers)
+        } else {
+            DnsMessage::nxdomain(msg.id, question)
+        };
+        if let Err(e) = self.send_udp(ctx, src, DNS_PORT, udp.src_port, reply.encode()) {
+            ctx.log(
+                sund_sim::LogKind::Info,
+                Some(port),
+                format!("could not send DNS reply: {e:?}"),
+            );
+        }
+    }
+
+    /// Replaces the DHCP pool with the usable host range of `network`/`mask`.
+    /// Existing gateway, DNS, and lease settings are preserved.
+    pub fn set_dhcp_pool_network(
+        &mut self,
+        network: Ipv4Addr,
+        mask: Ipv4Addr,
+    ) -> Result<(), String> {
+        let bits = u32::from(mask);
+        let inverted = !bits;
+        if bits == 0 || inverted & (inverted.wrapping_add(1)) != 0 {
+            return Err("invalid subnet mask".to_string());
+        }
+        let net = u32::from(network) & bits;
+        let broadcast = net | inverted;
+        // Never offer the server's own interface addresses (in IOS a router
+        // interface is normally the default router, not a client address).
+        let excluded: Vec<u32> = self
+            .interfaces
+            .iter()
+            .flatten()
+            .filter_map(|iface| iface.ip)
+            .map(u32::from)
+            .filter(|ip| *ip & bits == net)
+            .collect();
+        let mut start = net.wrapping_add(1);
+        let mut end = broadcast.wrapping_sub(1);
+        while excluded.contains(&start) && start < end {
+            start = start.wrapping_add(1);
+        }
+        while excluded.contains(&end) && end > start {
+            end = end.wrapping_sub(1);
+        }
+        if start > end {
+            return Err("network has no usable host addresses".to_string());
+        }
+        let old = self.dhcp_pool.take();
+        let lease = old
+            .as_ref()
+            .map(DhcpServerLeases::lease_seconds)
+            .unwrap_or(86_400);
+        let mut pool = DhcpServerLeases::new(Ipv4Addr::from(start), Ipv4Addr::from(end), lease)?
+            .with_mask(mask);
+        if let Some(old) = old {
+            if let Some(gateway) = old.gateway() {
+                pool = pool.with_gateway(gateway);
+            }
+            if !old.dns().is_empty() {
+                pool = pool.with_dns(old.dns().to_vec());
+            }
+        }
+        self.dhcp_pool = Some(pool);
+        Ok(())
+    }
+
+    /// Applies a successful DHCP configuration to the requesting interface.
+    fn apply_dhcp_outcome(&mut self, ctx: &mut NetCtx, port: u16, outcome: &DhcpOutcome) {
+        if let Some(iface) = self.interface_mut(port) {
+            iface.ip = Some(outcome.ip);
+            if let Some(mask) = outcome.mask {
+                iface.mask = Some(mask);
+            }
+        }
+        if let Some(gateway) = outcome.gateway {
+            self.static_routes.add(Route {
+                dst: Ipv4Addr::UNSPECIFIED,
+                mask: Ipv4Addr::UNSPECIFIED,
+                gateway: Some(gateway),
+                out_iface: port,
+                kind: RouteKind::Static,
+                distance: 1,
+            });
+        }
+        ctx.log(
+            sund_sim::LogKind::IfState,
+            Some(port),
+            format!(
+                "DHCP bound {} on {} via {} (server {})",
+                outcome.ip,
+                self.interface(port).map(|i| i.name.as_str()).unwrap_or("?"),
+                outcome
+                    .gateway
+                    .map_or("no gateway".to_string(), |g| g.to_string()),
+                outcome.server
+            ),
+        );
+    }
+
+    fn receive_icmp(
+        &mut self,
+        ctx: &mut NetCtx,
+        port: u16,
+        src: Ipv4Addr,
+        icmp: Icmpv4,
+        pkt_ttl: u8,
+    ) {
         match icmp.msg_type {
             TYPE_ECHO_REQUEST => {
                 if let Some(reply) = icmp.echo_reply_for() {
@@ -787,7 +1435,12 @@ impl IpStack {
                         ctx.log(
                             sund_sim::LogKind::App,
                             Some(port),
-                            format!("ping reply from {} seq={} rtt {} ms", src, seq, rtt.as_millis()),
+                            format!(
+                                "ping reply from {} seq={} rtt {} ms",
+                                src,
+                                seq,
+                                rtt.as_millis()
+                            ),
                         );
                     }
                 }
@@ -852,13 +1505,19 @@ impl IpStack {
             ctx.log(
                 sund_sim::LogKind::RouteChange,
                 Some(in_port),
-                format!("no route to {}, sent destination-unreachable to {}", dst, src),
+                format!(
+                    "no route to {}, sent destination-unreachable to {}",
+                    dst, src
+                ),
             );
             let _ = self.send_ipv4(ctx, src, Ipv4Protocol::Icmp, icmp.encode());
             return;
         };
         let out_iface_idx = route.out_iface;
-        let Some(out_iface) = self.interface(out_iface_idx).filter(|i| i.is_usable()).cloned()
+        let Some(out_iface) = self
+            .interface(out_iface_idx)
+            .filter(|i| i.is_usable())
+            .cloned()
         else {
             let icmp = Icmpv4::dest_unreachable(CODE_HOST_UNREACHABLE, &original);
             ctx.log(
@@ -891,13 +1550,299 @@ impl IpStack {
             Some(in_port),
             format!(
                 "forwarded {} -> {} out {} (ttl now {})",
-                src,
-                dst,
-                out_iface.name,
-                pkt.ttl
+                src, dst, out_iface.name, pkt.ttl
             ),
         );
         let _ = self.send_via_arp(ctx, out_iface_idx, next_hop, encoded);
+    }
+
+    // ------------------------------------------------------------------
+    // DHCP client / server applications
+    // ------------------------------------------------------------------
+
+    fn next_app_xid(&mut self) -> u16 {
+        self.app_xid = self.app_xid.wrapping_add(1);
+        if self.app_xid == 0 {
+            self.app_xid = 1;
+        }
+        self.app_xid
+    }
+
+    /// Starts a DHCP acquisition on `port`. DISCOVER is sent immediately;
+    /// callers then drive the simulation to quiescence and read the result
+    /// with [`IpStack::last_dhcp_result`].
+    pub fn dhcp_start(&mut self, ctx: &mut NetCtx, port: u16) -> Result<u32, String> {
+        // A DHCP client starts unnumbered (0.0.0.0), so only administrative
+        // state is required here, not a configured address.
+        let mac = self
+            .interface(port)
+            .filter(|i| i.admin_up)
+            .map(|i| i.mac.0)
+            .ok_or("interface is administratively down")?;
+        let xid = self.next_app_xid() as u32;
+        self.dhcp_sessions.push(DhcpClientRuntime {
+            session: DhcpClientSession::new(xid, mac),
+            port,
+            retries_left: DHCP_MAX_RETRIES,
+        });
+        let idx = self.dhcp_sessions.len() - 1;
+        ctx.log(
+            sund_sim::LogKind::App,
+            Some(port),
+            format!(
+                "DHCP: acquiring address via {} ({})",
+                self.interface(port)
+                    .map(|i| i.name.clone())
+                    .unwrap_or_default(),
+                format_mac(mac)
+            ),
+        );
+        self.dhcp_send_discover(ctx, idx);
+        Ok(xid)
+    }
+
+    fn dhcp_send_discover(&mut self, ctx: &mut NetCtx, idx: usize) {
+        let (xid, mac, port) = {
+            let runtime = &self.dhcp_sessions[idx];
+            (runtime.session.xid(), runtime.session.mac(), runtime.port)
+        };
+        let discover = DhcpMessage::discover(xid, mac, None);
+        match self.send_broadcast_udp_from(
+            ctx,
+            port,
+            Ipv4Addr::UNSPECIFIED,
+            DHCP_CLIENT_PORT,
+            DHCP_SERVER_PORT,
+            discover.encode(),
+        ) {
+            Ok(()) => {
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    Some(port),
+                    format!("DHCP DISCOVER sent (xid {xid:#x})"),
+                );
+                ctx.schedule_timer(DHCP_TIMEOUT_INTERVAL, timers::id(timers::DHCP_TIMEOUT, xid));
+            }
+            Err(e) => {
+                let error = format!("{e:?}");
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    Some(port),
+                    format!("DHCP DISCOVER failed: {error}"),
+                );
+                self.finish_dhcp(ctx, idx, None, Some(error));
+            }
+        }
+    }
+
+    fn dhcp_send_request(&mut self, ctx: &mut NetCtx, idx: usize) {
+        let (xid, mac, port, chosen) = {
+            let runtime = &self.dhcp_sessions[idx];
+            (
+                runtime.session.xid(),
+                runtime.session.mac(),
+                runtime.port,
+                runtime.session.chosen().cloned(),
+            )
+        };
+        let Some(offer) = chosen else {
+            return;
+        };
+        // The session must move to REQUESTING before the frame is sent so a
+        // fast ACK in the same virtual instant is correlated correctly.
+        self.dhcp_sessions[idx].session.request_sent();
+        let request = DhcpMessage::request(xid, mac, offer.ip, offer.server);
+        match self.send_broadcast_udp_from(
+            ctx,
+            port,
+            Ipv4Addr::UNSPECIFIED,
+            DHCP_CLIENT_PORT,
+            DHCP_SERVER_PORT,
+            request.encode(),
+        ) {
+            Ok(()) => {
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    Some(port),
+                    format!("DHCP REQUEST for {} from {}", offer.ip, offer.server),
+                );
+                ctx.schedule_timer(DHCP_TIMEOUT_INTERVAL, timers::id(timers::DHCP_TIMEOUT, xid));
+            }
+            Err(e) => {
+                let error = format!("{e:?}");
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    Some(port),
+                    format!("DHCP REQUEST failed: {error}"),
+                );
+                self.finish_dhcp(ctx, idx, None, Some(error));
+            }
+        }
+    }
+
+    /// Handles a `DHCP_TIMEOUT` tick. With an offer in hand it sends the
+    /// REQUEST; otherwise it retries DISCOVER a bounded number of times.
+    pub fn dhcp_timeout_tick(&mut self, ctx: &mut NetCtx, xid: u32) {
+        let Some(idx) = self
+            .dhcp_sessions
+            .iter()
+            .position(|r| r.session.xid() == xid)
+        else {
+            return;
+        };
+        enum Action {
+            Request,
+            Retry,
+            Fail,
+        }
+        let action = {
+            let runtime = &mut self.dhcp_sessions[idx];
+            match runtime.session.state().clone() {
+                DhcpClientState::Selecting if runtime.session.chosen().is_some() => Action::Request,
+                DhcpClientState::Selecting => {
+                    if runtime.retries_left > 0 {
+                        runtime.retries_left -= 1;
+                        Action::Retry
+                    } else {
+                        runtime.session.on_timeout();
+                        Action::Fail
+                    }
+                }
+                DhcpClientState::Requesting => {
+                    runtime.session.on_timeout();
+                    if runtime.retries_left > 0 {
+                        runtime.retries_left -= 1;
+                        Action::Retry
+                    } else {
+                        Action::Fail
+                    }
+                }
+                _ => return,
+            }
+        };
+        match action {
+            Action::Request => self.dhcp_send_request(ctx, idx),
+            Action::Retry => self.dhcp_send_discover(ctx, idx),
+            Action::Fail => {
+                self.finish_dhcp(ctx, idx, None, Some("no DHCP server responded".to_string()))
+            }
+        }
+    }
+
+    fn finish_dhcp(
+        &mut self,
+        ctx: &mut NetCtx,
+        idx: usize,
+        outcome: Option<DhcpOutcome>,
+        error: Option<String>,
+    ) {
+        let runtime = self.dhcp_sessions.remove(idx);
+        let result = DhcpAttemptResult {
+            mac: runtime.session.mac(),
+            outcome,
+            error,
+        };
+        ctx.log(sund_sim::LogKind::App, Some(runtime.port), result.summary());
+        self.last_dhcp_results.push(result);
+        if self.last_dhcp_results.len() > 8 {
+            self.last_dhcp_results.remove(0);
+        }
+    }
+
+    /// The most recent DHCP attempt (successful or failed).
+    pub fn last_dhcp_result(&self) -> Option<&DhcpAttemptResult> {
+        self.last_dhcp_results.last()
+    }
+
+    // ------------------------------------------------------------------
+    // DNS client / server applications
+    // ------------------------------------------------------------------
+
+    /// Starts a DNS `A` lookup for `name` via `server`.
+    pub fn dns_start(
+        &mut self,
+        ctx: &mut NetCtx,
+        server: Ipv4Addr,
+        name: impl AsRef<str>,
+    ) -> Result<u16, String> {
+        let id = self.next_app_xid();
+        let src_port = 10_000u16.wrapping_add(id % 5_000);
+        let message = DnsMessage::query(id, name).map_err(|e| e.to_string())?;
+        let name = message.questions[0].name.as_str().to_string();
+        self.dns_queries.push(DnsQueryRuntime {
+            session: DnsQuerySession::new(id, name.as_str()),
+            server,
+            src_port,
+        });
+        let idx = self.dns_queries.len() - 1;
+        match self.send_udp(ctx, server, src_port, DNS_PORT, message.encode()) {
+            Ok(()) => {
+                self.dns_queries[idx].session.on_sent();
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    None,
+                    format!("nslookup {name} via {server}"),
+                );
+                ctx.schedule_timer(
+                    DNS_TIMEOUT_INTERVAL,
+                    timers::id(timers::DNS_TIMEOUT, id as u32),
+                );
+            }
+            Err(e) => {
+                let error = format!("{e:?}");
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    None,
+                    format!("DNS query for {name} failed: {error}"),
+                );
+                self.finish_dns(ctx, idx, Vec::new(), false, Some(error));
+            }
+        }
+        Ok(id)
+    }
+
+    /// Handles a `DNS_TIMEOUT` tick.
+    pub fn dns_timeout_tick(&mut self, ctx: &mut NetCtx, id: u16) {
+        let Some(idx) = self.dns_queries.iter().position(|q| q.session.id() == id) else {
+            return;
+        };
+        if self.dns_queries[idx].session.on_timeout() {
+            self.finish_dns(
+                ctx,
+                idx,
+                Vec::new(),
+                false,
+                Some("DNS query timed out".to_string()),
+            );
+        }
+    }
+
+    fn finish_dns(
+        &mut self,
+        ctx: &mut NetCtx,
+        idx: usize,
+        addresses: Vec<Ipv4Addr>,
+        nxdomain: bool,
+        error: Option<String>,
+    ) {
+        let runtime = self.dns_queries.remove(idx);
+        let result = DnsLookupResult {
+            name: runtime.session.name().to_string(),
+            addresses,
+            nxdomain,
+            error,
+        };
+        ctx.log(sund_sim::LogKind::App, None, result.summary());
+        self.last_dns_results.push(result);
+        if self.last_dns_results.len() > 8 {
+            self.last_dns_results.remove(0);
+        }
+    }
+
+    /// Most recent DNS result for a name (canonical, case-insensitive).
+    pub fn last_dns_result_for(&self, name: &str) -> Option<&DnsLookupResult> {
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        self.last_dns_results.iter().rev().find(|r| r.name == name)
     }
 
     // ------------------------------------------------------------------
@@ -927,13 +1872,7 @@ impl IpStack {
     fn next_ping_id(&self) -> u32 {
         // Ids must be unique among active sessions and fit in u16 for the
         // ICMP echo id field.
-        let mut id = (self
-            .ping_sessions
-            .iter()
-            .map(|s| s.id)
-            .max()
-            .unwrap_or(0))
-        .wrapping_add(1);
+        let mut id = (self.ping_sessions.iter().map(|s| s.id).max().unwrap_or(0)).wrapping_add(1);
         while id == 0 || id > u16::MAX as u32 || self.ping_sessions.iter().any(|s| s.id == id) {
             id = id.wrapping_add(1);
             if id > u16::MAX as u32 {
@@ -1033,8 +1972,7 @@ impl IpStack {
                     session.summary()
                 ),
             );
-            self.last_ping_outcomes
-                .push((session.config.dst, outcome));
+            self.last_ping_outcomes.push((session.config.dst, outcome));
             if self.last_ping_outcomes.len() > 8 {
                 self.last_ping_outcomes.remove(0);
             }
@@ -1059,6 +1997,8 @@ impl IpStack {
             }
             timers::PING_SEND => self.ping_send_tick(ctx, timer.aux),
             timers::PING_TIMEOUT => self.ping_timeout_tick(ctx, timer.aux),
+            timers::DHCP_TIMEOUT => self.dhcp_timeout_tick(ctx, timer.aux),
+            timers::DNS_TIMEOUT => self.dns_timeout_tick(ctx, timer.aux as u16),
             _ => {}
         }
     }

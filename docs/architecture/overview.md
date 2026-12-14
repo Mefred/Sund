@@ -67,8 +67,9 @@ Kernels + devices:
 * `IpStack` — one IPv4 kernel for hosts and routers (`forwarding` flag):
   interfaces, ARP cache (lazy 300 s aging, request retransmission, hold
   queue of 8 datagrams per unresolved next hop), longest-prefix routing
-  (connected + static), ICMP (echo, unreachables, TTL exceeded), and the
-  ping application driven through device timers.
+  (connected + static), ICMP (echo, unreachables, TTL exceeded), UDP
+  service dispatch, and the ping, DHCPv4, and DNS applications driven
+  through bounded device timers.
 * `SwitchKernel` — per-(VLAN, MAC) learning with aging, ingress VLAN
   classification (access/trunk, 802.1Q tags, native VLAN), flooding within
   the VLAN, and store-and-forward switching latency (~3 µs) modeled with
@@ -83,8 +84,9 @@ completion, and IOS-style errors (caret under the first bad token). Commands
 execute against device state through the `CliHost` trait (network + node +
 output). Configuration loading (`.sund` files) and `reload` reuse the same
 interpreter — one code path, no drift. PCs use a Packet Tracer-style console
-(`ipconfig`, Windows-format `ping`); switches/routers use IOS exec/config
-modes.
+(`ipconfig`, DHCP, Windows-format `ping`, `nslookup`); switches/routers use
+IOS exec/config modes, including router DHCP pool and static DNS host
+configuration.
 
 ## Topologies (`.sund`)
 

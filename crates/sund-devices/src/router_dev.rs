@@ -5,6 +5,7 @@
 //! unconfigured, as real routers do.
 
 use std::any::Any;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use sund_core::NodeId;
@@ -127,6 +128,39 @@ impl Router {
                     .unwrap_or_default(),
             };
             lines.push(format!("ip route {} {} {}", r.dst, r.mask, gw));
+        }
+        if let Some(pool) = self.stack.dhcp_pool.as_ref() {
+            let name = self
+                .stack
+                .dhcp_pool_name
+                .clone()
+                .unwrap_or_else(|| "POOL1".to_string());
+            lines.push(format!("ip dhcp pool {name}"));
+            if let Some(mask) = pool.mask() {
+                let network = Ipv4Addr::from(u32::from(pool.start()) & u32::from(mask));
+                lines.push(format!(" network {network} {mask}"));
+            } else {
+                lines.push(format!(" network {} 255.255.255.0", pool.start()));
+            }
+            if let Some(gateway) = pool.gateway() {
+                lines.push(format!(" default-router {gateway}"));
+            }
+            for dns in pool.dns() {
+                lines.push(format!(" dns-server {dns}"));
+            }
+            let lease = pool.lease_seconds();
+            lines.push(format!(
+                " lease {} {} {}",
+                lease / 86_400,
+                (lease % 86_400) / 3_600,
+                (lease % 3_600) / 60
+            ));
+            lines.push("exit".to_string());
+        }
+        for (name, addresses) in self.stack.dns_zone.entries() {
+            for address in addresses {
+                lines.push(format!("ip host {name} {address}"));
+            }
         }
         lines
     }

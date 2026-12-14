@@ -32,8 +32,8 @@ differences are validated by controlled observation where possible (see
 | IPv4 forwarding, longest-prefix | ✅ | connected + static |
 | ICMP echo/unreachable/TTL-exceeded | ✅ | correct quoting |
 | IPv6 / ND | 📋 | header format support planned in sund-packet first |
-| TCP/UDP stacks | 🔶 | wire headers done; port-unreachable honest response; stacks next |
-| DHCP / DNS | 📋 | |
+| TCP/UDP stacks | 🔶 | TCP unimplemented; UDP decode/checksum and service dispatch done |
+| DHCP / DNS | 🔶 | DHCPv4 DORA + server pool, DNS `A`/NXDOMAIN on routers/hosts; no relay, renewal timers, or separate server device |
 | OSPF / EIGRP / RIP / BGP | 📋 | after static-routing maturity |
 | NAT/PAT, ACLs | 📋 | |
 | Wireless | 📋 | |
@@ -46,7 +46,7 @@ differences are validated by controlled observation where possible (see
 | Switch (2960-style L2) | ✅ | 24 FE + 2 GE default model |
 | Router (2911-style) | ✅ | GE + serial ports, static routing |
 | L3 switch | 📋 | |
-| Server (HTTP/DHCP/DNS) | 📋 | |
+| Server (HTTP/DHCP/DNS) | 📋 | DHCP/DNS server capability is currently on router IPv4 stacks |
 | Access point / wireless | 📋 | |
 | IoT devices | 📋 | |
 
@@ -59,6 +59,8 @@ differences are validated by controlled observation where possible (see
 | History | ✅ | session buffer; readline UI pending |
 | Running/startup config, reload | ✅ | same interpreter for load & reload |
 | Interface/VLAN/routing/line commands | ✅ | subset documented in ios-cli spec |
+| DHCP pool and static DNS host commands | ✅ | router `ip dhcp pool`, `ip host`; `show ip dhcp binding`, `show ip host table` |
+| PC DHCP and DNS client commands | ✅ | `ipconfig /dhcp`, `nslookup` |
 | Realistic IOS error text | 🔶 | caret marker + incomplete/ambiguous; fuller corpus pending RE comparison |
 
 ## Packet Tracer file formats
@@ -78,4 +80,6 @@ differences are validated by controlled observation where possible (see
 | Feature | Status |
 |---|---|
 | Ping (IOS + Windows presentations) | ✅ |
+| DHCPv4 client/server | ✅ | bounded DORA, lazy lease expiry, no relay/renewal timers |
+| DNS client/server (`A`, NXDOMAIN) | ✅ | UDP/53, static authoritative zone; no recursion |
 | HTTP/FTP/SSH/Telnet | 📋 |

@@ -6,18 +6,19 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use sund_core::NodeId;
-use sund_devices::ip_stack::IpInterface;
 use sund_devices::DeviceKind;
+use sund_devices::ip_stack::IpInterface;
 use sund_packet::MacAddr;
 use sund_sim::Network;
 use sund_sim::device::Device as _;
 
 use crate::commands::{
-    arp_rows, device_kind, interface_detail, ip_interface_brief_rows, ip_route_rows,
-    resolve_iface, run_ping, with_pc, with_router, with_switch, OutcomeView, uptime_string,
+    OutcomeView, arp_rows, device_kind, interface_detail, ip_interface_brief_rows, ip_route_rows,
+    resolve_iface, run_dhcp, run_nslookup, run_ping, uptime_string, with_pc, with_router,
+    with_switch,
 };
 use crate::handlers::*;
-use crate::parser::{invalid_input_marker, match_command, Arg, Match, ParamKind};
+use crate::parser::{Arg, Match, ParamKind, invalid_input_marker, match_command};
 
 fn common_prefix(items: &[String]) -> String {
     if items.is_empty() {
@@ -52,6 +53,8 @@ pub enum Mode {
     GlobalConfig,
     /// Interface configuration (port index).
     IfConfig(u16),
+    /// DHCP pool configuration (IOS-style sub-mode).
+    DhcpPoolConfig,
     /// Console line configuration.
     LineConfig,
     /// VLAN database configuration.
@@ -68,6 +71,7 @@ impl Mode {
             Mode::PrivExec => &tables().priv_exec,
             Mode::GlobalConfig => &tables().global_config,
             Mode::IfConfig(_) => &tables().interface_config,
+            Mode::DhcpPoolConfig => &tables().dhcp_pool_config,
             Mode::LineConfig => &tables().line_config,
             Mode::VlanConfig(_) => &tables().vlan_config,
             Mode::PcConsole => &tables().pc_console,
@@ -164,6 +168,7 @@ impl CliSession {
             Mode::PrivExec => format!("{hostname}#"),
             Mode::GlobalConfig => format!("{hostname}(config)#"),
             Mode::IfConfig(_) => format!("{hostname}(config-if)#"),
+            Mode::DhcpPoolConfig => format!("{hostname}(config-dhcp)#"),
             Mode::LineConfig => format!("{hostname}(config-line)#"),
             Mode::VlanConfig(_) => format!("{hostname}(config-vlan)#"),
             Mode::PcConsole => format!("{hostname}>"),
@@ -231,9 +236,16 @@ impl CliSession {
             let joined = format!(
                 "{}{}",
                 head.join(" "),
-                if head.is_empty() { String::new() } else { " ".to_string() }
+                if head.is_empty() {
+                    String::new()
+                } else {
+                    " ".to_string()
+                }
             );
-            let newline = format!("{joined}{}", if common.len() > lw.len() { common } else { lw });
+            let newline = format!(
+                "{joined}{}",
+                if common.len() > lw.len() { common } else { lw }
+            );
             (newline, candidates)
         }
     }
@@ -308,7 +320,11 @@ impl CliSession {
         if first == "do"
             && matches!(
                 self.mode,
-                Mode::GlobalConfig | Mode::IfConfig(_) | Mode::LineConfig | Mode::VlanConfig(_)
+                Mode::GlobalConfig
+                    | Mode::IfConfig(_)
+                    | Mode::DhcpPoolConfig
+                    | Mode::LineConfig
+                    | Mode::VlanConfig(_)
             )
         {
             if input.words.len() < 2 {
@@ -339,7 +355,10 @@ impl CliSession {
             }
             Match::Ambiguous { bad_word } => {
                 if !apply {
-                    host.write_line(&format!("% Ambiguous command: \"{}\"", input.words[bad_word]));
+                    host.write_line(&format!(
+                        "% Ambiguous command: \"{}\"",
+                        input.words[bad_word]
+                    ));
                 }
             }
             Match::Invalid { bad_word, .. } => {
@@ -358,7 +377,7 @@ impl CliSession {
                 // Session end is signaled by the frontend seeing Goodbye.
             }
             Mode::GlobalConfig => self.mode = Mode::PrivExec,
-            Mode::IfConfig(_) | Mode::LineConfig | Mode::VlanConfig(_) => {
+            Mode::IfConfig(_) | Mode::DhcpPoolConfig | Mode::LineConfig | Mode::VlanConfig(_) => {
                 self.mode = Mode::GlobalConfig
             }
         }
@@ -441,13 +460,8 @@ impl CliSession {
                 let info = {
                     let node = host.node();
                     let net = host.network();
-                    net.device(node).map(|d| {
-                        (
-                            d.kind_name().to_string(),
-                            d.ports().len(),
-                            net.now(),
-                        )
-                    })
+                    net.device(node)
+                        .map(|d| (d.kind_name().to_string(), d.ports().len(), net.now()))
                 };
                 if let Some((kind, port_count, now)) = info {
                     host.write_line("Sund IOS-compatible console");
@@ -486,7 +500,10 @@ impl CliSession {
                 }
             }
             SHOW_IFACE_ONE => {
-                if let Some(arg) = args.iter().find(|a| matches!(a, Arg::Value(ParamKind::Interface, _))) {
+                if let Some(arg) = args
+                    .iter()
+                    .find(|a| matches!(a, Arg::Value(ParamKind::Interface, _)))
+                {
                     let name = arg.as_str().to_string();
                     match resolve_iface(host, &name) {
                         Some(port) => {
@@ -527,6 +544,44 @@ impl CliSession {
                     ));
                 }
             }
+            SHOW_DHCP_BINDING => {
+                let now_secs = host.network().now().as_duration().as_secs_f64() as u64;
+                let rows = with_router(host, |r| {
+                    r.stack
+                        .dhcp_pool
+                        .as_ref()
+                        .map(|pool| pool.bindings(now_secs))
+                })
+                .flatten()
+                .unwrap_or_default();
+                host.write_line("IP address       Client-ID/       Lease expiration   Type");
+                host.write_line("                 Hardware address");
+                for b in rows {
+                    let remaining = b.expires_at.saturating_sub(now_secs);
+                    host.write_line(&format!(
+                        "{:<16} {:<16} {:<18} Automatic",
+                        b.ip,
+                        sund_packet::MacAddr(b.mac).to_string(),
+                        format!("{remaining} sec")
+                    ));
+                }
+            }
+            SHOW_IP_HOST => {
+                let rows = with_router(host, |r| r.stack.dns_zone.entries()).unwrap_or_default();
+                if rows.is_empty() {
+                    host.write_line("% No static host entries");
+                } else {
+                    host.write_line(&format!("{:<28} {}", "Name", "Address"));
+                    for (name, addresses) in rows {
+                        let ips = addresses
+                            .iter()
+                            .map(|ip| ip.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        host.write_line(&format!("{name:<28} {ips}"));
+                    }
+                }
+            }
             SHOW_MAC_TABLE => {
                 let rows = with_switch(host, |s| {
                     s.kernel
@@ -539,7 +594,12 @@ impl CliSession {
                                 .get(entry.port as usize)
                                 .map(|p| abbrev_port(&p.name))
                                 .unwrap_or_default();
-                            (entry.vlan, cisco_style(mac), entry.entry_type.to_string(), port_name)
+                            (
+                                entry.vlan,
+                                cisco_style(mac),
+                                entry.entry_type.to_string(),
+                                port_name,
+                            )
                         })
                         .collect::<Vec<_>>()
                 })
@@ -549,7 +609,10 @@ impl CliSession {
                 host.write_line("Vlan    Mac Address       Type        Ports");
                 host.write_line("----    -----------       --------    -----");
                 for (vlan, mac, kind, port) in rows {
-                    host.write_line(&format!("{:<4}    {:<16}  {:<10}    {}", vlan, mac, kind, port));
+                    host.write_line(&format!(
+                        "{:<4}    {:<16}  {:<10}    {}",
+                        vlan, mac, kind, port
+                    ));
                 }
             }
             SHOW_VLAN_BRIEF => {
@@ -578,7 +641,10 @@ impl CliSession {
                 for (id, name, ports) in data {
                     host.write_line(&format!(
                         "{:<4} {:<32} {:<9} {}",
-                        id, name, "active", ports.join(", ")
+                        id,
+                        name,
+                        "active",
+                        ports.join(", ")
                     ));
                 }
             }
@@ -592,28 +658,26 @@ impl CliSession {
                     return;
                 };
                 match run_ping(host, dst) {
-                    Ok(view) => {
-                        match self.mode {
-                            Mode::PcConsole => {
-                                host.write_line(&format!(
-                                    "Pinging {} with 32 bytes of data:",
-                                    view.dst
-                                ));
-                                for l in view.windows_lines() {
-                                    host.write_line(&l);
-                                }
-                            }
-                            _ => {
-                                host.write_line("Type escape sequence to abort.");
-                                host.write_line(&format!(
-                                    "Sending {}, 100-byte ICMP Echos to {}, timeout is {} seconds:",
-                                    view.outcome.sent, view.dst, 2
-                                ));
-                                host.write_line(&view.marks());
-                                host.write_line(&ios_ping_summary(&view));
+                    Ok(view) => match self.mode {
+                        Mode::PcConsole => {
+                            host.write_line(&format!(
+                                "Pinging {} with 32 bytes of data:",
+                                view.dst
+                            ));
+                            for l in view.windows_lines() {
+                                host.write_line(&l);
                             }
                         }
-                    }
+                        _ => {
+                            host.write_line("Type escape sequence to abort.");
+                            host.write_line(&format!(
+                                "Sending {}, 100-byte ICMP Echos to {}, timeout is {} seconds:",
+                                view.outcome.sent, view.dst, 2
+                            ));
+                            host.write_line(&view.marks());
+                            host.write_line(&ios_ping_summary(&view));
+                        }
+                    },
                     Err(e) => host.write_line(&format!("% {e}")),
                 }
             }
@@ -668,7 +732,10 @@ impl CliSession {
             CONF_TERM => self.mode = Mode::GlobalConfig,
 
             HOSTNAME => {
-                let name = args.last().map(|a| a.as_str().to_string()).unwrap_or_default();
+                let name = args
+                    .last()
+                    .map(|a| a.as_str().to_string())
+                    .unwrap_or_default();
                 if name.is_empty() {
                     host.write_line("% Incomplete command.");
                     return;
@@ -692,7 +759,10 @@ impl CliSession {
                 let _ = net.rename_node(node, &name);
             }
             ENABLE_SECRET => {
-                let pw = args.last().map(|a| a.as_str().to_string()).unwrap_or_default();
+                let pw = args
+                    .last()
+                    .map(|a| a.as_str().to_string())
+                    .unwrap_or_default();
                 match device_kind(host) {
                     DeviceKind::Router => {
                         with_router(host, |r| r.enable_secret = Some(pw));
@@ -704,7 +774,10 @@ impl CliSession {
                 }
             }
             ENABLE_PASSWORD => {
-                let pw = args.last().map(|a| a.as_str().to_string()).unwrap_or_default();
+                let pw = args
+                    .last()
+                    .map(|a| a.as_str().to_string())
+                    .unwrap_or_default();
                 match device_kind(host) {
                     DeviceKind::Router => {
                         with_router(host, |r| r.enable_password = Some(pw));
@@ -772,12 +845,76 @@ impl CliSession {
                 }
             }
             NO_IP_ROUTE => {
-                let dst = args.iter().find_map(|a| a.get(ParamKind::Ipv4)).and_then(|s| s.parse::<Ipv4Addr>().ok());
-                let mask = args.iter().filter_map(|a| a.get(ParamKind::Mask)).next().and_then(|s| s.parse::<Ipv4Addr>().ok());
+                let dst = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Ipv4))
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
+                let mask = args
+                    .iter()
+                    .filter_map(|a| a.get(ParamKind::Mask))
+                    .next()
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
                 if let (Some(dst), Some(mask)) = (dst, mask) {
                     with_router(host, |r| {
                         r.stack.static_routes.remove(dst, mask);
                     });
+                }
+            }
+            IP_DHCP_POOL => {
+                if device_kind(host) != DeviceKind::Router {
+                    host.write_line("% Only available on routers");
+                    return;
+                }
+                let name = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Word))
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                if name.is_empty() {
+                    host.write_line("% Incomplete command.");
+                    return;
+                }
+                with_router(host, |r| r.stack.dhcp_pool_name = Some(name));
+                self.mode = Mode::DhcpPoolConfig;
+            }
+            NO_IP_DHCP_POOL => {
+                if device_kind(host) != DeviceKind::Router {
+                    host.write_line("% Only available on routers");
+                    return;
+                }
+                with_router(host, |r| {
+                    r.stack.dhcp_pool = None;
+                    r.stack.dhcp_pool_name = None;
+                });
+            }
+            IP_HOST | NO_IP_HOST => {
+                if device_kind(host) != DeviceKind::Router {
+                    host.write_line("% Only available on routers");
+                    return;
+                }
+                let name = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Word))
+                    .map(|s| s.to_string());
+                let address = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Ipv4))
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
+                if handler == IP_HOST {
+                    let (Some(name), Some(address)) = (name, address) else {
+                        host.write_line("% Incomplete command.");
+                        return;
+                    };
+                    let err = with_router(host, |r| r.stack.dns_zone.insert(name, address))
+                        .unwrap_or(Ok(()));
+                    if let Err(e) = err {
+                        host.write_line(&format!("% {e}"));
+                    }
+                } else if let Some(name) = name {
+                    let removed = with_router(host, |r| r.stack.dns_zone.remove(&name));
+                    if removed != Some(true) {
+                        host.write_line(&format!("% No host entry for {name}"));
+                    }
                 }
             }
             INTERFACE => {
@@ -797,11 +934,17 @@ impl CliSession {
                     host.write_line("% Only available on switches");
                     return;
                 }
-                let id = args.iter().find_map(|a| a.get(ParamKind::Number)).and_then(|s| s.parse::<u16>().ok());
+                let id = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Number))
+                    .and_then(|s| s.parse::<u16>().ok());
                 match id {
                     Some(id) if (1..=4094).contains(&id) => {
                         with_switch(host, |s| {
-                            s.kernel.vlans.entry(id).or_insert_with(|| format!("VLAN{id:04}"));
+                            s.kernel
+                                .vlans
+                                .entry(id)
+                                .or_insert_with(|| format!("VLAN{id:04}"));
                         });
                         self.mode = Mode::VlanConfig(id);
                     }
@@ -809,7 +952,10 @@ impl CliSession {
                 }
             }
             NO_VLAN => {
-                let id = args.iter().find_map(|a| a.get(ParamKind::Number)).and_then(|s| s.parse::<u16>().ok());
+                let id = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Number))
+                    .and_then(|s| s.parse::<u16>().ok());
                 match id {
                     Some(1) => host.write_line("% Default VLAN 1 may not be deleted"),
                     Some(id @ 2..=4094) => {
@@ -818,10 +964,15 @@ impl CliSession {
                             // Ports on a deleted VLAN fall back to VLAN 1.
                             for p in s.kernel.ports.iter_mut() {
                                 match &mut p.mode {
-                                    sund_devices::switch_kernel::PortMode::Access(v) if *v == id => {
+                                    sund_devices::switch_kernel::PortMode::Access(v)
+                                        if *v == id =>
+                                    {
                                         *v = 1;
                                     }
-                                    sund_devices::switch_kernel::PortMode::Trunk { native, allowed } => {
+                                    sund_devices::switch_kernel::PortMode::Trunk {
+                                        native,
+                                        allowed,
+                                    } => {
                                         allowed.remove(&id);
                                         if *native == id {
                                             *native = 1;
@@ -874,8 +1025,15 @@ impl CliSession {
                 let Mode::IfConfig(p) = self.mode else {
                     return;
                 };
-                let ip = args.iter().find_map(|a| a.get(ParamKind::Ipv4)).and_then(|s| s.parse::<Ipv4Addr>().ok());
-                let mask = args.iter().filter_map(|a| a.get(ParamKind::Mask)).next().and_then(|s| s.parse::<Ipv4Addr>().ok());
+                let ip = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Ipv4))
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
+                let mask = args
+                    .iter()
+                    .filter_map(|a| a.get(ParamKind::Mask))
+                    .next()
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
                 let (Some(ip), Some(mask)) = (ip, mask) else {
                     host.write_line("% Invalid address or mask");
                     return;
@@ -899,7 +1057,10 @@ impl CliSession {
             }
             IF_DESCRIPTION => {
                 if let Mode::IfConfig(p) = self.mode {
-                    let text = args.last().map(|a| a.as_str().to_string()).unwrap_or_default();
+                    let text = args
+                        .last()
+                        .map(|a| a.as_str().to_string())
+                        .unwrap_or_default();
                     self.with_iface(host, p, |i| i.description = text.clone());
                 }
             }
@@ -910,7 +1071,10 @@ impl CliSession {
             }
             IF_DUPLEX => {
                 if let Mode::IfConfig(p) = self.mode {
-                    let mode = args.last().map(|a| a.as_str().to_ascii_lowercase()).unwrap_or_default();
+                    let mode = args
+                        .last()
+                        .map(|a| a.as_str().to_ascii_lowercase())
+                        .unwrap_or_default();
                     if !matches!(mode.as_str(), "auto" | "full" | "half") {
                         host.write_line("% Invalid duplex mode (auto|full|half)");
                     } else {
@@ -922,7 +1086,10 @@ impl CliSession {
             }
             IF_SPEED => {
                 if let Mode::IfConfig(p) = self.mode {
-                    let speed = args.last().map(|a| a.as_str().to_ascii_lowercase()).unwrap_or_default();
+                    let speed = args
+                        .last()
+                        .map(|a| a.as_str().to_ascii_lowercase())
+                        .unwrap_or_default();
                     let bps = match speed.as_str() {
                         "auto" => None,
                         "10" => Some(10_000_000u64),
@@ -943,7 +1110,10 @@ impl CliSession {
             }
             SW_MODE => {
                 if let Mode::IfConfig(p) = self.mode {
-                    let m = args.last().map(|a| a.as_str().to_ascii_lowercase()).unwrap_or_default();
+                    let m = args
+                        .last()
+                        .map(|a| a.as_str().to_ascii_lowercase())
+                        .unwrap_or_default();
                     match m.as_str() {
                         "access" => {
                             with_switch(host, |s| {
@@ -951,7 +1121,10 @@ impl CliSession {
                                     sp.mode = sund_devices::switch_kernel::PortMode::Access(
                                         match sp.mode {
                                             sund_devices::switch_kernel::PortMode::Access(v) => v,
-                                            sund_devices::switch_kernel::PortMode::Trunk { native, .. } => native,
+                                            sund_devices::switch_kernel::PortMode::Trunk {
+                                                native,
+                                                ..
+                                            } => native,
                                         },
                                     );
                                 }
@@ -981,7 +1154,10 @@ impl CliSession {
             }
             SW_ACCESS_VLAN => {
                 if let Mode::IfConfig(p) = self.mode {
-                    let vlan = args.iter().find_map(|a| a.get(ParamKind::Number)).and_then(|s| s.parse::<u16>().ok());
+                    let vlan = args
+                        .iter()
+                        .find_map(|a| a.get(ParamKind::Number))
+                        .and_then(|s| s.parse::<u16>().ok());
                     match vlan {
                         Some(v) if (1..=4094).contains(&v) => {
                             with_switch(host, |s| {
@@ -998,23 +1174,24 @@ impl CliSession {
             }
             SW_TRUNK_ALLOWED => {
                 if let Mode::IfConfig(p) = self.mode {
-                    let list = args.iter().find_map(|a| a.get(ParamKind::VlanList)).map(|s| s.to_string());
+                    let list = args
+                        .iter()
+                        .find_map(|a| a.get(ParamKind::VlanList))
+                        .map(|s| s.to_string());
                     let Some(list) = list else {
                         host.write_line("% Incomplete command.");
                         return;
                     };
-                    let result = with_switch(host, |s| {
-                        match s.kernel.ports.get_mut(p as usize) {
-                            Some(sp) => match &mut sp.mode {
-                                sund_devices::switch_kernel::PortMode::Trunk { allowed, .. } => {
-                                    apply_vlan_list(&list, allowed).err()
-                                }
-                                sund_devices::switch_kernel::PortMode::Access(_) => {
-                                    Some("Port is not in trunk mode".to_string())
-                                }
-                            },
-                            None => Some("Invalid port".to_string()),
-                        }
+                    let result = with_switch(host, |s| match s.kernel.ports.get_mut(p as usize) {
+                        Some(sp) => match &mut sp.mode {
+                            sund_devices::switch_kernel::PortMode::Trunk { allowed, .. } => {
+                                apply_vlan_list(&list, allowed).err()
+                            }
+                            sund_devices::switch_kernel::PortMode::Access(_) => {
+                                Some("Port is not in trunk mode".to_string())
+                            }
+                        },
+                        None => Some("Invalid port".to_string()),
                     })
                     .flatten();
                     if let Some(e) = result {
@@ -1026,14 +1203,18 @@ impl CliSession {
             }
             SW_TRUNK_NATIVE => {
                 if let Mode::IfConfig(p) = self.mode {
-                    let vlan = args.iter().find_map(|a| a.get(ParamKind::Number)).and_then(|s| s.parse::<u16>().ok());
+                    let vlan = args
+                        .iter()
+                        .find_map(|a| a.get(ParamKind::Number))
+                        .and_then(|s| s.parse::<u16>().ok());
                     match vlan {
                         Some(v) if (1..=4094).contains(&v) => {
-                            let err = with_switch(host, |s| {
-                                match s.kernel.ports.get_mut(p as usize) {
+                            let err =
+                                with_switch(host, |s| match s.kernel.ports.get_mut(p as usize) {
                                     Some(sp) => {
                                         if let sund_devices::switch_kernel::PortMode::Trunk {
-                                            native, ..
+                                            native,
+                                            ..
                                         } = &mut sp.mode
                                         {
                                             *native = v;
@@ -1043,9 +1224,8 @@ impl CliSession {
                                         }
                                     }
                                     None => Some("Invalid port".to_string()),
-                                }
-                            })
-                            .flatten();
+                                })
+                                .flatten();
                             if let Some(e) = err {
                                 host.write_line(&format!("% {e}"));
                             }
@@ -1057,15 +1237,105 @@ impl CliSession {
                 }
             }
 
+            // ---- DHCP pool configuration ----
+            POOL_NETWORK => {
+                if self.mode != Mode::DhcpPoolConfig {
+                    return;
+                }
+                let ip = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Ipv4))
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
+                let mask = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Mask))
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
+                let (Some(ip), Some(mask)) = (ip, mask) else {
+                    host.write_line("% Invalid network or mask");
+                    return;
+                };
+                let err = with_router(host, |r| r.stack.set_dhcp_pool_network(ip, mask))
+                    .unwrap_or(Ok(()));
+                if let Err(e) = err {
+                    host.write_line(&format!("% {e}"));
+                }
+            }
+            POOL_DEFAULT_ROUTER | POOL_DNS_SERVER => {
+                if self.mode != Mode::DhcpPoolConfig {
+                    return;
+                }
+                let Some(address) = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Ipv4))
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok())
+                else {
+                    host.write_line("% Invalid address");
+                    return;
+                };
+                let err = with_router(host, |r| match r.stack.dhcp_pool.as_mut() {
+                    Some(pool) if handler == POOL_DEFAULT_ROUTER => {
+                        pool.set_gateway(address);
+                        Ok(())
+                    }
+                    Some(pool) => {
+                        pool.push_dns(address);
+                        Ok(())
+                    }
+                    None => Err("create the pool with 'network' first".to_string()),
+                })
+                .unwrap_or(Ok(()));
+                if let Err(e) = err {
+                    host.write_line(&format!("% {e}"));
+                }
+            }
+            POOL_LEASE => {
+                if self.mode != Mode::DhcpPoolConfig {
+                    return;
+                }
+                let nums: Vec<u64> = args
+                    .iter()
+                    .filter_map(|a| a.get(ParamKind::Number))
+                    .filter_map(|s| s.parse::<u64>().ok())
+                    .collect();
+                let seconds = match nums.as_slice() {
+                    [days] => days.saturating_mul(86_400),
+                    [days, hours] => days.saturating_mul(86_400) + hours.saturating_mul(3_600),
+                    [days, hours, minutes] => {
+                        days.saturating_mul(86_400)
+                            + hours.saturating_mul(3_600)
+                            + minutes.saturating_mul(60)
+                    }
+                    _ => {
+                        host.write_line("% Invalid lease time");
+                        return;
+                    }
+                };
+                if seconds == 0 {
+                    host.write_line("% Invalid lease time");
+                    return;
+                }
+                with_router(host, |r| {
+                    if let Some(pool) = r.stack.dhcp_pool.as_mut() {
+                        pool.set_lease_seconds(seconds);
+                    }
+                });
+            }
+
             // ---- Line configuration ----
             LINE_PASSWORD => {
-                let pw = args.last().map(|a| a.as_str().to_string()).unwrap_or_default();
+                let pw = args
+                    .last()
+                    .map(|a| a.as_str().to_string())
+                    .unwrap_or_default();
                 self.console_password = Some(pw);
             }
             LINE_LOGIN => self.login_required = true,
             LINE_NO_LOGIN => self.login_required = false,
             LINE_EXEC_TIMEOUT => {
-                let mins = args.iter().find_map(|a| a.get(ParamKind::Number)).and_then(|s| s.parse::<u64>().ok());
+                let mins = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Number))
+                    .and_then(|s| s.parse::<u64>().ok());
                 self.exec_timeout = mins.map(Duration::from_secs);
             }
             LINE_NO_EXEC_TIMEOUT => self.exec_timeout = None,
@@ -1073,7 +1343,10 @@ impl CliSession {
             // ---- VLAN configuration ----
             VLAN_NAME => {
                 if let Mode::VlanConfig(id) = self.mode {
-                    let name = args.last().map(|a| a.as_str().to_string()).unwrap_or_default();
+                    let name = args
+                        .last()
+                        .map(|a| a.as_str().to_string())
+                        .unwrap_or_default();
                     with_switch(host, |s| {
                         s.kernel.vlans.insert(id, name);
                     });
@@ -1082,6 +1355,46 @@ impl CliSession {
 
             // ---- PC console ----
             IPCONFIG => self.pc_ipconfig(host, args),
+            NSLOOKUP => {
+                let name = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Word))
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let server = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Ipv4))
+                    .and_then(|s| s.parse::<Ipv4Addr>().ok());
+                if name.is_empty() {
+                    host.write_line("% Incomplete command.");
+                    return;
+                }
+                match run_nslookup(host, &name, server) {
+                    Ok(result) => {
+                        host.write_line(&format!(
+                            "Server: {}",
+                            server.map_or_else(|| "configured".to_string(), |s| s.to_string())
+                        ));
+                        match (&result.addresses, &result.error) {
+                            (addresses, _) if !addresses.is_empty() => {
+                                host.write_line(&format!("Name:    {}", result.name));
+                                for address in addresses {
+                                    host.write_line(&format!("Address: {address}"));
+                                }
+                            }
+                            (_, Some(error)) => host.write_line(&format!("% {error}")),
+                            _ if result.nxdomain => {
+                                host.write_line(&format!(
+                                    "% Name {} exists, but no A records",
+                                    result.name
+                                ));
+                            }
+                            _ => host.write_line("% Lookup failed"),
+                        }
+                    }
+                    Err(e) => host.write_line(&format!("% {e}")),
+                }
+            }
             ARP_PC => {
                 host.write_line(&format!(
                     "{:<16} {:<18} {:<10}",
@@ -1139,7 +1452,10 @@ impl CliSession {
             // Switch ports only share the description field.
             DeviceKind::Switch => {
                 let current = with_switch(host, |s| {
-                    s.kernel.ports.get(port as usize).map(|p| p.description.clone())
+                    s.kernel
+                        .ports
+                        .get(port as usize)
+                        .map(|p| p.description.clone())
                 })
                 .flatten()
                 .unwrap_or_default();
@@ -1166,7 +1482,13 @@ impl CliSession {
         }
     }
 
-    fn set_iface_ip(&mut self, host: &mut dyn CliHost, port: u16, ip: Option<Ipv4Addr>, mask: Option<Ipv4Addr>) {
+    fn set_iface_ip(
+        &mut self,
+        host: &mut dyn CliHost,
+        port: u16,
+        ip: Option<Ipv4Addr>,
+        mask: Option<Ipv4Addr>,
+    ) {
         match device_kind(host) {
             DeviceKind::Router => {
                 with_router(host, |r| {
@@ -1236,11 +1558,18 @@ impl CliSession {
     }
 
     fn pc_ipconfig(&mut self, host: &mut dyn CliHost, args: &[Arg]) {
-        // ipconfig [/all | /ip a m [/gw g] | /dg g | /dns d]
+        // ipconfig [/all | /dhcp | /ip a m [/gw g] | /dg g | /dns d]
         let has_all = args.iter().any(|a| a.as_str() == "/all");
+        let has_dhcp = args.iter().any(|a| a.as_str() == "/dhcp");
         let parse = |a: &Arg| a.as_str().parse::<Ipv4Addr>().ok();
-        let ip = args.iter().find(|a| matches!(a, Arg::Value(ParamKind::Ipv4, _))).and_then(parse);
-        let mask = args.iter().find(|a| matches!(a, Arg::Value(ParamKind::Mask, _))).and_then(parse);
+        let ip = args
+            .iter()
+            .find(|a| matches!(a, Arg::Value(ParamKind::Ipv4, _)))
+            .and_then(parse);
+        let mask = args
+            .iter()
+            .find(|a| matches!(a, Arg::Value(ParamKind::Mask, _)))
+            .and_then(parse);
         // A second IPv4 value is the gateway in `/ip a m /gw g`.
         let gw = args
             .iter()
@@ -1250,6 +1579,18 @@ impl CliSession {
         if has_all {
             for line in with_pc(host, |pc| pc.ipconfig_output(true)).unwrap_or_default() {
                 host.write_line(&line);
+            }
+            return;
+        }
+        if has_dhcp {
+            match run_dhcp(host) {
+                Ok(result) => {
+                    host.write_line(&result.summary());
+                    for line in with_pc(host, |pc| pc.ipconfig_output(false)).unwrap_or_default() {
+                        host.write_line(&line);
+                    }
+                }
+                Err(e) => host.write_line(&format!("% {e}")),
             }
             return;
         }
@@ -1346,7 +1687,11 @@ pub fn apply_vlan_list(
         *allowed = (1..=4094).collect();
         return Ok(());
     }
-    fn apply_list(list: &str, add: bool, allowed: &mut std::collections::BTreeSet<u16>) -> Result<(), String> {
+    fn apply_list(
+        list: &str,
+        add: bool,
+        allowed: &mut std::collections::BTreeSet<u16>,
+    ) -> Result<(), String> {
         for part in list.split(',') {
             let part = part.trim();
             if part.is_empty() {
@@ -1354,8 +1699,14 @@ pub fn apply_vlan_list(
             }
             match part.split_once('-') {
                 Some((a, b)) => {
-                    let a: u16 = a.trim().parse().map_err(|_| format!("invalid VLAN list '{list}'"))?;
-                    let b: u16 = b.trim().parse().map_err(|_| format!("invalid VLAN list '{list}'"))?;
+                    let a: u16 = a
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid VLAN list '{list}'"))?;
+                    let b: u16 = b
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("invalid VLAN list '{list}'"))?;
                     if a > b || a == 0 || b > 4094 {
                         return Err(format!("invalid VLAN range '{part}'"));
                     }
@@ -1368,7 +1719,9 @@ pub fn apply_vlan_list(
                     }
                 }
                 None => {
-                    let v: u16 = part.parse().map_err(|_| format!("invalid VLAN list '{list}'"))?;
+                    let v: u16 = part
+                        .parse()
+                        .map_err(|_| format!("invalid VLAN list '{list}'"))?;
                     if v == 0 || v > 4094 {
                         return Err(format!("invalid VLAN id {v}"));
                     }
@@ -1399,7 +1752,11 @@ pub fn mask_from_word(w: &str) -> Option<Ipv4Addr> {
     if len > 32 {
         return None;
     }
-    let bits = if len == 0 { 0 } else { (u32::MAX) << (32 - len) };
+    let bits = if len == 0 {
+        0
+    } else {
+        (u32::MAX) << (32 - len)
+    };
     Some(Ipv4Addr::from(bits.to_be_bytes()))
 }
 
@@ -1410,7 +1767,11 @@ fn valid_for_word(kind: ParamKind, w: &str) -> bool {
 
 fn ios_ping_summary(view: &OutcomeView) -> String {
     let o = &view.outcome;
-    let pct = if o.sent == 0 { 0 } else { o.received * 100 / o.sent };
+    let pct = if o.sent == 0 {
+        0
+    } else {
+        o.received * 100 / o.sent
+    };
     format!(
         "Success rate is {} percent ({}/{}), round-trip min/avg/max = {}/{}/{} ms",
         pct,

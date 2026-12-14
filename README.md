@@ -8,8 +8,9 @@ performant, extensible, and maintainable.
 
 ## Status
 
-Phase 1 complete: a working, tested, deterministic network simulation
-core with Ethernet switching, ARP, IPv4, ICMP, an IOS-compatible CLI,
+Phase 1 complete, with the first application services: a working, tested,
+deterministic network simulation core with Ethernet switching, ARP, IPv4,
+ICMP, UDP service dispatch, DHCPv4 and DNS, an IOS-compatible CLI,
 a native `.sund` topology format, and a headless runner. See
 [docs/architecture/overview.md](docs/architecture/overview.md) and the
 [compatibility matrix](docs/compatibility/matrix.md).
@@ -33,7 +34,7 @@ connectivity checks.
 | `sund-core` | Deterministic discrete-event scheduler, virtual time, IDs, RNG |
 | `sund-packet` | Wire-accurate Ethernet/802.1Q, ARP, IPv4, ICMP, UDP, TCP headers |
 | `sund-sim` | Simulation fabric: links, queues, dispatch, device trait, event log |
-| `sund-protocols` | Device-agnostic protocol machinery (ping sessions) |
+| `sund-protocols` | Device-agnostic protocol machinery (ping, DHCP, DNS sessions) |
 | `sund-devices` | Device kernels (IPv4 host/router, L2 switch) and device models |
 | `sund-ios` | Independent Cisco IOS-compatible command interpreter |
 | `sund-topology` | Declarative topologies and the versioned `.sund` file format |
@@ -55,6 +56,8 @@ cargo run -p sund-cli -- inspect lab.pkt      # decrypt and inspect a PT save
 cargo run -p sund-cli -- import lab.pkt lab.sund  # partial, with diagnostics
 cargo run -p sund-cli -- console lab.sund Router0 # imported device CLI
 cargo run -p sund-cli -- ping lab.sund --from Router0 --to 10.0.0.2
+cargo run -p sund-cli -- dhcp lab.sund --from PC0
+cargo run -p sund-cli -- nslookup lab.sund --from PC0 --name pc0.example --server 192.168.1.1
 cargo test --workspace                       # full test suite
 ```
 

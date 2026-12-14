@@ -160,10 +160,18 @@ impl DhcpClientSession {
         let outcome = DhcpOutcome {
             xid: self.xid,
             server: ack.server,
-            ip: if ack.ip.is_unspecified() { chosen.ip } else { ack.ip },
+            ip: if ack.ip.is_unspecified() {
+                chosen.ip
+            } else {
+                ack.ip
+            },
             mask: ack.mask.or(chosen.mask),
             gateway: ack.gateway.or(chosen.gateway),
-            dns: if ack.dns.is_empty() { chosen.dns } else { ack.dns },
+            dns: if ack.dns.is_empty() {
+                chosen.dns
+            } else {
+                ack.dns
+            },
             lease: ack.lease.or(chosen.lease),
         };
         self.outcome = Some(outcome);
@@ -268,6 +276,23 @@ impl DhcpServerLeases {
         self
     }
 
+    /// Updates the advertised default router in place.
+    pub fn set_gateway(&mut self, gateway: Ipv4Addr) {
+        self.gateway = Some(gateway);
+    }
+
+    /// Appends a DNS server to the advertised list (duplicates ignored).
+    pub fn push_dns(&mut self, dns: Ipv4Addr) {
+        if !self.dns.contains(&dns) {
+            self.dns.push(dns);
+        }
+    }
+
+    /// Updates the lease duration in seconds (at least one second).
+    pub fn set_lease_seconds(&mut self, seconds: u64) {
+        self.lease_seconds = seconds.max(1);
+    }
+
     /// Pool start address.
     pub fn start(&self) -> Ipv4Addr {
         self.start
@@ -350,7 +375,9 @@ impl DhcpServerLeases {
 
     /// Current binding for a client, if unexpired.
     pub fn binding_for(&self, mac: [u8; 6], now_ticks: u64) -> Option<&DhcpBinding> {
-        self.bindings.get(&mac).filter(|b| !is_expired(b, now_ticks))
+        self.bindings
+            .get(&mac)
+            .filter(|b| !is_expired(b, now_ticks))
     }
 
     /// Bindings in MAC order, with expired entries omitted.
@@ -484,12 +511,9 @@ mod tests {
 
     #[test]
     fn leases_expire_lazily_and_can_be_released() {
-        let mut pool = DhcpServerLeases::new(
-            Ipv4Addr::new(10, 0, 0, 10),
-            Ipv4Addr::new(10, 0, 0, 10),
-            10,
-        )
-        .expect("pool");
+        let mut pool =
+            DhcpServerLeases::new(Ipv4Addr::new(10, 0, 0, 10), Ipv4Addr::new(10, 0, 0, 10), 10)
+                .expect("pool");
         pool.offer(MAC1, 100);
         pool.commit(MAC1, Ipv4Addr::new(10, 0, 0, 10), 100);
         assert!(pool.binding_for(MAC1, 109).is_some());
@@ -505,11 +529,9 @@ mod tests {
 
     #[test]
     fn invalid_pool_is_rejected() {
-        assert!(DhcpServerLeases::new(
-            Ipv4Addr::new(10, 0, 0, 20),
-            Ipv4Addr::new(10, 0, 0, 10),
-            60,
-        )
-        .is_err());
+        assert!(
+            DhcpServerLeases::new(Ipv4Addr::new(10, 0, 0, 20), Ipv4Addr::new(10, 0, 0, 10), 60,)
+                .is_err()
+        );
     }
 }

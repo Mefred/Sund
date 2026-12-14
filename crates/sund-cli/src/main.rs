@@ -38,6 +38,8 @@ fn run(args: Vec<String>) -> i32 {
             }
         },
         Some("ping") => cmd_ping(&args[1..]),
+        Some("dhcp") => cmd_dhcp(&args[1..]),
+        Some("nslookup") => cmd_nslookup(&args[1..]),
         Some("console") => cmd_console(&args[1..]),
         Some("bench") => cmd_bench(args.get(1).map(|s| s.as_str())),
         Some("inspect") => match args.get(1) {
@@ -59,6 +61,8 @@ fn run(args: Vec<String>) -> i32 {
             println!("  sund demo <two-pcs|two-subnets>   Run a built-in demo scenario");
             println!("  sund run <file.sund>              Load a topology and run to quiescence");
             println!("  sund ping <file.sund> --from NAME --to IP");
+            println!("  sund dhcp <file.sund> --from NAME");
+            println!("  sund nslookup <file.sund> --from NAME --name HOST [--server IP]");
             println!("  sund console <file.sund> <device> Open a device console");
             println!("  sund bench [scheduler|network]    Run benchmarks");
             println!("  sund inspect <file.pkt>           Inspect a Packet Tracer file");
@@ -402,6 +406,184 @@ fn cmd_ping(args: &[String]) -> i32 {
     let mut sess = CliSession::for_device(&mut host);
     sess.execute(&mut host, &format!("ping {dst}"));
     0
+}
+
+fn parse_path_and_from(args: &[String]) -> Option<(String, String)> {
+    let mut path = None;
+    let mut from = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--from" => {
+                from = args.get(i + 1).cloned();
+                i += 2;
+            }
+            other => {
+                if path.is_none() {
+                    path = Some(other.to_string());
+                }
+                i += 1;
+            }
+        }
+    }
+    Some((path?, from?))
+}
+
+fn load_topology(path: &str) -> Option<Network> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("cannot read {path}: {e}");
+            return None;
+        }
+    };
+    let spec = match TopologySpec::from_json(&text) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("format error: {e}");
+            return None;
+        }
+    };
+    match spec.build() {
+        Ok(net) => Some(net),
+        Err(e) => {
+            eprintln!("build error: {e}");
+            None
+        }
+    }
+}
+
+fn cmd_dhcp(args: &[String]) -> i32 {
+    let Some((path, from)) = parse_path_and_from(args) else {
+        eprintln!("usage: sund dhcp <file.sund> --from NAME");
+        return 2;
+    };
+    let Some(mut net) = load_topology(&path) else {
+        return 1;
+    };
+    let Some(node) = net.node_by_name(&from) else {
+        eprintln!("device '{from}' not found");
+        return 1;
+    };
+    struct AppHost<'a> {
+        net: &'a mut Network,
+        node: sund_core::NodeId,
+    }
+    impl<'a> CliHost for AppHost<'a> {
+        fn network(&mut self) -> &mut Network {
+            self.net
+        }
+        fn node(&mut self) -> sund_core::NodeId {
+            self.node
+        }
+        fn write_line(&mut self, line: &str) {
+            println!("{line}");
+        }
+    }
+    let mut host = AppHost {
+        net: &mut net,
+        node,
+    };
+    match sund_ios::commands::run_dhcp(&mut host) {
+        Ok(result) => {
+            println!("{}", result.summary());
+            if result.error.is_some() { 1 } else { 0 }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn cmd_nslookup(args: &[String]) -> i32 {
+    let mut path = None;
+    let mut from = None;
+    let mut name = None;
+    let mut server = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--from" => {
+                from = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--name" => {
+                name = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--server" => {
+                server = args.get(i + 1).and_then(|s| s.parse::<Ipv4Addr>().ok());
+                if server.is_none() {
+                    eprintln!(
+                        "invalid DNS server '{}'",
+                        args.get(i + 1).cloned().unwrap_or_default()
+                    );
+                    return 2;
+                }
+                i += 2;
+            }
+            other => {
+                if path.is_none() {
+                    path = Some(other.to_string());
+                } else if name.is_none() {
+                    name = Some(other.to_string());
+                }
+                i += 1;
+            }
+        }
+    }
+    let (Some(path), Some(from), Some(name)) = (path, from, name) else {
+        eprintln!("usage: sund nslookup <file.sund> --from NAME --name HOST [--server IP]");
+        return 2;
+    };
+    let Some(mut net) = load_topology(&path) else {
+        return 1;
+    };
+    let Some(node) = net.node_by_name(&from) else {
+        eprintln!("device '{from}' not found");
+        return 1;
+    };
+    struct AppHost<'a> {
+        net: &'a mut Network,
+        node: sund_core::NodeId,
+    }
+    impl<'a> CliHost for AppHost<'a> {
+        fn network(&mut self) -> &mut Network {
+            self.net
+        }
+        fn node(&mut self) -> sund_core::NodeId {
+            self.node
+        }
+        fn write_line(&mut self, line: &str) {
+            println!("{line}");
+        }
+    }
+    let mut host = AppHost {
+        net: &mut net,
+        node,
+    };
+    match sund_ios::commands::run_nslookup(&mut host, &name, server) {
+        Ok(result) => {
+            if !result.addresses.is_empty() {
+                println!("Name:    {}", result.name);
+                for address in result.addresses {
+                    println!("Address: {address}");
+                }
+                0
+            } else if let Some(error) = result.error {
+                eprintln!("{error}");
+                1
+            } else {
+                eprintln!("{} has no A record", result.name);
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 fn cmd_console(args: &[String]) -> i32 {

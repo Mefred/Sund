@@ -20,14 +20,17 @@
    observation) and align our error/help text.
 4. **STP (802.1D)** 📋: makes multi-switch topologies safe; prerequisite
    for realistic labs.
-5. **TCP/UDP stacks + DHCP + DNS** 📋: real transport, server devices.
+5. **TCP/UDP stacks + DHCP + DNS** 🔶: UDP service dispatch and DHCPv4/DNS
+   applications are implemented on the shared IP stack; full TCP, relays,
+   renewal timers, and a dedicated server device remain.
 6. **Performance pass** 📋: release-build profiling, allocator tuning,
    snapshot-on-write for GUI undo.
 
 ## Phase 3 — Depth
 
 * OSPF (single area first), RSTP, EtherChannel, IPv6/ND, ACLs.
-* L3 switch, server devices, activity evaluation v2 against real state.
+* L3 switch, dedicated server devices (HTTP/FTP/SSH plus richer DHCP/DNS),
+  activity evaluation v2 against real state.
 * Broaden PT topology import (additional devices/features) only where the
   native simulation can represent them; compatibility regression suite
   with independently created fixtures.
