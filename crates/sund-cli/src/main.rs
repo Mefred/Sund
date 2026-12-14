@@ -522,6 +522,9 @@ fn cmd_inspect(path: &str) -> i32 {
     if let Some(diagnostics) = report.import_diagnostics {
         println!("  import notes  : {diagnostics}");
     }
+    if report.pt_activity {
+        println!("  activity     : assessment data ignored (topology only)");
+    }
     println!(
         "  import       : {}",
         if report.import_supported {
@@ -564,6 +567,10 @@ fn cmd_import(args: &[String]) -> i32 {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("imported");
+    if doc.devices.is_empty() && doc.links.is_empty() {
+        eprintln!("{input}: no topology found in decoded XML; refusing to write {output}");
+        return 1;
+    }
     let plan = sund_compat::import::plan(&doc, name);
 
     println!(
@@ -578,6 +585,10 @@ fn cmd_import(args: &[String]) -> i32 {
             eprintln!("import contains errors; refusing to write {output}");
             return 1;
         }
+    }
+    if plan.devices_imported == 0 && plan.links_imported == 0 {
+        eprintln!("no supported topology items found; refusing to write {output}");
+        return 1;
     }
 
     // Validate by building through the normal topology path before writing.

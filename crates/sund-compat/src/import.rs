@@ -181,6 +181,8 @@ fn is_ignored_interface(name: &str) -> bool {
 
 /// Plans an import. `name` is used for the resulting topology name.
 pub fn plan(doc: &PtDocument, name: impl Into<String>) -> ImportPlan {
+    // `doc.diagnostics` already includes the activity note when applicable;
+    // keep the plan's notes identical to the parse notes plus mapping skips.
     let mut diagnostics = doc.diagnostics.clone();
     let mut spec = TopologySpec::new(name);
     let mut used_names: BTreeSet<String> = BTreeSet::new();
@@ -1017,6 +1019,30 @@ mod tests {
             .unwrap();
         assert_eq!(node.config[one + 1], "shutdown");
         assert_eq!(node.config[one + 2], "exit");
+    }
+
+    #[test]
+    fn unsupported_only_document_imports_nothing() {
+        // Real activity saves such as sokoban.pka contain only MCU/Thing
+        // devices. The CLI refuses to write these; assert the precondition
+        // it checks (zero imported devices and links) directly here.
+        let xml = "<PACKETTRACER5><NETWORK><DEVICES>\
+            <DEVICE><ENGINE><TYPE model=\"MCUComponent\">Thing</TYPE>\
+            <NAME>T0</NAME></ENGINE></DEVICE>\
+            <DEVICE><ENGINE><TYPE model=\"MCUComponent\">Thing</TYPE>\
+            <NAME>T1</NAME></ENGINE></DEVICE>\
+            </DEVICES><LINKS/></NETWORK></PACKETTRACER5>";
+        let doc = schema::parse(xml).expect("parse");
+        let plan = plan(&doc, "x");
+        assert_eq!(plan.devices_imported, 0);
+        assert_eq!(plan.links_imported, 0);
+        assert_eq!(plan.devices_skipped, 2);
+        assert!(plan.spec.nodes.is_empty());
+        assert!(
+            plan.diagnostics
+                .iter()
+                .any(|d| d.severity == crate::Severity::Warning)
+        );
     }
 
     #[test]

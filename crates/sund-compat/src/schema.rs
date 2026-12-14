@@ -29,6 +29,9 @@ pub enum SchemaError {
 /// A parsed Packet Tracer save document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PtDocument {
+    /// True when the XML came from a `<PACKETTRACER5_ACTIVITY>` wrapper.
+    /// Only the embedded topology is read; assessment logic is ignored.
+    pub is_activity: bool,
     /// `<VERSION>` text, e.g. `9.0.0.0000`.
     pub version: Option<String>,
     /// Devices in `<NETWORK>/<DEVICES>` order (links index into this list
@@ -130,22 +133,56 @@ pub fn parse(xml: &str) -> Result<PtDocument, SchemaError> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| SchemaError::Xml(e.to_string()))?;
     let root = doc.root_element();
     let root_name = root.tag_name().name();
-    if root_name != "PACKETTRACER5" && !root_name.starts_with("PACKETTRACER") {
+    if root_name != "PACKETTRACER5" && root_name != "PACKETTRACER5_ACTIVITY" {
         return Err(SchemaError::Root(root_name.to_string()));
     }
 
     let mut diagnostics = Vec::new();
-    let version = child_text(root, "VERSION").filter(|v| !v.is_empty());
+    let is_activity = root_name == "PACKETTRACER5_ACTIVITY";
+
+    // Activity saves wrap one or more <PACKETTRACER5> topology sections in
+    // an assessment document. Use the first section that actually contains
+    // a network; later sections are embedded snapshots and are ignored.
+    let (source, is_activity) = if is_activity {
+        let candidate = root.descendants().find(|n| {
+            n.is_element()
+                && n.tag_name().name() == "PACKETTRACER5"
+                && child(*n, "NETWORK").is_some()
+        });
+        let Some(candidate) = candidate else {
+            diagnostics.push(Diagnostic::warning(
+                "ACTIVITY",
+                "activity document has no embedded <PACKETTRACER5>/<NETWORK> section",
+            ));
+            return Ok(PtDocument {
+                is_activity,
+                version: child_text(root, "VERSION").filter(|v| !v.is_empty()),
+                devices: Vec::new(),
+                links: Vec::new(),
+                diagnostics,
+            });
+        };
+        diagnostics.push(Diagnostic::info(
+            "ACTIVITY",
+            "assessment data is not imported; only the embedded topology is mapped",
+        ));
+        (candidate, true)
+    } else {
+        (root, false)
+    };
+
+    let version = child_text(source, "VERSION").filter(|v| !v.is_empty());
     let mut devices = Vec::new();
     let mut links = Vec::new();
 
-    let network = child(root, "NETWORK");
+    let network = child(source, "NETWORK");
     let Some(network) = network else {
         diagnostics.push(Diagnostic::warning(
             "NETWORK",
             "document has no <NETWORK> section",
         ));
         return Ok(PtDocument {
+            is_activity,
             version,
             devices,
             links,
@@ -174,6 +211,7 @@ pub fn parse(xml: &str) -> Result<PtDocument, SchemaError> {
     }
 
     Ok(PtDocument {
+        is_activity,
         version,
         devices,
         links,
@@ -459,6 +497,34 @@ mod tests {
         assert!(doc.devices.is_empty());
         assert!(doc.links.is_empty());
         assert!(!doc.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn activity_wrapper_finds_embedded_topology() {
+        let xml = "<PACKETTRACER5_ACTIVITY><VERSION>9.0.0.0000</VERSION>\
+            <ACTIVITY><SCRIPT_MODULE/></ACTIVITY>\
+            <PACKETTRACER5><VERSION>9.0.0.0000</VERSION><NETWORK>\
+            <DEVICES><DEVICE><ENGINE><TYPE model=\"PC-PT\">Pc</TYPE>\
+            <NAME>PC0</NAME></ENGINE></DEVICE></DEVICES>\
+            <LINKS/></NETWORK></PACKETTRACER5>\
+            </PACKETTRACER5_ACTIVITY>";
+        let doc = parse(xml).expect("parse");
+        assert!(doc.is_activity);
+        assert_eq!(doc.devices.len(), 1);
+        assert_eq!(doc.devices[0].name, "PC0");
+        assert!(doc
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("assessment data is not imported")));
+    }
+
+    #[test]
+    fn activity_without_network_is_empty_and_diagnosed() {
+        let doc = parse("<PACKETTRACER5_ACTIVITY><ACTIVITY/></PACKETTRACER5_ACTIVITY>")
+            .expect("parse");
+        assert!(doc.is_activity);
+        assert!(doc.devices.is_empty());
+        assert!(doc.diagnostics.iter().any(|d| d.message.contains("no embedded")));
     }
 
     #[test]

@@ -1,13 +1,13 @@
-//! Packet Tracer file format compatibility layer (phase 1: inspection).
+//! Packet Tracer file format compatibility layer.
 //!
 //! This crate detects Packet Tracer files, decrypts the save transport
 //! (Twofish-EAX between two XOR obfuscation passes, wrapping a Qt
-//! `qCompress` stream) and reports what it found, honestly. Mapping the
-//! recovered `<PACKETTRACER5>` XML onto Sund's native topology model
-//! (import) is not implemented yet, so callers still get a structured
-//! report instead of silent failure. Detection is based on byte-level
-//! inspection of files shipped with Packet Tracer (documented in
-//! `docs/compatibility/pkt-format.md`).
+//! `qCompress` stream) and reports what it found, honestly. The recovered
+//! `<PACKETTRACER5>` XML can be mapped onto Sund's native topology model
+//! for a documented subset of devices and configuration; everything else
+//! is reported through structured diagnostics instead of being silently
+//! dropped. Detection is based on byte-level inspection of files shipped
+//! with Packet Tracer (documented in `docs/compatibility/pkt-format.md`).
 //!
 //! No licensing, authentication, or assessment controls are bypassed by
 //! anything in this crate.
@@ -137,6 +137,8 @@ pub struct InspectReport {
     pub pt_links: Option<usize>,
     /// Number of import diagnostics produced by a trial mapping.
     pub import_diagnostics: Option<usize>,
+    /// True when decoded XML is an activity wrapper; only its topology is read.
+    pub pt_activity: bool,
     /// Honest assessment of import support in this build.
     pub import_supported: bool,
     /// Why import is (not yet) possible.
@@ -244,29 +246,31 @@ pub fn inspect(path: &str, bytes: &[u8]) -> InspectReport {
 
     // If the transport decoded, try the schema reader and a trial import so
     // the report can state real device/link counts and diagnostic counts.
-    let (pt_devices, pt_links, import_diagnostics, import_note) = if let Some(decoded) = &decoded {
-        match schema::parse(&decoded.xml) {
-            Ok(doc) => {
-                let plan = import::plan(&doc, "inspect");
-                let note = format!(
-                    "{} device(s), {} link(s) recognized; {} device(s) and {} link(s) not represented",
-                    plan.devices_imported,
-                    plan.links_imported,
-                    plan.devices_skipped,
-                    plan.links_skipped
-                );
-                (
-                    Some(doc.devices.len()),
-                    Some(doc.links.len()),
-                    Some(plan.diagnostics.len()),
-                    Some(note),
-                )
+    let (pt_devices, pt_links, import_diagnostics, import_note, pt_activity) =
+        if let Some(decoded) = &decoded {
+            match schema::parse(&decoded.xml) {
+                Ok(doc) => {
+                    let plan = import::plan(&doc, "inspect");
+                    let note = format!(
+                        "{} device(s), {} link(s) recognized; {} device(s) and {} link(s) not represented",
+                        plan.devices_imported,
+                        plan.links_imported,
+                        plan.devices_skipped,
+                        plan.links_skipped
+                    );
+                    (
+                        Some(doc.devices.len()),
+                        Some(doc.links.len()),
+                        Some(plan.diagnostics.len()),
+                        Some(note),
+                        doc.is_activity,
+                    )
+                }
+                Err(_) => (None, None, None, None, false),
             }
-            Err(_) => (None, None, None, None),
-        }
-    } else {
-        (None, None, None, None)
-    };
+        } else {
+            (None, None, None, None, false)
+        };
 
     InspectReport {
         flavor,
@@ -281,16 +285,23 @@ pub fn inspect(path: &str, bytes: &[u8]) -> InspectReport {
         pt_devices,
         pt_links,
         import_diagnostics,
+        pt_activity,
         // Partial topology import is implemented for the supported subset;
         // the note and diagnostics state what is not represented.
         import_supported: decrypted_xml,
         note: if looks_zip {
             "ZIP container detected; member extraction is planned but not implemented".to_string()
         } else if decrypted_xml {
+            let activity_note = if pt_activity {
+                "; assessment data ignored; topology only"
+            } else {
+                ""
+            };
             format!(
-                "{}; {}",
+                "{}; {}{}",
                 decrypt_note.unwrap_or_default(),
-                import_note.unwrap_or_else(|| "topology mapping failed".to_string())
+                import_note.unwrap_or_else(|| "topology mapping failed".to_string()),
+                activity_note
             )
         } else if looks_xml {
             "XML detected; use the import command to map it".to_string()
