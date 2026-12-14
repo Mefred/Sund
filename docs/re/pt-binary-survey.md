@@ -56,12 +56,17 @@ The binary retains C++ symbols with a `C`-prefix class convention:
   `Port::CExternalPortAccessManager`, `CNetworkModuleFactory`,
   `CNetworkControllerDialog`, `CNetworkControllerRealWorld` (real-equipment
   integration).
-* **Crypto**: Crypto++ is compiled in; the binary references
-  `/home/cisco/pt/engine/util/cryptopp/eccrypto.cpp` and instantiates
-  `CryptoPP::DataDecryptor<DES_EDE2, SHA1, DataParametersInfo<8,16,20,8,200>>`
-  — DES-EDE2 (two-key 3DES) with SHA1 is the concrete candidate for the
-  file container transform. [hypothesis — needs validation against the
-  loader code]
+* **Crypto**: Crypto++ is statically linked with symbols. Save files use
+  `CryptoPP::EAX_Final<Twofish, true>` (`Util::encrypt<Twofish>`
+  0x3a9ce90 → `Util::cipher<Twofish>` 0x3a9ec90; `Util::decrypt<Twofish>`
+  0x3a9d010). Key = 16×`0x89`, IV = 16×`0x10`. Confirmed by recovering the
+  EAX tag from a shipped sample: the recomputed 128-bit tag matches.
+  `CNetworkFile::saveFileStream` 0x420a300 / `openFile` 0x420a9e0 wrap
+  `toByteArray`/`qCompress`/`encryptPTSave` and
+  `readAll`/`decryptPTSave`/`qUncompress`/`setContent`. A
+  `CryptoPP::DataDecryptor<DES_EDE2, SHA1, …>` symbol exists but is **not**
+  on the save path — the earlier DES-EDE2/SHA1 lead is withdrawn.
+  [decompiled + confirmed empirically]
 
 ### Container handling [observed — strings + symbols]
 
@@ -74,10 +79,12 @@ The binary retains C++ symbols with a `C`-prefix class convention:
 
 ### Not yet located
 
-* The `.pkt` container decrypt/parse entry point (candidates: callers of
-  `CAppWindow::fileOpenZip`/`fileOpenFolder`; the string `encryptTH`
-  appears twice in `.rodata` with no indexed code references — likely a
-  fragment of a longer string or reached via the unindexed 4.4 MB region).
+* The `.pkt` container transform is now mapped (see
+  `docs/compatibility/pkt-format.md`): Twofish-EAX + reverse-XOR
+  obfuscation, tag-verified against a real sample. Remaining gap: the EAX
+  CTR counter convention (the tag is mode-independent) and the resulting
+  inner `qCompress`/XML payload. Ground truth is being taken from a locally
+  built upstream Crypto++ rather than inferred.
 * Simulation event-ordering internals (`Simulation::CSimulation` parse/API
   is IPC-oriented; the actual scheduler classes remain to be identified —
   maybe named differently, e.g. around `CPTPClock`, `CPTPPacket`,
@@ -85,9 +92,9 @@ The binary retains C++ symbols with a `C`-prefix class convention:
 
 ## Planned survey order (next sessions)
 
-1. **File load path (top priority)**: decompile `CAppWindow::fileOpenZip`
-   and its callees to establish the container transform; validate the
-   DES-EDE2/SHA1 hypothesis by decrypting a shipped sample.
+1. **File load path (in progress)**: finish the EAX CTR / qCompress step so
+   the decrypted XML can be read; then document the XML schema and wire an
+   honest `.pkt` reader into `sund-compat`.
 2. **Simulation core**: identify the event scheduler classes (likely near
    `Traffic::CFrameInstance` and the `Simulation` namespace internals);
    determine event ordering semantics and timing units for differential
