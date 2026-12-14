@@ -1,15 +1,20 @@
 //! Packet Tracer file format compatibility layer (phase 1: inspection).
 //!
-//! This crate currently detects Packet Tracer files and reports what it
-//! observed, honestly: importing is not yet supported, and callers get a
-//! structured report instead of silent failure. Detection is based on
-//! byte-level inspection of files shipped with Packet Tracer (documented
-//! in `docs/compatibility/pkt-format.md`).
+//! This crate detects Packet Tracer files, decrypts the save transport
+//! (Twofish-EAX between two XOR obfuscation passes, wrapping a Qt
+//! `qCompress` stream) and reports what it found, honestly. Mapping the
+//! recovered `<PACKETTRACER5>` XML onto Sund's native topology model
+//! (import) is not implemented yet, so callers still get a structured
+//! report instead of silent failure. Detection is based on byte-level
+//! inspection of files shipped with Packet Tracer (documented in
+//! `docs/compatibility/pkt-format.md`).
 //!
 //! No licensing, authentication, or assessment controls are bypassed by
 //! anything in this crate.
 
 use std::fmt;
+
+pub mod pkt;
 
 /// What kind of Packet Tracer file was identified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +56,12 @@ pub struct InspectReport {
     pub looks_zip: bool,
     /// Whether the file looks like plain XML (`<?xml` or `<PT`).
     pub looks_xml: bool,
+    /// Whether the container was successfully decrypted to XML.
+    pub decrypted_xml: bool,
+    /// Root element of the decoded XML, if decryption succeeded.
+    pub xml_root: Option<String>,
+    /// Packet Tracer `<VERSION>` of the decoded XML, if present.
+    pub pt_version: Option<String>,
     /// Honest assessment of import support in this build.
     pub import_supported: bool,
     /// Why import is (not yet) possible.
@@ -65,9 +76,16 @@ impl fmt::Display for InspectReport {
             .unwrap_or_else(|| "unknown".to_string());
         write!(
             f,
-            "Packet Tracer file ({}): {} bytes, zip={}, xml={}",
-            flavor, self.size_bytes, self.looks_zip, self.looks_xml
-        )
+            "Packet Tracer file ({}): {} bytes, zip={}, xml={}, decrypted={}",
+            flavor, self.size_bytes, self.looks_zip, self.looks_xml, self.decrypted_xml
+        )?;
+        if let Some(root) = &self.xml_root {
+            write!(f, ", root=<{}>", root)?;
+        }
+        if let Some(v) = &self.pt_version {
+            write!(f, ", version={v}")?;
+        }
+        Ok(())
     }
 }
 
@@ -109,6 +127,26 @@ pub fn inspect(path: &str, bytes: &[u8]) -> InspectReport {
     let looks_zip = bytes.starts_with(b"PK\x03\x04");
     let looks_xml = bytes.starts_with(b"<?xml") || bytes.starts_with(b"<PT") || bytes.starts_with(b"<!--");
 
+    let (decrypted_xml, xml_root, pt_version, decrypt_note) = if looks_zip {
+        (false, None, None, None)
+    } else {
+        match pkt::decode(bytes) {
+            Ok(decoded) => {
+                let note = format!(
+                    "decrypted to XML (root <{}>{})",
+                    decoded.root,
+                    decoded
+                        .version
+                        .as_deref()
+                        .map(|v| format!(", version {v}"))
+                        .unwrap_or_default()
+                );
+                (true, Some(decoded.root), decoded.version, Some(note))
+            }
+            Err(err) => (false, None, None, Some(format!("container not decoded: {err}"))),
+        }
+    };
+
     InspectReport {
         flavor,
         leading_bytes_hex: leading_hex,
@@ -116,14 +154,25 @@ pub fn inspect(path: &str, bytes: &[u8]) -> InspectReport {
         size_bytes: bytes.len() as u64,
         looks_zip,
         looks_xml,
-        // Honest status: topology import is not implemented yet.
+        decrypted_xml,
+        xml_root,
+        pt_version,
+        // Honest status: the transport is decoded, but mapping the XML to
+        // Sund's topology model (import) is not implemented yet.
         import_supported: false,
         note: if looks_zip {
             "ZIP container detected; member extraction is planned but not implemented".to_string()
+        } else if decrypted_xml {
+            format!(
+                "{}; topology schema mapping is not implemented yet",
+                decrypt_note.unwrap_or_default()
+            )
         } else if looks_xml {
             "XML detected; schema mapping is planned but not implemented".to_string()
         } else {
-            "Encrypted/compressed container; format mapping is under investigation".to_string()
+            decrypt_note.unwrap_or_else(|| {
+                "encrypted container; format mapping is under investigation".to_string()
+            })
         },
     }
 }

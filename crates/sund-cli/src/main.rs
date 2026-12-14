@@ -466,6 +466,16 @@ fn cmd_inspect(path: &str) -> i32 {
     println!("{report}");
     println!("  leading bytes: {}", report.leading_bytes_hex);
     println!("  ascii prefix : {}", report.ascii_prefix);
+    println!(
+        "  decrypted    : {}",
+        if report.decrypted_xml { "yes (XML recovered)" } else { "no" }
+    );
+    if let Some(root) = &report.xml_root {
+        println!("  xml root      : <{root}>");
+    }
+    if let Some(version) = &report.pt_version {
+        println!("  pt version    : {version}");
+    }
     println!("  import       : {}", if report.import_supported { "supported" } else { "not yet supported" });
     println!("  note         : {}", report.note);
     0
