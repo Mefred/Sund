@@ -12,9 +12,11 @@
 //! * IPv4 ([`ipv4`])
 //! * ICMPv4 ([`icmp`])
 //! * UDP ([`udp`]) and TCP header ([`tcp`])
+//! * DHCPv4 ([`dhcp`])
 
 pub mod arp;
 pub mod checksum;
+pub mod dhcp;
 pub mod ethernet;
 pub mod icmp;
 pub mod ipv4;
