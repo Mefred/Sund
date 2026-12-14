@@ -51,6 +51,7 @@ twofish = "0.7"
 cmac = "0.7"
 cipher = "0.4"
 flate2 = "1"
+roxmltree = "0.20"
 
 [profile.release]
 debug = true

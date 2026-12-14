@@ -66,9 +66,9 @@ differences are validated by controlled observation where possible (see
 | Feature | Status | Notes |
 |---|---|---|
 | `.pkt`/`.pka`/`.ptd` container inspection | ✅ | honest reporting; see pkt-format.md |
-| Container decryption/decoding | 📋 | requires loader RE (in progress) |
-| Topology import (devices/links) | 📋 | |
-| Device configuration import | 📋 | |
+| Container decryption/decoding | ✅ | confirmed Twofish-EAX/XOR/qCompress for tested `.pkt` saves; variant failures reported |
+| Topology import (devices/links) | 🔶 | supported PC/switch/router subset; unsupported items reported (see pkt-import.md) |
+| Device configuration import | 🔶 | allowlist-filtered IOS/`ipconfig` replay; unsupported blocks reported |
 | Activity import & evaluation | 📋 | independent fixtures only |
 | Export to PT formats | 📋 | legal/technical review first |
 | Native `.sund` format | ✅ | versioned JSON, stable serialization |

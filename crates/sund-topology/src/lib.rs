@@ -15,7 +15,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sund_core::{NodeId, PortId};
-use sund_devices::{create_device, DeviceKind, DeviceModel};
+use sund_devices::{DeviceKind, DeviceModel, create_device};
 use sund_ios::session::{CliHost, CliSession};
 use sund_sim::{LinkConfig, Network};
 
@@ -83,6 +83,16 @@ pub enum ModelSpec {
         /// GigabitEthernet port count.
         gig_ports: u16,
         /// Serial port count.
+        serial_ports: u16,
+    },
+    /// Router with an explicit FastEthernet / GigabitEthernet / Serial
+    /// layout (e.g. Packet Tracer 1841/2811 models).
+    RouterPorts {
+        /// FastEthernet port count (numbered `0/0…`).
+        fast_ports: u16,
+        /// GigabitEthernet port count (numbered `0/0…`).
+        gig_ports: u16,
+        /// Serial port count (numbered `0/0/0…`).
         serial_ports: u16,
     },
 }
@@ -199,15 +209,33 @@ impl TopologySpec {
         let mut ids: Vec<(String, NodeId)> = Vec::new();
 
         for node in &self.nodes {
-            let kind = DeviceKind::parse(&node.kind)
-                .ok_or_else(|| BuildError::NotFound(format!("unknown device kind '{}'", node.kind)))?;
+            let kind = DeviceKind::parse(&node.kind).ok_or_else(|| {
+                BuildError::NotFound(format!("unknown device kind '{}'", node.kind))
+            })?;
             let model = match node.model {
-                Some(ModelSpec::Switch2960 { fast_ports, gig_uplinks }) => {
-                    DeviceModel::Switch2960 { fast_ports, gig_uplinks }
-                }
-                Some(ModelSpec::Router2911 { gig_ports, serial_ports }) => {
-                    DeviceModel::Router2911 { gig_ports, serial_ports }
-                }
+                Some(ModelSpec::Switch2960 {
+                    fast_ports,
+                    gig_uplinks,
+                }) => DeviceModel::Switch2960 {
+                    fast_ports,
+                    gig_uplinks,
+                },
+                Some(ModelSpec::Router2911 {
+                    gig_ports,
+                    serial_ports,
+                }) => DeviceModel::Router2911 {
+                    gig_ports,
+                    serial_ports,
+                },
+                Some(ModelSpec::RouterPorts {
+                    fast_ports,
+                    gig_ports,
+                    serial_ports,
+                }) => DeviceModel::RouterPorts {
+                    fast_ports,
+                    gig_ports,
+                    serial_ports,
+                },
                 None => match kind {
                     DeviceKind::Switch => DeviceModel::Switch2960 {
                         fast_ports: 8,
@@ -222,7 +250,9 @@ impl TopologySpec {
             };
             let name = node.name.clone();
             let node_id = net
-                .add_node(name.clone(), |id, name| create_device(kind, &model, id, name))
+                .add_node(name.clone(), |id, name| {
+                    create_device(kind, &model, id, name)
+                })
                 .map_err(|e| BuildError::Duplicate(e.to_string()))?;
             ids.push((name, node_id));
 
@@ -275,8 +305,9 @@ fn resolve(net: &Network, node: NodeId, port: &str) -> Result<u16, BuildError> {
     let device = net
         .device(node)
         .ok_or_else(|| BuildError::NotFound(format!("device '{}' not found", node)))?;
-    sund_devices::naming::resolve_port(device.ports(), port)
-        .ok_or_else(|| BuildError::NotFound(format!("port '{port}' not found on '{}'", device.name())))
+    sund_devices::naming::resolve_port(device.ports(), port).ok_or_else(|| {
+        BuildError::NotFound(format!("port '{port}' not found on '{}'", device.name()))
+    })
 }
 
 /// Applies configuration lines through the IOS interpreter, collecting
@@ -394,7 +425,8 @@ mod tests {
         let mut net = spec.build().unwrap();
         net.act_on_device(net.node_by_name("PC0").unwrap(), |dev, ctx| {
             let pc = dev.as_any_mut().downcast_mut::<Pc>().unwrap();
-            pc.ping(ctx, std::net::Ipv4Addr::new(192, 168, 1, 2)).unwrap();
+            pc.ping(ctx, std::net::Ipv4Addr::new(192, 168, 1, 2))
+                .unwrap();
         });
         net.run_quiescent(100_000);
         let outcome = net

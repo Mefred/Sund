@@ -10,12 +10,10 @@ use std::time::Duration;
 use sund_core::NodeId;
 use sund_packet::Frame;
 use sund_protocols::ping::PingConfig;
-use sund_sim::device::{Device, DeviceTimerId, PortDesc, PortState};
 use sund_sim::NetCtx;
+use sund_sim::device::{Device, DeviceTimerId, PortDesc, PortState};
 
-use crate::ip_stack::{
-    timers, IpInterface, IpStack, Route, RouteKind, SendError, DEFAULT_TTL,
-};
+use crate::ip_stack::{DEFAULT_TTL, IpInterface, IpStack, Route, RouteKind, SendError, timers};
 use crate::naming;
 
 /// A simulated router.
@@ -46,7 +44,24 @@ impl Router {
     /// Creates a router with `gig_ports` GigabitEthernet and
     /// `serial_ports` Serial interfaces, all unconfigured.
     pub fn new(node: NodeId, name: String, gig_ports: u16, serial_ports: u16) -> Self {
+        Router::with_ports(node, name, 0, gig_ports, serial_ports)
+    }
+
+    /// Creates a router with explicit FastEthernet, GigabitEthernet and
+    /// Serial port counts. Ports are numbered the way IOS numbers the
+    /// corresponding Packet Tracer models: `FastEthernet0/0…`,
+    /// `GigabitEthernet0/0…`, `Serial0/0/0…`.
+    pub fn with_ports(
+        node: NodeId,
+        name: String,
+        fast_ports: u16,
+        gig_ports: u16,
+        serial_ports: u16,
+    ) -> Self {
         let mut ports = Vec::new();
+        for i in 0..fast_ports {
+            ports.push(naming::fast_ethernet(0, i));
+        }
         for i in 0..gig_ports {
             ports.push(naming::gigabit_ethernet(0, i));
         }

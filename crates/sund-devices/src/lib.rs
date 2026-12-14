@@ -22,9 +22,7 @@ pub mod switch_kernel;
 use sund_core::NodeId;
 use sund_sim::device::Device;
 
-pub use ip_stack::{
-    ArpCache, IpInterface, IpStack, Route, RouteKind, StaticRouteTable,
-};
+pub use ip_stack::{ArpCache, IpInterface, IpStack, Route, RouteKind, StaticRouteTable};
 pub use pc::Pc;
 pub use router_dev::Router;
 pub use switch_dev::Switch;
@@ -83,6 +81,13 @@ pub enum DeviceModel {
     Switch2960 { fast_ports: u16, gig_uplinks: u16 },
     /// ISR-style router.
     Router2911 { gig_ports: u16, serial_ports: u16 },
+    /// Router with an explicit FastEthernet / GigabitEthernet / Serial
+    /// port layout (used when importing models such as the 1841 or 2811).
+    RouterPorts {
+        fast_ports: u16,
+        gig_ports: u16,
+        serial_ports: u16,
+    },
 }
 
 impl Default for DeviceModel {
@@ -105,12 +110,34 @@ pub fn create_device(
 ) -> Box<dyn Device> {
     match (kind, model) {
         (DeviceKind::Pc, _) => Box::new(Pc::new(node, name)),
-        (DeviceKind::Switch, DeviceModel::Switch2960 { fast_ports, gig_uplinks }) => {
-            Box::new(Switch::new(node, name, *fast_ports, *gig_uplinks))
-        }
-        (DeviceKind::Router, DeviceModel::Router2911 { gig_ports, serial_ports }) => {
-            Box::new(Router::new(node, name, *gig_ports, *serial_ports))
-        }
+        (
+            DeviceKind::Switch,
+            DeviceModel::Switch2960 {
+                fast_ports,
+                gig_uplinks,
+            },
+        ) => Box::new(Switch::new(node, name, *fast_ports, *gig_uplinks)),
+        (
+            DeviceKind::Router,
+            DeviceModel::Router2911 {
+                gig_ports,
+                serial_ports,
+            },
+        ) => Box::new(Router::new(node, name, *gig_ports, *serial_ports)),
+        (
+            DeviceKind::Router,
+            DeviceModel::RouterPorts {
+                fast_ports,
+                gig_ports,
+                serial_ports,
+            },
+        ) => Box::new(Router::with_ports(
+            node,
+            name,
+            *fast_ports,
+            *gig_ports,
+            *serial_ports,
+        )),
         (kind, _) => {
             // Reserved kinds fall back to their closest implemented model
             // rather than failing the build.

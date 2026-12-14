@@ -5,8 +5,8 @@ use std::net::Ipv4Addr;
 use std::time::Instant;
 
 use sund_devices::Pc;
-use sund_ios::session::{CliHost, CliSession};
 use sund_ios::Mode;
+use sund_ios::session::{CliHost, CliSession};
 use sund_sim::Network;
 use sund_topology::{Endpoint, LinkSpec, NodeSpec, TopologySpec};
 
@@ -47,6 +47,7 @@ fn run(args: Vec<String>) -> i32 {
                 2
             }
         },
+        Some("import") => cmd_import(&args[1..]),
         Some("--version") | Some("version") => {
             println!("sund {}", env!("CARGO_PKG_VERSION"));
             0
@@ -61,6 +62,7 @@ fn run(args: Vec<String>) -> i32 {
             println!("  sund console <file.sund> <device> Open a device console");
             println!("  sund bench [scheduler|network]    Run benchmarks");
             println!("  sund inspect <file.pkt>           Inspect a Packet Tracer file");
+            println!("  sund import <file.pkt> <out.sund> Import a supported PT topology");
             0
         }
     }
@@ -190,11 +192,23 @@ fn two_subnets_spec() -> TopologySpec {
 }
 
 fn demo_two_pcs() -> i32 {
-    demo("Two PCs through a switch", two_pcs_spec(), "PC0", "192.168.1.1", "192.168.1.2")
+    demo(
+        "Two PCs through a switch",
+        two_pcs_spec(),
+        "PC0",
+        "192.168.1.1",
+        "192.168.1.2",
+    )
 }
 
 fn demo_two_subnets() -> i32 {
-    demo("Two subnets through a router", two_subnets_spec(), "PC0", "192.168.1.10", "192.168.2.10")
+    demo(
+        "Two subnets through a router",
+        two_subnets_spec(),
+        "PC0",
+        "192.168.1.10",
+        "192.168.2.10",
+    )
 }
 
 fn demo(title: &str, spec: TopologySpec, from: &str, _from_ip: &str, to: &str) -> i32 {
@@ -223,7 +237,11 @@ fn demo(title: &str, spec: TopologySpec, from: &str, _from_ip: &str, to: &str) -
         .and_then(|pc| pc.stack.last_outcome_for(dst).cloned());
     match outcome {
         Some(o) => {
-            let pct = if o.sent == 0 { 0 } else { o.received * 100 / o.sent };
+            let pct = if o.sent == 0 {
+                0
+            } else {
+                o.received * 100 / o.sent
+            };
             println!(
                 "Ping {from} -> {to}: {}/{} succeeded ({}%)",
                 o.received, o.sent, pct
@@ -311,12 +329,21 @@ fn cmd_ping(args: &[String]) -> i32 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--from" => from = args.get(i + 1).cloned(),
-            "--to" => to = args.get(i + 1).cloned(),
-            other if path.is_none() => path = Some(other.to_string()),
-            _ => {}
+            "--from" => {
+                from = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--to" => {
+                to = args.get(i + 1).cloned();
+                i += 2;
+            }
+            other => {
+                if path.is_none() {
+                    path = Some(other.to_string());
+                }
+                i += 1;
+            }
         }
-        i += 2 - (args[i].starts_with("--") as usize);
     }
     let (Some(path), Some(from), Some(to)) = (path, from, to) else {
         eprintln!("usage: sund ping <file.sund> --from NAME --to IP");
@@ -426,7 +453,10 @@ fn cmd_console(args: &[String]) -> i32 {
 
     let mut host = ConsoleHost { net, node };
     let mut sess = CliSession::for_device(&mut host);
-    println!("Sund console — device '{}'. Type 'exit' to leave, '?' for help.", device);
+    println!(
+        "Sund console — device '{}'. Type 'exit' to leave, '?' for help.",
+        device
+    );
     let stdin = std::io::stdin();
     loop {
         let prompt = sess.prompt(&mut host);
@@ -442,8 +472,10 @@ fn cmd_console(args: &[String]) -> i32 {
         if trimmed == "exit" || trimmed == "logout" || trimmed == "quit" {
             sess.execute(&mut host, trimmed);
             // If the session says goodbye on an EXEC mode device, stop.
-            if matches!(sess.mode(), Mode::UserExec | Mode::PrivExec | Mode::PcConsole)
-                && (trimmed == "exit" || trimmed == "quit")
+            if matches!(
+                sess.mode(),
+                Mode::UserExec | Mode::PrivExec | Mode::PcConsole
+            ) && (trimmed == "exit" || trimmed == "quit")
             {
                 break;
             }
@@ -468,7 +500,11 @@ fn cmd_inspect(path: &str) -> i32 {
     println!("  ascii prefix : {}", report.ascii_prefix);
     println!(
         "  decrypted    : {}",
-        if report.decrypted_xml { "yes (XML recovered)" } else { "no" }
+        if report.decrypted_xml {
+            "yes (XML recovered)"
+        } else {
+            "no"
+        }
     );
     if let Some(root) = &report.xml_root {
         println!("  xml root      : <{root}>");
@@ -476,8 +512,85 @@ fn cmd_inspect(path: &str) -> i32 {
     if let Some(version) = &report.pt_version {
         println!("  pt version    : {version}");
     }
-    println!("  import       : {}", if report.import_supported { "supported" } else { "not yet supported" });
+    if let Some(devices) = report.pt_devices {
+        println!(
+            "  pt topology   : {} device(s), {} link(s)",
+            devices,
+            report.pt_links.unwrap_or(0)
+        );
+    }
+    if let Some(diagnostics) = report.import_diagnostics {
+        println!("  import notes  : {diagnostics}");
+    }
+    println!(
+        "  import       : {}",
+        if report.import_supported {
+            "supported (with diagnostics)"
+        } else {
+            "not yet supported"
+        }
+    );
     println!("  note         : {}", report.note);
+    0
+}
+
+fn cmd_import(args: &[String]) -> i32 {
+    let (Some(input), Some(output)) = (args.first(), args.get(1)) else {
+        eprintln!("usage: sund import <file.pkt|pka> <out.sund>");
+        return 2;
+    };
+    let bytes = match std::fs::read(input) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("cannot read {input}: {e}");
+            return 1;
+        }
+    };
+    let decoded = match sund_compat::pkt::decode(&bytes) {
+        Ok(decoded) => decoded,
+        Err(e) => {
+            eprintln!("cannot decode {input}: {e}");
+            return 1;
+        }
+    };
+    let doc = match sund_compat::schema::parse(&decoded.xml) {
+        Ok(doc) => doc,
+        Err(e) => {
+            eprintln!("cannot parse decoded XML: {e}");
+            return 1;
+        }
+    };
+    let name = std::path::Path::new(input)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("imported");
+    let plan = sund_compat::import::plan(&doc, name);
+
+    println!(
+        "import plan: {} device(s) and {} link(s) represented; {} device(s) and {} link(s) skipped",
+        plan.devices_imported, plan.links_imported, plan.devices_skipped, plan.links_skipped
+    );
+    for diagnostic in &plan.diagnostics {
+        println!("  {diagnostic}");
+    }
+    if let Some(worst) = plan.worst_severity() {
+        if worst == sund_compat::Severity::Error {
+            eprintln!("import contains errors; refusing to write {output}");
+            return 1;
+        }
+    }
+
+    // Validate by building through the normal topology path before writing.
+    if let Err(e) = plan.spec.build() {
+        eprintln!("imported topology does not build: {e}");
+        eprintln!("refusing to write {output}");
+        return 1;
+    }
+    if let Err(e) = std::fs::write(output, plan.spec.to_json()) {
+        eprintln!("cannot write {output}: {e}");
+        return 1;
+    }
+    println!("wrote {output}");
     0
 }
 
