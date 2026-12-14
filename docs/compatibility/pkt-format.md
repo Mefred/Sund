@@ -62,41 +62,56 @@ tag = N XOR H XOR C'
 Ciphertext is `EAX_CTR(key, N) XOR message`; Crypto++ derives the CTR
 counter from `N` (big-endian increment).
 
-### Post-cipher obfuscation [confirmed empirically]
+### Post-cipher obfuscation, inner XOR and compression [confirmed empirically]
 
-After EAX the output (ciphertext ‖ 16-byte tag) is written reversed with a
-position-dependent XOR. With `n = file length` and `0 <= i < n`:
+The on-disk transform is composed of **two** XOR passes around Twofish-EAX
+plus Qt compression. Let `n = file length`, `N = inflated-body length`
+(the length of the `qCompress` stream after decryption).
+
+Encryption (`CNetworkFile::saveFileStream`, 0x420a300):
 
 ```
-file[n-1-i] = cipher[i] XOR ((n - n*i) mod 256)
+xml    = QDomDocument::toByteArray()          # <PACKETTRACER5> …
+qc     = qCompress(xml)                        # 4-byte BE length ‖ zlib
+inner[i] = qc[i] XOR ((N - i) & 0xff)          # inner XOR loop in saveFileStream
+cipher = Twofish_EAX_encrypt(inner)            # ct ‖ 16-byte tag
+file[n-1-i] = cipher[i] XOR ((n - n*i) & 0xff) # outer reverse-XOR obfuscation
 ```
 
-Decryption reverses this: `cipher[i] = file[n-1-i] XOR ((n - n*i) mod 256)`.
-The 16-byte EAX tag is the **last** 16 bytes of the recovered `cipher`.
+Decryption (`CNetworkFile::openFile`, 0x420a9e0):
 
-**Tag verification confirmed:** for shipped sample
-`01 Networking/8200/8200.pkt` (65,153 bytes) the recomputed EAX tag equals
-the recovered trailing 16 bytes (a 128-bit match, so the cipher, key, IV,
-EAX/MAC construction and obfuscation are all correct).
+```
+cipher[i] = file[n-1-i] XOR ((n - n*i) & 0xff) # undo outer obfuscation
+inner     = Twofish_EAX_decrypt(cipher)        # verify/strip trailing tag
+qc[i]     = inner[i] XOR ((N - i) & 0xff)      # undo inner XOR loop
+xml       = qUncompress(qc)                    # strip 4-byte length, inflate zlib
+```
 
-## Current status of the inner format [open]
+Notes confirmed from disassembly:
 
-The load path tells us the decrypted plaintext *should* be a `qCompress`
-stream (first 4 bytes big-endian uncompressed length, then `0x78 0x9c …`).
-The independently re-derived EAX decryption currently yields a high-entropy
-body that does **not** begin with a qCompress/zlib header (and does not
-decompress with zlib/raw-deflate/gzip/bz2/lzma/zstd at offsets 0–16).
+* The inner XOR loop in both `saveFileStream` and `openFile` uses the
+  sequence `N, N-1, N-2, …` (byte counter starting at `N`, decremented),
+  i.e. key byte `(N - i) & 0xff`.
+* The outer transform (in `Util::encrypt<Twofish>` / `decrypt<Twofish>`) is
+  the reversed byte order with key `(n - n*i) & 0xff`.
+* `openFile` first tries to parse the raw bytes as XML (plain `.xml`);
+  only if that fails does it run the decrypt → inner-XOR → `qUncompress`
+  path.
 
-Because the EAX tag already proves the ciphertext and key are correct, the
-only undetermined variable is the CTR counter convention. This is being
-resolved by differential testing against a locally built upstream Crypto++
-(ground truth) rather than by guesswork. Until that comparison succeeds and
-the resulting qCompress stream inflates to XML, `.pkt` import remains
-**unsupported**:
+**End-to-end verified:** five shipped samples of different sizes decrypt,
+un-XOR and inflate to well-formed XML with root `<PACKETTRACER5>` and
+`<VERSION>9.0.0.0000</VERSION>` (e.g. `8200.pkt` → 976,137 bytes). The
+recomputed 128-bit EAX tag matches on every sample, so cipher, key, IV,
+EAX/MAC construction, both XOR passes and compression are all confirmed.
 
-* `sund-compat::inspect` reports container statistics and the confirmed
-  transform, and marks import as unsupported.
-* No claim of `.pkt`/`.pka`/`.ptd` import support is made anywhere.
+### Decrypted XML shape [observed]
+
+The inflated document is Packet Tracer's network XML: a `<PACKETTRACER5>`
+root with `<VERSION>`, `<PIXMAPBANK>`, `<NETWORK>` → `<DEVICES>` →
+`<DEVICE>`/`<ENGINE>`, links, and activity blocks. Mapping this schema to
+Sund's native model is the next step; it is **not** yet implemented, so
+`.pkt` *import* is still not offered. Only inspection (container detection,
+decryption, and read-only XML reporting) is supported.
 
 ## Other cipher paths (not used for save files) [decompiled]
 

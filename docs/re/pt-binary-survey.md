@@ -79,12 +79,13 @@ The binary retains C++ symbols with a `C`-prefix class convention:
 
 ### Not yet located
 
-* The `.pkt` container transform is now mapped (see
-  `docs/compatibility/pkt-format.md`): Twofish-EAX + reverse-XOR
-  obfuscation, tag-verified against a real sample. Remaining gap: the EAX
-  CTR counter convention (the tag is mode-independent) and the resulting
-  inner `qCompress`/XML payload. Ground truth is being taken from a locally
-  built upstream Crypto++ rather than inferred.
+* The `.pkt` container transform is fully mapped and verified (see
+  `docs/compatibility/pkt-format.md`): Twofish-EAX (key 16×`0x89`, IV
+  16×`0x10`) between an outer reverse-XOR `(n-n*i)` and an inner XOR
+  `(N-i)`, wrapping `qCompress`→XML. Five shipped samples decrypt and
+  inflate to well-formed `<PACKETTRACER5>` XML with matching 128-bit EAX
+  tags. Remaining work is mapping the XML schema to the native model, not
+  the transport.
 * Simulation event-ordering internals (`Simulation::CSimulation` parse/API
   is IPC-oriented; the actual scheduler classes remain to be identified —
   maybe named differently, e.g. around `CPTPClock`, `CPTPPacket`,
