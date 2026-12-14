@@ -1,0 +1,87 @@
+//! Sund's independent Cisco IOS-compatible command interpreter.
+//!
+//! The interpreter binds parsed commands directly to simulated device
+//! state through the [`CliHost`] trait; nothing here prints canned
+//! responses. Command tables, mode handling, abbreviation, tab
+//! completion, and `?` help are all implemented against the same parser
+//! used for configuration loading, so a topology's stored configuration
+//! lines go through exactly the path a user types.
+//!
+//! See `docs/specifications/ios-cli.md` for the supported command set and
+//! documented deviations from IOS.
+
+pub mod commands;
+pub mod parser;
+pub mod session;
+
+pub use parser::{Arg, Match, Node, ParamKind, Token};
+pub use session::{CliHost, CliSession, Mode};
+
+/// Handler ids used by the command tables. Kept public so the session
+/// module and tests share the same table.
+pub mod handlers {
+    // Exec
+    pub const ENABLE: u16 = 1;
+    pub const DISABLE: u16 = 2;
+    pub const EXIT: u16 = 3;
+    pub const LOGOUT: u16 = 4;
+    pub const SHOW_VERSION: u16 = 10;
+    pub const SHOW_RUN: u16 = 11;
+    pub const SHOW_START: u16 = 12;
+    pub const SHOW_INTERFACES: u16 = 13;
+    pub const SHOW_IFACE_ONE: u16 = 14;
+    pub const SHOW_IP_IFACE_BRIEF: u16 = 15;
+    pub const SHOW_IP_ROUTE: u16 = 16;
+    pub const SHOW_ARP: u16 = 17;
+    pub const SHOW_MAC_TABLE: u16 = 18;
+    pub const SHOW_VLAN_BRIEF: u16 = 19;
+    pub const SHOW_RUN_IFACE: u16 = 20;
+    pub const PING: u16 = 21;
+    pub const WRITE_MEM: u16 = 22;
+    pub const COPY_RUN_START: u16 = 23;
+    pub const ERASE_START: u16 = 24;
+    pub const RELOAD: u16 = 25;
+    pub const TERMINAL_LENGTH: u16 = 26;
+    pub const IPCONFIG: u16 = 27;
+    pub const ARP_PC: u16 = 28;
+
+    // Config
+    pub const CONF_TERM: u16 = 40;
+    pub const END: u16 = 41;
+    pub const HOSTNAME: u16 = 42;
+    pub const ENABLE_SECRET: u16 = 43;
+    pub const ENABLE_PASSWORD: u16 = 44;
+    pub const NO_ENABLE_SECRET: u16 = 45;
+    pub const NO_ENABLE_PASSWORD: u16 = 46;
+    pub const IP_ROUTE: u16 = 47;
+    pub const NO_IP_ROUTE: u16 = 48;
+    pub const INTERFACE: u16 = 49;
+    pub const LINE_CONSOLE: u16 = 50;
+    pub const VLAN: u16 = 51;
+    pub const NO_VLAN: u16 = 52;
+    pub const DO: u16 = 53;
+
+    // Interface config
+    pub const IF_IP_ADDRESS: u16 = 60;
+    pub const IF_NO_IP_ADDRESS: u16 = 61;
+    pub const IF_SHUTDOWN: u16 = 62;
+    pub const IF_NO_SHUTDOWN: u16 = 63;
+    pub const IF_DESCRIPTION: u16 = 64;
+    pub const IF_NO_DESCRIPTION: u16 = 65;
+    pub const IF_DUPLEX: u16 = 66;
+    pub const IF_SPEED: u16 = 67;
+    pub const SW_MODE: u16 = 70;
+    pub const SW_ACCESS_VLAN: u16 = 71;
+    pub const SW_TRUNK_ALLOWED: u16 = 72;
+    pub const SW_TRUNK_NATIVE: u16 = 73;
+
+    // Line config
+    pub const LINE_PASSWORD: u16 = 80;
+    pub const LINE_LOGIN: u16 = 81;
+    pub const LINE_NO_LOGIN: u16 = 82;
+    pub const LINE_EXEC_TIMEOUT: u16 = 83;
+    pub const LINE_NO_EXEC_TIMEOUT: u16 = 84;
+
+    // Vlan config
+    pub const VLAN_NAME: u16 = 90;
+}

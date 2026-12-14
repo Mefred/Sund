@@ -1,0 +1,9 @@
+[package]
+name = "sund-core"
+description = "Deterministic discrete-event simulation foundation for Sund"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

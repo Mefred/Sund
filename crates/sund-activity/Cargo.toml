@@ -1,0 +1,11 @@
+[package]
+name = "sund-activity"
+description = "Activity authoring and assessment model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sund-sim = { workspace = true }
+sund-devices = { workspace = true }

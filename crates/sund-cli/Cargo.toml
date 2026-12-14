@@ -1,0 +1,20 @@
+[package]
+name = "sund-cli"
+description = "Headless simulation runner and benchmark harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sund"
+path = "src/main.rs"
+
+[dependencies]
+sund-core = { workspace = true }
+sund-packet = { workspace = true }
+sund-sim = { workspace = true }
+sund-devices = { workspace = true }
+sund-ios = { workspace = true }
+sund-topology = { workspace = true }
+sund-compat = { workspace = true }

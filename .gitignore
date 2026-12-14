@@ -1,0 +1,12 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Local analysis artifacts must never enter the distributable repository.
+# Packet Tracer binaries, extracted assets and decompiler output live outside.
+*.pkt
+*.pka
+*.ptd
+*.pkz
+*.sund.bak
+.sund-re/

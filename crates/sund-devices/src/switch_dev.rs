@@ -1,0 +1,173 @@
+//! Layer-2 switch device model (Catalyst-style).
+//!
+//! Provides FastEthernet access ports plus optional GigabitEthernet
+//! uplinks, VLAN database, MAC learning, and trunking. Management IP
+//! (SVI) and Spanning Tree are not yet implemented.
+
+use std::any::Any;
+
+use sund_core::NodeId;
+use sund_packet::Frame;
+use sund_sim::device::{Device, DeviceTimerId, PortDesc, PortState, PortType};
+use sund_sim::NetCtx;
+
+use crate::naming;
+use crate::switch_kernel::{PortMode, SwitchKernel, SwitchPort, TIMER_MAC_AGING, TIMER_SWITCH_FORWARD};
+
+/// A simulated access switch.
+#[derive(Clone, Debug)]
+pub struct Switch {
+    node: NodeId,
+    name: String,
+    ports: Vec<PortDesc>,
+    /// Layer-2 kernel.
+    pub kernel: SwitchKernel,
+    /// Startup configuration captured with `copy running-config
+    /// startup-config` (`None` = never written).
+    pub startup_config: Option<Vec<String>>,
+    /// Enable secret (v1: stored as entered).
+    pub enable_secret: Option<String>,
+    /// Enable password (legacy form).
+    pub enable_password: Option<String>,
+}
+
+impl Switch {
+    /// Renames the device.
+    pub fn set_name(&mut self, name: String) {
+        self.name = name;
+    }
+
+    /// Creates a switch with `fast_ports` FastEthernet ports (numbered
+    /// from 0/1) and `gig_uplinks` GigabitEthernet uplinks (0/1..).
+    pub fn new(node: NodeId, name: String, fast_ports: u16, gig_uplinks: u16) -> Self {
+        let mut ports: Vec<PortDesc> = Vec::new();
+        for i in 0..fast_ports {
+            ports.push(naming::fast_ethernet(0, i + 1));
+        }
+        for i in 0..gig_uplinks {
+            ports.push(naming::gigabit_ethernet(0, i + 1));
+        }
+        let kernel_ports = ports
+            .iter()
+            .enumerate()
+            .map(|(i, p)| SwitchPort {
+                index: i as u16,
+                name: p.name.clone(),
+                mac: crate::interface_mac(node, i as u16),
+                admin_up: true,
+                mode: PortMode::Access(1),
+                bandwidth_bps: p.default_bandwidth_bps,
+                description: String::new(),
+                counters: Default::default(),
+            })
+            .collect();
+        Switch {
+            node,
+            name,
+            ports,
+            kernel: SwitchKernel::new(kernel_ports),
+            startup_config: None,
+            enable_secret: None,
+            enable_password: None,
+        }
+    }
+
+    /// Generates the running configuration as IOS lines.
+    pub fn running_config(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        lines.push(format!("hostname {}", self.name));
+        if let Some(secret) = &self.enable_secret {
+            lines.push(format!("enable secret {secret}"));
+        } else if let Some(pw) = &self.enable_password {
+            lines.push(format!("enable password {pw}"));
+        }
+        for (id, vlan_name) in &self.kernel.vlans {
+            if *id != 1 {
+                lines.push(format!("vlan {}", id));
+                lines.push(format!(" name {}", vlan_name));
+            }
+        }
+        for p in &self.kernel.ports {
+            let plines = p.config_lines();
+            if !plines.is_empty() {
+                lines.extend(plines);
+                lines.push("exit".to_string());
+            }
+        }
+        lines
+    }
+
+    /// Resets the switch to factory state (used by `reload`).
+    pub fn reset_to_defaults(&mut self) {
+        let name = self.name.clone();
+        let fast = self
+            .kernel
+            .ports
+            .iter()
+            .filter(|p| p.name.starts_with("Fast"))
+            .count() as u16;
+        let gigs = self
+            .kernel
+            .ports
+            .iter()
+            .filter(|p| p.name.starts_with("Gig"))
+            .count() as u16;
+        let fresh = Switch::new(self.node, name, fast, gigs);
+        self.kernel = fresh.kernel;
+        self.enable_secret = None;
+        self.enable_password = None;
+    }
+}
+
+impl Device for Switch {
+    fn node(&self) -> NodeId {
+        self.node
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind_name(&self) -> &'static str {
+        "Switch"
+    }
+
+    fn ports(&self) -> &[PortDesc] {
+        &self.ports
+    }
+
+    fn port_state(&self, port: u16) -> PortState {
+        match self.kernel.ports.get(port as usize) {
+            Some(p) if p.admin_up => PortState::Up,
+            Some(_) => PortState::AdminDown,
+            None => PortState::Down,
+        }
+    }
+
+    fn handle_frame(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
+        self.kernel.receive_frame(ctx, port, frame);
+    }
+
+    fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
+        match timer.kind {
+            TIMER_SWITCH_FORWARD => self.kernel.forward_tick(ctx),
+            TIMER_MAC_AGING => self.kernel.aging_tick(ctx),
+            _ => {}
+        }
+    }
+
+    fn clone_box(&self) -> Box<dyn Device> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+// PortType is used indirectly via ports; keep the import referenced.
+const _: Option<PortType> = None;

@@ -1,0 +1,10 @@
+[package]
+name = "sund-packet"
+description = "Wire-accurate packet and frame representations with encode/decode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }

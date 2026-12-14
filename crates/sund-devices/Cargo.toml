@@ -1,0 +1,13 @@
+[package]
+name = "sund-devices"
+description = "Concrete device models: PCs, switches, routers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sund-core = { workspace = true }
+sund-packet = { workspace = true }
+sund-sim = { workspace = true }
+sund-protocols = { workspace = true }

@@ -1,0 +1,614 @@
+//! Command tables and handlers.
+//!
+//! Each mode has a static command trie. Handlers receive bound arguments
+//! and operate directly on the simulated device through [`CliHost`];
+//! there are no canned responses. Handler ids live in
+//! [`crate::handlers`].
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use sund_devices::{DeviceKind, Pc, Router, Switch};
+use sund_packet::MacAddr;
+
+use crate::handlers::*;
+use crate::parser::{Node, ParamKind, Token};
+use crate::session::CliHost;
+
+/// All per-mode command tables, built once.
+pub struct ModeTables {
+    pub user_exec: Node,
+    pub priv_exec: Node,
+    pub global_config: Node,
+    pub interface_config: Node,
+    pub line_config: Node,
+    pub vlan_config: Node,
+    pub pc_console: Node,
+}
+
+/// Builds the tables (called once, lazily).
+pub fn build_tables() -> ModeTables {
+    use Token::{Lit as L, Param as P};
+
+    // ---------------- User EXEC ----------------
+    let mut user = Node::default();
+    user.add(&[L("enable")], "Turn on privileged commands", ENABLE);
+    user.add(&[L("exit")], "Exit from the console", EXIT);
+    user.add(&[L("logout")], "Exit from the console", LOGOUT);
+    user.add(&[L("show"), L("version")], "System and engine information", SHOW_VERSION);
+    user.add(&[L("show"), L("interfaces")], "Interface status and counters", SHOW_INTERFACES);
+    user.add(&[L("show"), L("interfaces"), P(ParamKind::Interface)], "One interface", SHOW_IFACE_ONE);
+    user.add(
+        &[L("show"), L("ip"), L("interface"), L("brief")],
+        "Brief IPv4 interface table",
+        SHOW_IP_IFACE_BRIEF,
+    );
+    user.add(&[L("ping"), P(ParamKind::Ipv4)], "Send ICMP echo requests", PING);
+    user.add(&[L("terminal"), L("length"), P(ParamKind::Number)], "Set terminal length (accepted, no paging)", TERMINAL_LENGTH);
+    add_switch_show(&mut user);
+    add_router_show(&mut user);
+
+    // ---------------- Privileged EXEC ----------------
+    let mut priv_ = user.clone();
+    priv_.add(&[L("disable")], "Turn off privileged commands", DISABLE);
+    priv_.add(&[L("configure"), L("terminal")], "Enter configuration mode", CONF_TERM);
+    priv_.add(&[L("show"), L("running-config")], "Current operating configuration", SHOW_RUN);
+    priv_.add(&[L("show"), L("startup-config")], "Configuration at next reload", SHOW_START);
+    priv_.add(&[L("show"), L("running-config"), L("interface"), P(ParamKind::Interface)], "One interface config", SHOW_RUN_IFACE);
+    priv_.add(&[L("write")], "Write running configuration to memory", WRITE_MEM);
+    priv_.add(&[L("copy"), L("running-config"), L("startup-config")], "Save running configuration", COPY_RUN_START);
+    priv_.add(&[L("erase"), L("startup-config")], "Erase the saved configuration", ERASE_START);
+    priv_.add(&[L("reload")], "Reset the device and apply the startup configuration", RELOAD);
+    priv_.add(&[L("write"), L("memory")], "Write running configuration to memory", WRITE_MEM);
+
+    // ---------------- Global configuration ----------------
+    let mut global = Node::default();
+    global.add(&[L("hostname"), P(ParamKind::Word)], "Set the device name", HOSTNAME);
+    global.add(&[L("enable"), L("secret"), P(ParamKind::Secret)], "Set the enable secret", ENABLE_SECRET);
+    global.add(&[L("enable"), L("password"), P(ParamKind::Secret)], "Set the (legacy) enable password", ENABLE_PASSWORD);
+    global.add(&[L("no"), L("enable"), L("secret")], "Remove the enable secret", NO_ENABLE_SECRET);
+    global.add(&[L("no"), L("enable"), L("password")], "Remove the enable password", NO_ENABLE_PASSWORD);
+    global.add(
+        &[L("ip"), L("route"), P(ParamKind::Ipv4), P(ParamKind::Mask), P(ParamKind::Ipv4)],
+        "Static route via next-hop address",
+        IP_ROUTE,
+    );
+    global.add(
+        &[L("no"), L("ip"), L("route"), P(ParamKind::Ipv4), P(ParamKind::Mask)],
+        "Remove static route(s) for a destination",
+        NO_IP_ROUTE,
+    );
+    global.add(&[L("interface"), P(ParamKind::Interface)], "Configure an interface", INTERFACE);
+    global.add(&[L("line"), L("console"), P(ParamKind::Number)], "Configure the console line", LINE_CONSOLE);
+    global.add(&[L("vlan"), P(ParamKind::Number)], "Create/modify a VLAN (switch)", VLAN);
+    global.add(&[L("no"), L("vlan"), P(ParamKind::Number)], "Delete a VLAN (switch)", NO_VLAN);
+    global.add(&[L("end")], "Return to privileged EXEC", END);
+    global.add(&[L("exit")], "Return to privileged EXEC", EXIT);
+    global.add(&[L("do"), P(ParamKind::Rest)], "Run an EXEC command from config mode", DO);
+    add_switch_show(&mut global); // via `do` is standard; direct is tolerated
+    add_router_show(&mut global);
+
+    // ---------------- Interface configuration ----------------
+    let mut iface = Node::default();
+    iface.add(
+        &[L("ip"), L("address"), P(ParamKind::Ipv4), P(ParamKind::Mask)],
+        "Set the interface IPv4 address",
+        IF_IP_ADDRESS,
+    );
+    iface.add(&[L("no"), L("ip"), L("address")], "Remove the interface address", IF_NO_IP_ADDRESS);
+    iface.add(&[L("shutdown")], "Disable the interface", IF_SHUTDOWN);
+    iface.add(&[L("no"), L("shutdown")], "Enable the interface", IF_NO_SHUTDOWN);
+    iface.add(&[L("description"), P(ParamKind::Rest)], "Describe the interface", IF_DESCRIPTION);
+    iface.add(&[L("no"), L("description")], "Clear the description", IF_NO_DESCRIPTION);
+    iface.add(&[L("duplex"), P(ParamKind::Word)], "Set duplex (auto|full|half)", IF_DUPLEX);
+    iface.add(&[L("speed"), P(ParamKind::Word)], "Set speed (auto|10|100|1000)", IF_SPEED);
+    iface.add(&[L("switchport"), L("mode"), P(ParamKind::Word)], "Set port mode (access|trunk)", SW_MODE);
+    iface.add(&[L("switchport"), L("access"), L("vlan"), P(ParamKind::Number)], "Set access VLAN", SW_ACCESS_VLAN);
+    iface.add(&[L("switchport"), L("trunk"), L("allowed"), L("vlan"), P(ParamKind::VlanList)], "Set allowed VLANs on trunk", SW_TRUNK_ALLOWED);
+    iface.add(&[L("switchport"), L("trunk"), L("native"), L("vlan"), P(ParamKind::Number)], "Set native VLAN", SW_TRUNK_NATIVE);
+    iface.add(&[L("end")], "Return to privileged EXEC", END);
+    iface.add(&[L("exit")], "Return to global configuration", EXIT);
+    add_switch_show(&mut iface);
+    add_router_show(&mut iface);
+
+    // ---------------- Line configuration ----------------
+    let mut line = Node::default();
+    line.add(&[L("password"), P(ParamKind::Secret)], "Set the console password", LINE_PASSWORD);
+    line.add(&[L("login")], "Require the password at login", LINE_LOGIN);
+    line.add(&[L("no"), L("login")], "Allow login without a password", LINE_NO_LOGIN);
+    line.add(&[L("exec-timeout"), P(ParamKind::Number)], "Idle timeout minutes (0 = never)", LINE_EXEC_TIMEOUT);
+    line.add(&[L("no"), L("exec-timeout")], "Disable the idle timeout", LINE_NO_EXEC_TIMEOUT);
+    line.add(&[L("end")], "Return to privileged EXEC", END);
+    line.add(&[L("exit")], "Return to global configuration", EXIT);
+
+    // ---------------- VLAN configuration ----------------
+    let mut vlan = Node::default();
+    vlan.add(&[L("name"), P(ParamKind::Word)], "Name the VLAN", VLAN_NAME);
+    vlan.add(&[L("end")], "Return to privileged EXEC", END);
+    vlan.add(&[L("exit")], "Return to global configuration", EXIT);
+
+    // ---------------- PC console ----------------
+    let mut pc = Node::default();
+    pc.add(&[L("ipconfig")], "Show network configuration", IPCONFIG);
+    pc.add(&[L("ipconfig"), L("/all")], "Show full configuration", IPCONFIG);
+    pc.add(&[L("ipconfig"), L("/ip"), P(ParamKind::Ipv4), P(ParamKind::Mask)], "Set static IPv4 address", IPCONFIG);
+    pc.add(&[L("ipconfig"), L("/ip"), P(ParamKind::Ipv4), P(ParamKind::Mask), L("/gw"), P(ParamKind::Ipv4)], "Set address and gateway", IPCONFIG);
+    pc.add(&[L("ipconfig"), L("/dg"), P(ParamKind::Ipv4)], "Set default gateway", IPCONFIG);
+    pc.add(&[L("ipconfig"), L("/dns"), P(ParamKind::Ipv4)], "Set DNS server", IPCONFIG);
+    pc.add(&[L("ping"), P(ParamKind::Ipv4)], "Send ICMP echo requests", PING);
+    pc.add(&[L("arp")], "Show the ARP cache", ARP_PC);
+    pc.add(&[L("arp"), L("-a")], "Show the ARP cache", ARP_PC);
+    pc.add(&[L("show"), L("interfaces")], "Interface status and counters", SHOW_INTERFACES);
+    pc.add(&[L("exit")], "Close the console", EXIT);
+
+    ModeTables {
+        user_exec: user,
+        priv_exec: priv_,
+        global_config: global,
+        interface_config: iface,
+        line_config: line,
+        vlan_config: vlan,
+        pc_console: pc,
+    }
+}
+
+fn add_switch_show(t: &mut Node) {
+    use Token::{Lit as L};
+    t.add(&[L("show"), L("mac"), L("address-table")], "MAC address table", SHOW_MAC_TABLE);
+    t.add(&[L("show"), L("mac-address-table")], "MAC address table", SHOW_MAC_TABLE);
+    t.add(&[L("show"), L("vlan"), L("brief")], "VLAN database", SHOW_VLAN_BRIEF);
+}
+
+fn add_router_show(t: &mut Node) {
+    use Token::{Lit as L, Param as P};
+    t.add(&[L("show"), L("ip"), L("route")], "IPv4 routing table", SHOW_IP_ROUTE);
+    t.add(&[L("show"), L("arp")], "ARP cache", SHOW_ARP);
+    t.add(&[L("show"), L("ip"), L("arp")], "ARP cache", SHOW_ARP);
+    t.add(&[L("show"), L("interfaces"), P(ParamKind::Interface)], "One interface", SHOW_IFACE_ONE);
+}
+
+// ----------------------------------------------------------------------
+// Device access helpers
+// ----------------------------------------------------------------------
+
+pub fn with_router<T>(host: &mut dyn CliHost, f: impl FnOnce(&mut Router) -> T) -> Option<T> {
+    let node = host.node();
+    let net = host.network();
+    net.device_as_mut::<Router>(node).map(f)
+}
+
+pub fn with_switch<T>(host: &mut dyn CliHost, f: impl FnOnce(&mut Switch) -> T) -> Option<T> {
+    let node = host.node();
+    let net = host.network();
+    net.device_as_mut::<Switch>(node).map(f)
+}
+
+pub fn with_pc<T>(host: &mut dyn CliHost, f: impl FnOnce(&mut Pc) -> T) -> Option<T> {
+    let node = host.node();
+    let net = host.network();
+    net.device_as_mut::<Pc>(node).map(f)
+}
+
+/// The device kind of the session's node.
+pub fn device_kind(host: &mut dyn CliHost) -> DeviceKind {
+    let node = host.node();
+    let net = host.network();
+    match net.device(node) {
+        Some(d) => match d.kind_name() {
+            "Router" => DeviceKind::Router,
+            "Switch" => DeviceKind::Switch,
+            _ => DeviceKind::Pc,
+        },
+        None => DeviceKind::Pc,
+    }
+}
+
+/// Formats a MAC in Cisco dotted style.
+pub fn cisco_mac(mac: MacAddr) -> String {
+    mac.to_cisco_string()
+}
+
+/// Resolves an interface argument to a port index on the current device.
+pub fn resolve_iface(host: &mut dyn CliHost, name: &str) -> Option<u16> {
+    let node = host.node();
+    let net = host.network();
+    net.device(node)
+        .map(|d| sund_devices::naming::resolve_port(d.ports(), name))
+        .unwrap_or(None)
+}
+
+/// The full interface list of the current device.
+#[allow(dead_code)]
+pub fn ports_of(host: &mut dyn CliHost) -> Vec<sund_sim::device::PortDesc> {
+    let node = host.node();
+    let net = host.network();
+    net.device(node)
+        .map(|d| d.ports().to_vec())
+        .unwrap_or_default()
+}
+
+/// Runs a ping to completion and returns the outcome. Schedules the ping
+/// through the device and drives the simulation until it finishes.
+pub fn run_ping(host: &mut dyn CliHost, dst: Ipv4Addr) -> Result<OutcomeView, String> {
+    use sund_protocols::ping::PingOutcome;
+    let node = host.node();
+    let net = host.network();
+    net.act_on_device(node, |dev, ctx| {
+        if let Some(pc) = dev.as_any_mut().downcast_mut::<Pc>() {
+            let _ = pc.ping(ctx, dst);
+        } else if let Some(r) = dev.as_any_mut().downcast_mut::<Router>() {
+            let _ = r.ping(ctx, dst);
+        }
+    });
+    let settled = net.run_quiescent(2_000_000);
+    let outcome: Option<PingOutcome> = net
+        .act_on_device(node, |dev, _ctx| {
+            if let Some(pc) = dev.as_any().downcast_ref::<Pc>() {
+                pc.stack.last_outcome_for(dst).cloned()
+            } else if let Some(r) = dev.as_any().downcast_ref::<Router>() {
+                r.stack.last_outcome_for(dst).cloned()
+            } else {
+                None
+            }
+        })
+        .flatten();
+    match (settled, outcome) {
+        (true, Some(o)) => Ok(OutcomeView {
+            dst,
+            outcome: o,
+        }),
+        (_, None) => Err(format!(
+            "ping to {} did not complete (session lost); try again",
+            dst
+        )),
+        (false, Some(o)) => Ok(OutcomeView { dst, outcome: o }),
+    }
+}
+
+/// Rendered ping outcome for the console.
+pub struct OutcomeView {
+    pub dst: Ipv4Addr,
+    pub outcome: sund_protocols::ping::PingOutcome,
+}
+
+impl OutcomeView {
+    /// IOS-style marks: `!` reply, `.` timeout, `U` unreachable.
+    pub fn marks(&self) -> String {
+        self.outcome
+            .probes
+            .iter()
+            .map(|p| match p {
+                sund_protocols::ping::ProbeResult::Reply { .. } => '!',
+                sund_protocols::ping::ProbeResult::Timeout => '.',
+                sund_protocols::ping::ProbeResult::Error => 'U',
+            })
+            .collect()
+    }
+
+    /// Windows-style lines (PC console).
+    pub fn windows_lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in &self.outcome.probes {
+            match p {
+                sund_protocols::ping::ProbeResult::Reply { rtt, ttl } => {
+                    out.push(format!(
+                        "Reply from {}: bytes=32 time={}ms TTL={}",
+                        self.dst,
+                        rtt.as_millis().max(1),
+                        ttl
+                    ));
+                }
+                sund_protocols::ping::ProbeResult::Timeout => {
+                    out.push("Request timed out.".to_string());
+                }
+                sund_protocols::ping::ProbeResult::Error => {
+                    out.push(format!("Destination host unreachable from {}.", self.dst));
+                }
+            }
+        }
+        let loss = if self.outcome.sent == 0 {
+            0
+        } else {
+            100 - (self.outcome.received * 100 / self.outcome.sent)
+        };
+        out.push(format!(
+            "Packets: Sent = {}, Received = {}, Lost = {} ({}% loss)",
+            self.outcome.sent,
+            self.outcome.received,
+            self.outcome.sent - self.outcome.received,
+            loss
+        ));
+        out
+    }
+}
+
+/// Uptime string from virtual time.
+pub fn uptime_string(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        format!("{secs} seconds")
+    } else if secs < 3600 {
+        format!("{} minutes {} seconds", secs / 60, secs % 60)
+    } else {
+        format!("{} hours {} minutes", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+/// Renders `show ip interface brief` body rows for the current device.
+pub fn ip_interface_brief_rows(host: &mut dyn CliHost) -> Vec<(String, String, String, String)> {
+    let mut rows = Vec::new();
+    match device_kind(host) {
+        DeviceKind::Router => {
+            with_router(host, |r| {
+                for i in r.stack.configured_interfaces() {
+                    let (status, proto) = i.brief_status_pair();
+                    rows.push((i.name.clone(), i.ip.map(|a| a.to_string()).unwrap_or_else(|| "unassigned".into()), status.to_string(), proto.to_string()));
+                }
+            });
+        }
+        DeviceKind::Switch => {
+            // No SVI yet: nothing has an IP.
+            with_switch(host, |s| {
+                let _ = s;
+                rows.push(("Vlan1".to_string(), "unassigned".to_string(), "down".to_string(), "down".to_string()));
+            });
+        }
+        _ => {
+            with_pc(host, |pc| {
+                if let Some(i) = pc.stack.interface(0) {
+                    let (status, proto) = i.brief_status_pair();
+                    rows.push((i.name.clone(), i.ip.map(|a| a.to_string()).unwrap_or_else(|| "unassigned".into()), status.to_string(), proto.to_string()));
+                }
+            });
+        }
+    }
+    rows
+}
+
+// ----------------------------------------------------------------------
+// Individual show helpers used by session.rs
+// ----------------------------------------------------------------------
+
+/// The routing table rendered IOS-style.
+pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
+    // Gather table data first (device borrows), then render.
+    struct Row {
+        kind: sund_devices::ip_stack::RouteKind,
+        dst: Ipv4Addr,
+        mask: Ipv4Addr,
+        gateway: Option<Ipv4Addr>,
+        #[allow(dead_code)]
+        out_iface: u16,
+        iface_name: String,
+    }
+    let rows: Vec<Row> = with_router(host, |r| {
+        let mut rows = Vec::new();
+        for iface in r.stack.configured_interfaces() {
+            if let Some((net, mask)) = iface.network() {
+                if iface.is_usable() {
+                    rows.push(Row {
+                        kind: sund_devices::ip_stack::RouteKind::Connected,
+                        dst: net,
+                        mask,
+                        gateway: None,
+                        out_iface: iface.port,
+                        iface_name: iface.name.clone(),
+                    });
+                }
+            }
+        }
+        for rt in r.stack.static_routes.routes() {
+            rows.push(Row {
+                kind: rt.kind,
+                dst: rt.dst,
+                mask: rt.mask,
+                gateway: rt.gateway,
+                out_iface: rt.out_iface,
+                iface_name: r
+                    .stack
+                    .interface(rt.out_iface)
+                    .map(|i| i.name.clone())
+                    .unwrap_or_default(),
+            });
+        }
+        rows
+    })
+    .unwrap_or_default();
+    let has_default = rows.iter().any(|rt| {
+        rt.kind == sund_devices::ip_stack::RouteKind::Static
+            && rt.dst == Ipv4Addr::UNSPECIFIED
+            && rt.mask == Ipv4Addr::UNSPECIFIED
+    });
+
+    let mut lines = vec![
+        "Codes: C - connected, S - static".to_string(),
+        if has_default {
+            "Gateway of last resort is set".to_string()
+        } else {
+            "Gateway of last resort is not set".to_string()
+        },
+    ];
+    for rt in rows.iter().filter(|rt| rt.kind == sund_devices::ip_stack::RouteKind::Connected) {
+        lines.push(format!(
+            "C    {}/{} is directly connected, {}",
+            rt.dst,
+            prefix_len(rt.mask),
+            rt.iface_name
+        ));
+    }
+    for rt in rows.iter().filter(|rt| rt.kind == sund_devices::ip_stack::RouteKind::Static) {
+        match rt.gateway {
+            Some(g) => lines.push(format!(
+                "S    {}/{} [1/0] via {}",
+                rt.dst,
+                prefix_len(rt.mask),
+                g
+            )),
+            None => lines.push(format!(
+                "S    {}/{} [1/0] is directly connected, {}",
+                rt.dst,
+                prefix_len(rt.mask),
+                rt.iface_name
+            )),
+        }
+    }
+    lines
+}
+
+#[allow(dead_code)]
+fn iface_name(host: &mut dyn CliHost, port: u16) -> Option<String> {
+    let node = host.node();
+    let net = host.network();
+    net.device(node)
+        .and_then(|d| d.ports().get(port as usize))
+        .map(|p| p.name.clone())
+}
+
+pub fn prefix_len(mask: Ipv4Addr) -> u8 {
+    mask.octets().iter().map(|b| b.count_ones() as u8).sum()
+}
+
+/// ARP rows for routers and PCs.
+pub fn arp_rows(host: &mut dyn CliHost) -> Vec<(String, String, String, String, String)> {
+    // (address, age, mac, type, interface)
+    let now = host.network().now();
+    let kind = device_kind(host);
+    let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
+    match kind {
+        DeviceKind::Router => {
+            with_router(host, |r| {
+                for (ip, e) in r.stack.arp.iter() {
+                    let age = now.as_duration().saturating_sub(e.learned_at);
+                    let iface = r
+                        .stack
+                        .interface(e.port)
+                        .map(|i| i.name.clone())
+                        .unwrap_or_default();
+                    rows.push((
+                        ip.to_string(),
+                        format!("{}", age.as_secs().min(9999)),
+                        cisco_mac(e.mac),
+                        "ARPA".to_string(),
+                        iface,
+                    ));
+                }
+            });
+        }
+        _ => {
+            with_pc(host, |pc| {
+                for (ip, e) in pc.stack.arp.iter() {
+                    let iface = pc
+                        .stack
+                        .interface(e.port)
+                        .map(|i| i.name.clone())
+                        .unwrap_or_default();
+                    rows.push((
+                        ip.to_string(),
+                        "dynamic".to_string(),
+                        cisco_mac(e.mac),
+                        "dynamic".to_string(),
+                        iface,
+                    ));
+                }
+            });
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+/// Interface detail lines for `show interfaces`.
+pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
+    // Phase 1: static port facts (single network borrow).
+    let (name, state, ptype, is_switch) = {
+        let node = host.node();
+        let net = host.network();
+        let Some(dev) = net.device(node) else {
+            return Vec::new();
+        };
+        let Some(pdesc) = dev.ports().get(port as usize) else {
+            return Vec::new();
+        };
+        let (status, proto) = match dev.port_state(port) {
+            sund_sim::device::PortState::Up => ("up", "up"),
+            sund_sim::device::PortState::AdminDown => ("administratively down", "down"),
+            sund_sim::device::PortState::Down => ("up", "down"),
+        };
+        (
+            pdesc.name.clone(),
+            (status, proto),
+            pdesc.port_type,
+            dev.kind_name() == "Switch",
+        )
+    };
+
+    let mut lines = vec![
+        format!("{name} is {}", state.0),
+        format!("  {} protocol is {}", ptype.short_name(), state.1),
+    ];
+
+    if is_switch {
+        let p = with_switch(host, |s| s.kernel.ports.get(port as usize).cloned()).flatten();
+        if let Some(p) = p {
+            lines.push(format!(
+                "  Description: {}",
+                if p.description.is_empty() { "(none)" } else { &p.description }
+            ));
+            lines.push(format!("  MTU 1500 bytes, BW {} Kbit", p.bandwidth_bps / 1000));
+            lines.push(format!(
+                "  address is {} (bia {})",
+                cisco_mac(p.mac),
+                cisco_mac(p.mac)
+            ));
+            lines.push(format!(
+                "  {} packets input, {} bytes",
+                p.counters.packets_in, p.counters.bytes_in
+            ));
+            lines.push(format!(
+                "  {} packets output, {} bytes",
+                p.counters.packets_out, p.counters.bytes_out
+            ));
+        }
+        return lines;
+    }
+
+    // PC or Router: use the IP stack interface.
+    let node = host.node();
+    let data = host.network()
+        .act_on_device(node, |dev, _ctx| {
+            if let Some(pc) = dev.as_any().downcast_ref::<Pc>() {
+                pc.stack.interface(port).map(|i| (i.clone(), i.counters))
+            } else if let Some(r) = dev.as_any().downcast_ref::<Router>() {
+                r.stack.interface(port).map(|i| (i.clone(), i.counters))
+            } else {
+                None
+            }
+        })
+        .flatten();
+    if let Some((iface, c)) = data {
+        lines.push(format!(
+            "  Description: {}",
+            if iface.description.is_empty() { "(none)" } else { &iface.description }
+        ));
+        lines.push(format!("  MTU 1500 bytes, BW {} Kbit", iface.bandwidth_bps / 1000));
+        lines.push(format!(
+            "  Internet address is {}/{}",
+            iface
+                .ip
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| "unassigned".into()),
+            iface
+                .mask
+                .map(|m| prefix_len(m).to_string())
+                .unwrap_or_default()
+        ));
+        lines.push(format!(
+            "  address is {} (bia {})",
+            cisco_mac(iface.mac),
+            cisco_mac(iface.mac)
+        ));
+        lines.push(format!("  {} packets input, {} bytes", c.packets_in, c.bytes_in));
+        lines.push(format!("  {} packets output, {} bytes", c.packets_out, c.bytes_out));
+    }
+    lines
+}

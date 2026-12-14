@@ -1,0 +1,116 @@
+# IOS-Compatible CLI — Functional Specification
+
+Status: implemented subset, tested. Sund's CLI is an independent
+interpreter that binds commands directly to simulated device state. It is
+not a transcript replayer: `show` commands read live state, configuration
+commands mutate it, and `ping` actually runs the simulation.
+
+## 1. Modes
+
+| Mode | Prompt | Entered by |
+|---|---|---|
+| User EXEC | `NAME>` | session start (switch/router) |
+| Privileged EXEC | `NAME#` | `enable` |
+| Global config | `NAME(config)#` | `configure terminal` |
+| Interface config | `NAME(config-if)#` | `interface NAME` |
+| Line config | `NAME(config-line)#` | `line console 0` |
+| VLAN config | `NAME(config-vlan)#` | `vlan ID` |
+| PC console | `NAME>` | session start (PCs) |
+
+`exit` walks up one level (on PCs/EXEC it closes the console); `end` jumps
+to privileged EXEC; `do CMD` runs an EXEC command from config modes.
+
+## 2. Parsing
+
+* Keywords match case-insensitively and may be abbreviated to any unique
+  prefix among the choices at that position; ambiguity is reported
+  (`% Ambiguous command: "wo"`).
+* `?` lists the keywords and placeholders valid at that point, with
+  descriptions; a complete command adds `<cr>`. `wo?` performs prefix help.
+* Invalid input reports with a caret under the first bad word:
+  `% Invalid input detected at '^' marker.`
+* Incomplete commands report `% Incomplete command.` plus the available
+  continuations.
+* Tab completion extends the last word to the unique candidate (appending a
+  space) or to the longest common prefix (showing candidates).
+
+## 3. Command set (phase 1)
+
+**EXEC (both privilege levels unless noted)**
+`enable`, `disable` (priv), `exit`/`logout`/`quit`, `show version`,
+`show interfaces [IF]`, `show ip interface brief`, `show running-config`
+(priv), `show startup-config` (priv), `show ip route` (router),
+`show arp`/`show ip arp` (router/PC), `show mac address-table` (switch,
+both hyphenations), `show vlan brief` (switch), `ping ADDR`,
+`terminal length N` (accepted, no paging), `write [memory]` (priv),
+`copy running-config startup-config` (priv), `erase startup-config` (priv),
+`reload` (priv).
+
+**Global config**
+`hostname NAME`, `enable secret PW`, `enable password PW`,
+`no enable secret|password`, `ip route DST MASK NEXT` (next hop address or
+outgoing interface), `no ip route DST MASK`, `interface IF`,
+`line console 0`, `vlan ID` (switch), `no vlan ID` (switch), `end`,
+`exit`, `do CMD`.
+
+**Interface config**
+`ip address ADDR MASK`, `no ip address`, `shutdown`, `no shutdown`,
+`description TEXT`, `no description`, `duplex auto|full|half`,
+`speed auto|10|100|1000`,
+switch: `switchport mode access|trunk`,
+`switchport access vlan ID`, `switchport trunk allowed vlan
+all|LIST|add LIST|remove LIST`, `switchport trunk native vlan ID`.
+
+**Line config**: `password PW`, `login`, `no login`,
+`exec-timeout MIN` (accepted), `no exec-timeout`.
+
+**VLAN config**: `name NAME`.
+
+**PC console** (Packet Tracer-style)
+`ipconfig [/all]`, `ipconfig /ip ADDR MASK [/gw GW]`, `ipconfig /dg GW`,
+`ipconfig /dns ADDR`, `ping ADDR` (Windows-format output), `arp [-a]`,
+`show interfaces`.
+
+## 4. Ping behavior
+
+* Router/switch: IOS presentation —
+  `Sending 5, 100-byte ICMP Echos to A.B.C.D, timeout is 2 seconds:` then
+  marks (`!` reply, `.` timeout, `U` unreachable), then
+  `Success rate is N percent (R/S), round-trip min/avg/max = a/b/c ms`.
+* PC: Windows presentation — `Reply from …: bytes=32 time=Xms TTL=Y` /
+  `Request timed out.` / `Destination host unreachable…`, then
+  `Packets: Sent = S, Received = R, Lost = L (P% loss)`.
+* The ping actually drives the simulation (`run_quiescent`); results come
+  from ICMP exchanges, not from checks.
+
+## 5. Configuration persistence
+
+* Running state is authoritative. `show running-config` renders IOS lines
+  from state. `copy run start` stores those lines; `show startup-config`
+  displays them; `erase startup-config` clears them.
+* `reload` resets the device to factory state, then applies the stored
+  startup lines through the same interpreter (quiet mode). If no startup
+  config was saved, the device boots empty — exactly like real hardware.
+* `enable secret` is stored as entered in phase 1 and rendered verbatim in
+  `show running-config` (a documented deviation: IOS renders a hash).
+  Hashed secrets are planned with the AAA workstream.
+
+## 6. Known deviations from IOS (deliberate, phase 1)
+
+* No `do`-less config EXEC, no pager, no `--More--`.
+* `speed`/`duplex` update interface records; link rate is set per link in
+  the topology (auto-negotiation modeling is future work).
+* Interface name abbreviation accepts the common forms (`fa0/1`, `gi0/1`,
+  `g0/0`, `s0/0/0`); exotic forms are not resolved.
+* Switch management IP (SVI) is not yet implemented; `show ip interface
+  brief` on a switch lists VLAN 1 as unassigned.
+* Console password prompt is echoed (no terminal raw mode in the headless
+  console yet); the logic (Password: → Bad secrets) is implemented.
+
+## 7. Tests
+
+* Parser: exact/abbreviated/ambiguous/param binding, caret placement,
+  strict IPv4 parsing (`sund-ios` unit tests).
+* PC console: `ipconfig` address + gateway application, invalid-address
+  error (`tests/pc_ipconfig.rs`).
+* Topology loading via the CLI path (`sund-topology` tests).

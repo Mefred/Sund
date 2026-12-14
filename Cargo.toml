@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sund-core",
+    "crates/sund-packet",
+    "crates/sund-sim",
+    "crates/sund-protocols",
+    "crates/sund-devices",
+    "crates/sund-ios",
+    "crates/sund-topology",
+    "crates/sund-compat",
+    "crates/sund-activity",
+    "crates/sund-cli",
+    "crates/sund-gui",
+]
+default-members = [
+    "crates/sund-core",
+    "crates/sund-packet",
+    "crates/sund-sim",
+    "crates/sund-protocols",
+    "crates/sund-devices",
+    "crates/sund-ios",
+    "crates/sund-topology",
+    "crates/sund-compat",
+    "crates/sund-activity",
+    "crates/sund-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+sund-core = { path = "crates/sund-core" }
+sund-packet = { path = "crates/sund-packet" }
+sund-sim = { path = "crates/sund-sim" }
+sund-protocols = { path = "crates/sund-protocols" }
+sund-devices = { path = "crates/sund-devices" }
+sund-ios = { path = "crates/sund-ios" }
+sund-topology = { path = "crates/sund-topology" }
+sund-compat = { path = "crates/sund-compat" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+debug = true
+lto = "thin"
+
+[profile.bench]
+debug = true

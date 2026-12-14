@@ -1,0 +1,228 @@
+//! Router device model.
+//!
+//! An ISR-style router: GigabitEthernet and Serial interfaces, IPv4
+//! forwarding, static routing, and the ping application. Interfaces ship
+//! unconfigured, as real routers do.
+
+use std::any::Any;
+use std::time::Duration;
+
+use sund_core::NodeId;
+use sund_packet::Frame;
+use sund_protocols::ping::PingConfig;
+use sund_sim::device::{Device, DeviceTimerId, PortDesc, PortState};
+use sund_sim::NetCtx;
+
+use crate::ip_stack::{
+    timers, IpInterface, IpStack, Route, RouteKind, SendError, DEFAULT_TTL,
+};
+use crate::naming;
+
+/// A simulated router.
+#[derive(Clone, Debug)]
+pub struct Router {
+    node: NodeId,
+    name: String,
+    ports: Vec<PortDesc>,
+    /// IPv4 forwarding stack.
+    pub stack: IpStack,
+    /// Startup configuration captured with `copy running-config
+    /// startup-config` (`None` = never written).
+    pub startup_config: Option<Vec<String>>,
+    /// Enable secret (v1: stored as entered; see the CLI spec for the
+    /// planned hashing work).
+    pub enable_secret: Option<String>,
+    /// Enable password (legacy form).
+    pub enable_password: Option<String>,
+}
+
+impl Router {
+    /// Renames the device (updates the stack hostname too).
+    pub fn set_name(&mut self, name: String) {
+        self.name = name.clone();
+        self.stack.hostname = name;
+    }
+
+    /// Creates a router with `gig_ports` GigabitEthernet and
+    /// `serial_ports` Serial interfaces, all unconfigured.
+    pub fn new(node: NodeId, name: String, gig_ports: u16, serial_ports: u16) -> Self {
+        let mut ports = Vec::new();
+        for i in 0..gig_ports {
+            ports.push(naming::gigabit_ethernet(0, i));
+        }
+        for i in 0..serial_ports {
+            ports.push(naming::serial(0, i));
+        }
+        let mut stack = IpStack::new(name.clone(), ports.len() as u16, true);
+        for (i, p) in ports.iter().enumerate() {
+            stack.set_interface(IpInterface {
+                port: i as u16,
+                name: p.name.clone(),
+                mac: crate::interface_mac(node, i as u16),
+                ip: None,
+                mask: None,
+                admin_up: false,
+                bandwidth_bps: p.default_bandwidth_bps,
+                description: String::new(),
+                counters: Default::default(),
+            });
+        }
+        Router {
+            node,
+            name,
+            ports,
+            stack,
+            startup_config: None,
+            enable_secret: None,
+            enable_password: None,
+        }
+    }
+
+    /// Generates the running configuration as IOS lines.
+    pub fn running_config(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        lines.push(format!("hostname {}", self.name));
+        if let Some(secret) = &self.enable_secret {
+            // v1 note: secrets are stored as entered; hashed secrets are
+            // tracked in docs/specifications/ios-cli.md.
+            lines.push(format!("enable secret {secret}"));
+        } else if let Some(pw) = &self.enable_password {
+            lines.push(format!("enable password {pw}"));
+        }
+        for iface in self.stack.configured_interfaces() {
+            lines.push(format!("interface {}", iface.name));
+            if !iface.description.is_empty() {
+                lines.push(format!(" description {}", iface.description));
+            }
+            if let (Some(ip), Some(mask)) = (iface.ip, iface.mask) {
+                lines.push(format!(" ip address {} {}", ip, mask));
+            }
+            if !iface.admin_up {
+                lines.push(" shutdown".to_string());
+            }
+            lines.push("exit".to_string());
+        }
+        for r in self.stack.static_routes.routes() {
+            let gw = match r.gateway {
+                Some(g) => g.to_string(),
+                None => self
+                    .stack
+                    .interface(r.out_iface)
+                    .map(|i| i.name.clone())
+                    .unwrap_or_default(),
+            };
+            lines.push(format!("ip route {} {} {}", r.dst, r.mask, gw));
+        }
+        lines
+    }
+
+    /// Resets the router to factory state (used by `reload`).
+    pub fn reset_to_defaults(&mut self) {
+        let name = self.name.clone();
+        let ports = self.ports.clone();
+        let mut stack = IpStack::new(name.clone(), ports.len() as u16, true);
+        for (i, p) in ports.iter().enumerate() {
+            stack.set_interface(IpInterface {
+                port: i as u16,
+                name: p.name.clone(),
+                mac: crate::interface_mac(self.node, i as u16),
+                ip: None,
+                mask: None,
+                admin_up: false,
+                bandwidth_bps: p.default_bandwidth_bps,
+                description: String::new(),
+                counters: Default::default(),
+            });
+        }
+        self.stack = stack;
+        self.enable_secret = None;
+        self.enable_password = None;
+    }
+
+    /// Adds a static route.
+    pub fn add_static_route(
+        &mut self,
+        dst: std::net::Ipv4Addr,
+        mask: std::net::Ipv4Addr,
+        gateway: Option<std::net::Ipv4Addr>,
+        out_iface: Option<u16>,
+    ) {
+        let out = out_iface.unwrap_or_else(|| {
+            gateway
+                .and_then(|g| self.stack.interface_for_subnet(g))
+                .map(|i| i.port)
+                .unwrap_or(0)
+        });
+        self.stack.static_routes.add(Route {
+            dst,
+            mask,
+            gateway,
+            out_iface: out,
+            kind: RouteKind::Static,
+            distance: 1,
+        });
+    }
+
+    /// Pings a destination (source address = egress interface).
+    pub fn ping(&mut self, ctx: &mut NetCtx, dst: std::net::Ipv4Addr) -> Result<u32, SendError> {
+        let source = self
+            .stack
+            .lookup_route(dst)
+            .and_then(|r| self.stack.interface(r.out_iface))
+            .and_then(|i| i.ip)
+            .ok_or(SendError::NoRoute)?;
+        let config = PingConfig::ios_default(dst, source);
+        let id = self.stack.ping_start(ctx, config);
+        ctx.schedule_timer(Duration::ZERO, timers::id(timers::PING_SEND, id));
+        Ok(id)
+    }
+}
+
+impl Device for Router {
+    fn node(&self) -> NodeId {
+        self.node
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind_name(&self) -> &'static str {
+        "Router"
+    }
+
+    fn ports(&self) -> &[PortDesc] {
+        &self.ports
+    }
+
+    fn port_state(&self, port: u16) -> PortState {
+        match self.stack.interface(port) {
+            Some(i) if i.admin_up => PortState::Up,
+            Some(_) => PortState::AdminDown,
+            None => PortState::Down,
+        }
+    }
+
+    fn handle_frame(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
+        self.stack.receive_frame(ctx, port, frame);
+    }
+
+    fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
+        self.stack.handle_timer(ctx, timer);
+    }
+
+    fn clone_box(&self) -> Box<dyn Device> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}
+
+// DEFAULT_TTL is used by the stack; silence unused-import in some builds.
+const _: u8 = DEFAULT_TTL;

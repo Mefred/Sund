@@ -1,0 +1,11 @@
+[package]
+name = "sund-sim"
+description = "Network simulation fabric: links, queues, dispatch, and device abstraction"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+sund-core = { workspace = true }
+sund-packet = { workspace = true }
