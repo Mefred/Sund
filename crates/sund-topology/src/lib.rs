@@ -148,6 +148,9 @@ pub struct TopologySpec {
     pub format_version: u32,
     /// Topology name.
     pub name: String,
+    /// Optional editor coordinates in logical pixels by node name.
+    #[serde(default, skip_serializing_if="std::collections::BTreeMap::is_empty")]
+    pub positions: std::collections::BTreeMap<String,(i32,i32)>,
     /// Devices.
     pub nodes: Vec<NodeSpec>,
     /// Links.
@@ -161,6 +164,7 @@ impl TopologySpec {
             format: FORMAT_TAG.to_string(),
             format_version: FORMAT_VERSION,
             name: name.into(),
+            positions: Default::default(),
             nodes: Vec::new(),
             links: Vec::new(),
         }

@@ -1,19 +1,46 @@
 # Sund
 
-Sund is an open-source network simulation platform written in Rust with a
-GPUI frontend. It independently reimplements the functionality of Cisco
+Sund is an open-source network simulation platform written in Rust with
+native GPUI and local WebAssembly frontends. It independently reimplements the functionality of Cisco
 Packet Tracer, with the long-term goal of extensive functional and
 file-format compatibility — while being substantially more modern,
 performant, extensible, and maintainable.
 
 ## Status
 
-Phase 1 complete, with the first application services: a working, tested,
-deterministic network simulation core with Ethernet switching, ARP, IPv4,
-ICMP, UDP service dispatch, DHCPv4 and DNS, an IOS-compatible CLI,
-a native `.sund` topology format, and a headless runner. See
-[docs/architecture/overview.md](docs/architecture/overview.md) and the
-[compatibility matrix](docs/compatibility/matrix.md).
+Build a lab in the browser or on the desktop, configure the devices through
+their consoles, then inspect traffic as it crosses the links. Sund implements
+Ethernet switching, ARP, IPv4 routing, ICMP, UDP service dispatch, DHCPv4
+and DNS. See the [compatibility matrix](docs/compatibility/matrix.md) for limits.
+
+![Sund in Chromium showing a four-device routed lab and successful ping](docs/studio.png)
+
+## Run the editor
+
+Use Rust 1.100 or newer. Building the browser distribution also requires
+Python 3 and a POSIX shell.
+
+```sh
+rustup target add wasm32-unknown-unknown
+web/build.sh
+python3 -m http.server 8172 --bind 127.0.0.1 --directory target/site
+```
+
+Open [localhost on port 8172](http://127.0.0.1:8172), or open
+`target/Sund.html` directly for the single-file edition. Deploy the contents
+of `target/site/` together on any static host. Both editions run the Rust
+engine and file conversion locally.
+
+Run `cargo run -p sund-gui` for the native GPUI editor. It requires a
+graphical session and GPUI's platform dependencies. The Linux CI job in
+[check.yml](.github/workflows/check.yml) lists build packages.
+
+In the example lab, select PC0 and enter `ping 192.168.1.2`. Open Events
+and choose ICMP to inspect an echo. For a live simulation, use Shift+Enter
+on a numeric ping and press Step or Play. See the [editor guide](docs/editor.md)
+for cabling, persistence, tests, and platform differences.
+
+## Headless example
 
 ```text
 $ sund demo two-subnets
@@ -41,7 +68,9 @@ connectivity checks.
 | `sund-compat` | Packet Tracer container decoding and partial XML topology import (honest diagnostics) |
 | `sund-activity` | Activity/assessment model evaluated against real simulation state |
 | `sund-cli` | Headless runner, demos, console, benchmarks |
-| `sund-gui` | GPUI-based topology editor (in development) |
+| `sund-app` | Shared editor, terminal sessions, simulation controls and presentation |
+| `sund-gui` | Native GPUI editor |
+| `sund-web` | WASM worker bridge for the static UI in `web/` |
 
 The simulation engine has no UI dependencies and runs headlessly; identical
 scenarios replay bit-identically.

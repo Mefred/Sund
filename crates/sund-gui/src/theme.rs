@@ -1,0 +1,13 @@
+pub const BG: gpui::Hsla = gpui::hsla(0.5833, 0.4211, 0.0745, 1.0);
+pub const PANEL: gpui::Hsla = gpui::hsla(0.5833, 0.4074, 0.1059, 1.0);
+pub const PANEL_EDGE: gpui::Hsla = gpui::hsla(0.5833, 0.3488, 0.1686, 1.0);
+pub const TEXT: gpui::Hsla = gpui::hsla(0.5694, 0.2791, 0.8314, 1.0);
+pub const TEXT_DIM: gpui::Hsla = gpui::hsla(0.5853, 0.1741, 0.5157, 1.0);
+pub const ACCENT: gpui::Hsla = gpui::hsla(0.5302, 0.5610, 0.5176, 1.0);
+pub const ACCENT_DIM: gpui::Hsla = gpui::hsla(0.5537, 0.5628, 0.4216, 1.0);
+pub const CABLE: gpui::Hsla = gpui::hsla(0.5760, 0.2603, 0.4294, 1.0);
+pub const SELECT: gpui::Hsla = gpui::hsla(0.1222, 0.7075, 0.5843, 1.0);
+pub const PC: gpui::Hsla = gpui::hsla(0.561, 0.88, 0.71, 1.0);
+pub const SWITCH: gpui::Hsla = gpui::hsla(0.465, 0.70, 0.63, 1.0);
+pub const ROUTER: gpui::Hsla = gpui::hsla(0.704, 0.66, 0.76, 1.0);
+pub const DOT: gpui::Hsla = gpui::hsla(0.5417, 0.5333, 0.9412, 1.0);

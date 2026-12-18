@@ -214,6 +214,7 @@ impl Network {
         self.port_links.attach(a.0.0, a.1, link_id);
         self.port_links.attach(b.0.0, b.1, link_id);
         self.log.push(LogEntry {
+            flight: None,
             time: self.scheduler.now(),
             kind: LogKind::Info,
             node: None,
@@ -237,6 +238,7 @@ impl Network {
         self.port_links.detach(link.a.0, link.a.1);
         self.port_links.detach(link.b.0, link.b.1);
         self.log.push(LogEntry {
+            flight: None,
             time: self.scheduler.now(),
             kind: LogKind::Info,
             node: Some(node),
@@ -477,6 +479,7 @@ impl Network {
         if self.port_links.get(NodeId(port.node()), port.port()).is_none() {
             self.stats.frames_dropped += 1;
             self.log.push(LogEntry {
+                flight: None,
                 time: self.scheduler.now(),
                 kind: LogKind::FrameDrop,
                 node: Some(NodeId(port.node())),
@@ -489,6 +492,7 @@ impl Network {
         self.stats.frames_rx += 1;
         self.stats.bytes_rx += frame.wire_len() as u64;
         self.log.push(LogEntry {
+            flight: None,
             time: self.scheduler.now(),
             kind: LogKind::FrameRx,
             node: Some(NodeId(port.node())),
@@ -634,6 +638,7 @@ pub(crate) fn enqueue_and_start(
         // medium. This is normal for switch floods to empty ports, so it
         // is logged but not counted as a drop.
         log.push(LogEntry {
+            flight: None,
             time: now,
             kind: LogKind::Info,
             node: Some(node),
@@ -660,6 +665,7 @@ pub(crate) fn enqueue_and_start(
         stats.frames_dropped += 1;
         let summary = links[link_idx].summary();
         log.push(LogEntry {
+            flight: None,
             time: now,
             kind: LogKind::FrameDrop,
             node: Some(node),
@@ -743,10 +749,35 @@ pub(crate) fn start_tx(
         Some(now.saturating_add(busy).as_duration());
 
     let lost = reliability < 1.0 && !rng.chance(reliability);
-    let summary = frame.summary();
+    let mut summary = frame.summary();
+    if frame.ethertype == sund_packet::ethernet::EtherType::Ipv4 {
+        if let Ok(ip) = sund_packet::ipv4::Ipv4Packet::decode(&frame.payload) {
+            use sund_packet::ipv4::Ipv4Protocol;
+            summary.push_str(&format!(" {}", ip.summary()));
+            match ip.protocol {
+                Ipv4Protocol::Icmp => {
+                    if let Ok(icmp) = sund_packet::icmp::Icmpv4::decode(&ip.payload) {
+                        summary.push_str(&format!(" {}", icmp.summary()));
+                    }
+                }
+                Ipv4Protocol::Udp => {
+                    if let Ok(udp) = sund_packet::udp::UdpDatagram::decode(&ip.payload) {
+                        let service = match (udp.src_port, udp.dst_port) {
+                            (53, _) | (_, 53) => "DNS",
+                            (67, 68) | (68, 67) => "DHCP",
+                            _ => "",
+                        };
+                        summary.push_str(&format!(" {service} {} → {}", udp.src_port, udp.dst_port));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     if lost {
         stats.frames_dropped += 1;
         log.push(LogEntry {
+            flight: None,
             time: now,
             kind: LogKind::FrameDrop,
             node: Some(NodeId(tx_port.0)),
@@ -765,6 +796,7 @@ pub(crate) fn start_tx(
         stats.frames_tx += 1;
         stats.bytes_tx += bytes as u64;
         log.push(LogEntry {
+            flight: Some((rx_port, arrival, bytes)),
             time: now,
             kind: LogKind::FrameTx,
             node: Some(NodeId(tx_port.0)),

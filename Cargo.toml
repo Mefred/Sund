@@ -11,6 +11,8 @@ members = [
     "crates/sund-compat",
     "crates/sund-activity",
     "crates/sund-cli",
+    "crates/sund-app",
+    "crates/sund-web",
     "crates/sund-gui",
 ]
 default-members = [
@@ -24,6 +26,8 @@ default-members = [
     "crates/sund-compat",
     "crates/sund-activity",
     "crates/sund-cli",
+    "crates/sund-app",
+    "crates/sund-web",
 ]
 
 [workspace.package]
@@ -33,6 +37,8 @@ rust-version = "1.100"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+sund-app = { path = "crates/sund-app" }
+sund-activity = { path = "crates/sund-activity" }
 sund-core = { path = "crates/sund-core" }
 sund-packet = { path = "crates/sund-packet" }
 sund-sim = { path = "crates/sund-sim" }

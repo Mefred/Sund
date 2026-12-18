@@ -8,10 +8,7 @@ license.workspace = true
 
 [dependencies]
 sund-core = { workspace = true }
-sund-packet = { workspace = true }
-sund-sim = { workspace = true }
-sund-devices = { workspace = true }
-sund-ios = { workspace = true }
 sund-topology = { workspace = true }
 gpui = "0.3"
 gpui_platform = "0.3"
+sund-app.workspace = true

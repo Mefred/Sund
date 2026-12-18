@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Sund · Network studio</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <symbol id="pc" viewBox="0 0 64 54">
+          <path fill="#133651" d="M26 36h12l3 11H23z" />
+          <rect fill="#225576" x="5" y="4" width="54" height="36" rx="5" />
+          <rect fill="#0a1e33" x="10" y="9" width="44" height="25" rx="2" />
+          <path d="M17 16l6 5-6 5m11 0h10M18 48h28" />
+        </symbol>
+        <symbol id="switch" viewBox="0 0 64 54">
+          <path fill="#104541" d="M2 23l10-12h40l10 12v19H2z" />
+          <path fill="#17665e" d="M2 23l10-12h40l10 12z" />
+          <path stroke-width="4" stroke-dasharray="5 3" d="M8 30h38M8 36h38" />
+          <circle fill="currentColor" cx="55" cy="33" r="2" />
+        </symbol>
+        <symbol id="router" viewBox="0 0 64 54">
+          <path fill="#393264" d="M4 19v15a28 13 0 0 0 56 0V19" />
+          <ellipse fill="#514485" cx="32" cy="19" rx="28" ry="14" />
+          <path d="M12 19h12l-4-4m32 4H40l4 4M32 8v8l-4-3m4 17v-8l4 3" />
+        </symbol>
+      </defs>
+    </svg>
+    <header>
+      <strong
+        ><svg viewBox="0 0 32 32">
+          <path
+            d="M2 14Q10 0 16 10T30 7M2 22Q10 8 16 18T30 15M7 27Q12 20 17 25T28 23"
+          /></svg
+        >Sund</strong
+      ><input id="title" aria-label="Topology name" /><span
+        class="spacer"
+      ></span
+      ><button id="fresh">＋ New</button><button id="open">Open</button
+      ><input type="file" hidden id="file" accept=".pkt,.pka,.sund" /><button
+        class="primary"
+        id="save"
+      >
+        ↓ Save .sund
+      </button>
+    </header>
+    <nav>
+      <button id="library" title="Toggle device library">◧</button
+      ><button id="undo" title="Undo (Ctrl Z)">↶</button
+      ><button id="redo" title="Redo (Ctrl Shift Z)">↷</button><i></i
+      ><button id="select" class="active">↖ Select</button
+      ><button id="cable" title="Choose an interface on each device">
+        ⌁ Cable</button
+      ><button id="duplicate" title="Duplicate selection (Ctrl D)">
+        Duplicate</button
+      ><button id="del" title="Delete selection">Delete</button
+      ><span class="spacer"></span
+      ><button
+        id="reset"
+        title="Rebuild from configuration and clear event trace"
+      >
+        Reset</button
+      ><select id="speed" title="Trace playback speed">
+        <option>0.5×</option>
+        <option selected>1×</option>
+        <option>2×</option>
+        <option>5×</option></select
+      ><button
+        id="step"
+        title="Step through captured events, then pending simulation events"
+      >
+        ▹| Step</button
+      ><button id="play" class="primary">▶ Play</button
+      ><button id="inspect" title="Toggle inspector">◨</button>
+    </nav>
+    <main>
+      <aside id="left">
+        <h3>Device library</h3>
+        <input
+          id="search"
+          type="search"
+          placeholder="Search devices…"
+          aria-label="Search devices"
+        />
+        <div id="models"></div>
+        <section>
+          <h4>Connection</h4>
+          <select id="wire" title="Ethernet rate limited by port speed">
+            <option value="">Ethernet · negotiate</option>
+            <option value="100">Copper · 100 Mb/s</option>
+            <option value="10">Copper · 10 Mb/s</option></select
+          ><label><input type="checkbox" id="auto" /> Auto-select ports</label>
+        </section>
+        <div class="grip"></div>
+      </aside>
+      <div id="center">
+        <div id="stage">
+          <svg id="canvas" tabindex="0">
+            <g id="world">
+              <g id="edges"></g>
+              <g id="devices"></g>
+              <g id="dots"></g>
+            </g>
+            <rect id="box" visibility="hidden" />
+          </svg>
+          <div id="hint">Starting simulation…</div>
+          <div id="zoom">
+            <button id="minus">−</button
+            ><button id="fit" title="Fit topology">Fit</button
+            ><button id="plus">＋</button>
+          </div>
+          <canvas
+            id="map"
+            width="300"
+            height="168"
+            title="Click to recenter"
+          ></canvas>
+          <div id="picker" hidden></div>
+        </div>
+        <div id="bottom">
+          <div class="grip"></div>
+          <nav>
+            <button id="terminal" class="active">Terminal</button
+            ><button id="events">Events</button><span id="label"></span
+            ><span class="spacer"></span
+            ><select id="filter" hidden>
+              <option>All events</option>
+              <option>TX</option>
+              <option>RX</option>
+              <option>ARP</option>
+              <option>ICMP</option>
+              <option>UDP</option>
+              <option>DNS</option>
+              <option>DHCP</option>
+              <option>DROP</option></select
+            ><button id="collapse" title="Collapse panel">⌄</button>
+          </nav>
+          <div id="shell">
+            <pre id="output"></pre>
+            <form id="command">
+              <b id="prompt"></b
+              ><input
+                id="line"
+                aria-label="Terminal command"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Enter a command · ? for help"
+              />
+            </form>
+          </div>
+          <div id="trace" hidden></div>
+        </div>
+      </div>
+      <aside id="right">
+        <div class="grip"></div>
+        <div id="details"></div>
+      </aside>
+    </main>
+    <footer>
+      <span id="status">Local simulation</span><span class="spacer"></span
+      ><span id="clock"></span>
+    </footer>
+    <dialog>
+      <pre></pre>
+      <button onclick="this.parentNode.close()">Close</button>
+    </dialog>
+    <script src="app.js"></script>
+  </body>
+</html>

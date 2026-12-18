@@ -4354,6 +4354,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sund-app"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sund-compat",
+ "sund-core",
+ "sund-devices",
+ "sund-ios",
+ "sund-sim",
+ "sund-topology",
+]
+
+[[package]]
 name = "sund-cli"
 version = "0.1.0"
 dependencies = [
@@ -4400,11 +4414,8 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "sund-app",
  "sund-core",
- "sund-devices",
- "sund-ios",
- "sund-packet",
- "sund-sim",
  "sund-topology",
 ]
 
@@ -4449,6 +4460,15 @@ dependencies = [
  "sund-ios",
  "sund-sim",
  "thiserror",
+]
+
+[[package]]
+name = "sund-web"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sund-activity",
+ "sund-app",
 ]
 
 [[package]]

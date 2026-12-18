@@ -1,0 +1,12 @@
+[package]
+name = "sund-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+sund-app.workspace = true
+sund-activity.workspace = true
+[lib]
+crate-type=["cdylib","rlib"]

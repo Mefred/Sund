@@ -9,14 +9,16 @@
 3. An independent Cisco IOS-compatible CLI bound directly to device state.
 4. Packet Tracer interoperability (file formats, behavior) as a progressive,
    honestly-reported compatibility effort.
-5. A GPU-accelerated native frontend (GPUI) for editing and observing
-   simulations.
+5. A GPU-accelerated GPUI desktop editor and an offline browser editor
+   backed by the same Rust application controller.
 
 ## Layering
 
 ```text
 ┌────────────────────────────────────────────────┐
-│ sund-gui (GPUI)   sund-cli (headless)          │  frontends
+│ sund-gui (GPUI)   sund-web (WASM)   sund-cli   │  frontends
+├────────────────────────────────────────────────┤
+│ sund-app (shared graphical application state)  │  editor
 ├────────────────────────────────────────────────┤
 │ sund-topology   sund-activity   sund-compat    │  documents & interop
 ├────────────────────────────────────────────────┤
@@ -96,11 +98,48 @@ through the CLI interpreter. The file is versioned JSON (`format: "sund"`,
 `format_version: 1`) with stable serialization, suitable for version
 control.
 
+The optional `positions` map stores signed integer coordinates by document
+node name. Files without coordinates receive a deterministic grid layout
+when opened in Studio. Hostname changes affect IOS prompts independently
+of the document keys used for cables.
+
+## Graphical applications
+
+`sund_app::Studio` owns the document, live network, editor history and a
+terminal session per node. A structural edit builds a candidate network
+before committing the document. Failed edits leave the original network and
+undo stack intact. Movement and title changes preserve the live engine.
+Structural changes discard transient traffic and preserve surviving nodes'
+configuration. Reset rebuilds the current document. The scheduler's own
+snapshot API remains available to headless callers.
+
+The editor checks switch components before building a network. A link
+joining two switches in one component would create a forwarding loop and
+is rejected. This conservative rule also rejects redundant links on
+separate VLANs. The headless engine has no STP implementation.
+
+The GPUI window starts one timer at construction. The worker accepts a
+single request containing a command or edit and optionally a transferred
+file buffer. Rust owns the input and result memory. The worker copies
+results before the next call. Terminal selection and completion responses
+omit the topology. The browser transforms an SVG group for pan and zoom,
+uses Canvas 2D for the minimap, and animates locally with requestAnimationFrame.
+The WASM engine reads no browser clocks. Navigation never advances virtual time.
+
+Both editors consume absolute log sequence numbers. Each successful TX
+records its actual destination port, wire length and scheduled arrival.
+Wire intervals are stretched for visibility by the same Rust function.
+Playback presents events in order and can separate simultaneous transmissions
+for inspection. A queued ping schedules a real device timer. Each advance
+call processes at most 256 scheduler events. Ordinary IOS commands retain
+their synchronous completion semantics inside the worker or native process.
+
 ## Determinism guarantees
 
 Same seed + same scenario ⇒ identical event sequence, log, and results on
 every platform. Verified by tests that run identical topologies twice and
-compare RTTs, event counts, and final virtual time.
+compare RTTs, event counts, and final virtual time. The browser test also
+compares the full demo presentation and trace against a native Rust run.
 
 ## Performance posture
 

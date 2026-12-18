@@ -105,6 +105,7 @@ impl<'a> NetCtx<'a> {
     /// Writes a log entry attributed to this node.
     pub fn log(&mut self, kind: LogKind, port: impl Into<Option<u16>>, text: impl Into<String>) {
         self.log.push(LogEntry {
+            flight: None,
             time: self.now,
             kind,
             node: Some(self.node),
@@ -117,6 +118,7 @@ impl<'a> NetCtx<'a> {
     /// application-level reporting, e.g. ping results).
     pub fn log_at(&mut self, node: NodeId, kind: LogKind, text: impl Into<String>) {
         self.log.push(LogEntry {
+            flight: None,
             time: self.now,
             kind,
             node: Some(node),

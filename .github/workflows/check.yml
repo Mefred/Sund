@@ -1,0 +1,29 @@
+name: Sund checks
+on: [push, pull_request]
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev libvulkan-dev clang
+      - run: rustup update stable
+      - run: cargo test --workspace --locked
+      - run: cargo build --locked -p sund-gui -p sund-cli
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup target add wasm32-unknown-unknown
+      - run: cargo check --locked --workspace --exclude sund-gui --exclude sund-cli --target wasm32-unknown-unknown
+      - run: web/build.sh
+      - run: npm install --no-save playwright && npx playwright install --with-deps chromium
+      - run: |
+          python3 -m http.server 8172 --directory target/site &
+          node web/test.cjs
+          SUND_URL="file://$PWD/target/Sund.html" node web/test.cjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sund-browser
+          path: |
+            target/site
+            target/Sund.html

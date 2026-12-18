@@ -12,7 +12,7 @@
 1. **Packet Tracer loader RE** ✅: full `.pkt` transport confirmed
    (Twofish-EAX + XOR + `qCompress` + XML) and validated against shipped
    samples; `sund inspect` reports decoded XML metadata honestly.
-2. **Partial PT topology import** ✅ (current milestone): decrypted XML is
+2. **Partial PT topology import** ✅: decrypted XML is
    parsed into a conservative PC/switch/router subset with per-item
    diagnostics, config filtering, and `sund import` → `.sund`. See
    `pkt-import.md` for exactly what is and is not mapped.
@@ -35,11 +35,17 @@
   native simulation can represent them; compatibility regression suite
   with independently created fixtures.
 
-## Phase 4 — Frontend maturity
+## Graphical milestone — native and browser
 
-* GPUI editor: canvas (pan/zoom), device palette, cable tool, inspectors,
-  per-device consoles, timeline/event inspection, packet animation,
-  command palette, themes.
+Delivered a shared Studio controller, GPUI modules, local WASM worker,
+static and standalone web builds, topology editing and file workflows.
+The Chromium test builds a routed lab, inspects a frame, reopens the file
+and checks reachability. It also compares the demo against native execution.
+
+Next priorities include native end-to-end input automation, matching the
+browser's graphical PC forms on desktop, Firefox and WebKit coverage,
+transactional startup-config persistence, and larger connected-lab profiling.
+STP remains necessary before redundant switch paths can be enabled.
 
 ## Standing rules
 

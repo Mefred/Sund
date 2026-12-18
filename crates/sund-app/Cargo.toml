@@ -1,0 +1,15 @@
+[package]
+name = "sund-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+sund-core.workspace = true
+sund-ios.workspace = true
+sund-sim.workspace = true
+sund-topology.workspace = true
+sund-devices.workspace = true
+sund-compat.workspace = true
+serde.workspace = true

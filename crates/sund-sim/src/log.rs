@@ -52,6 +52,8 @@ impl LogKind {
 /// One logged event.
 #[derive(Clone, Debug)]
 pub struct LogEntry {
+    /// Destination, scheduled arrival and wire length for transmitted frames.
+    pub flight: Option<((u32, u16), SimTime, usize)>,
     /// Virtual time of the event.
     pub time: SimTime,
     /// Event kind.
@@ -121,11 +123,16 @@ impl SimLog {
         (0..n).map(move |i| &self.entries[(start + i) % self.capacity])
     }
 
+    /// Retained entries since an absolute sequence cursor, even after ring rollover.
+    pub fn since(&self, cursor: usize) -> impl Iterator<Item = &LogEntry> {
+        let count = self.total.saturating_sub(cursor).min(self.len());
+        let start = self.head + self.capacity - count;
+        (0..count).map(move |i| &self.entries[(start + i) % self.capacity])
+    }
+
     /// The `n` most recent entries, chronological order.
     pub fn recent(&self, n: usize) -> Vec<&LogEntry> {
-        let all: Vec<&LogEntry> = self.entries().collect();
-        let n = n.min(all.len());
-        all[all.len() - n..].to_vec()
+        self.since(self.total.saturating_sub(n)).collect()
     }
 
     /// Total number of entries ever logged (including evicted ones).
@@ -158,6 +165,7 @@ mod tests {
 
     fn entry(i: u32) -> LogEntry {
         LogEntry {
+            flight: None,
             time: SimTime::from_micros(i as u64),
             kind: LogKind::Info,
             node: None,
@@ -176,6 +184,15 @@ mod tests {
         assert_eq!(log.total(), 5);
         let texts: Vec<&str> = log.entries().map(|e| e.text.as_str()).collect();
         assert_eq!(texts, ["e2", "e3", "e4"]);
+    }
+
+    #[test]
+    fn absolute_cursor_survives_eviction() {
+        let mut log = SimLog::new(3);
+        for i in 0..9 { log.push(entry(i)); }
+        assert_eq!(log.since(2).count(), 3);
+        assert_eq!(log.since(8).next().unwrap().text, "e8");
+        assert_eq!(log.since(9).count(), 0);
     }
 
     #[test]
