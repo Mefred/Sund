@@ -649,13 +649,19 @@ impl CliSession {
                 }
             }
             PING => {
-                let target = args
+                let Some(target) = args
                     .iter()
-                    .find_map(|a| a.get(ParamKind::Ipv4))
-                    .and_then(|s| s.parse::<std::net::Ipv4Addr>().ok());
-                let Some(dst) = target else {
+                    .find_map(|a| a.get(ParamKind::Ipv4).or_else(|| a.get(ParamKind::Word)))
+                else {
                     host.write_line("% Invalid address");
                     return;
+                };
+                let dst = match resolve_ping_target(host, target) {
+                    Ok(ip) => ip,
+                    Err(e) => {
+                        host.write_line(&format!("% {e}"));
+                        return;
+                    }
                 };
                 match run_ping(host, dst) {
                     Ok(view) => match self.mode {
@@ -1803,3 +1809,19 @@ pub fn apply_startup(host: &mut dyn CliHost, lines: &[String]) -> Result<(), Str
 // Re-exported Token type used by tables.
 #[allow(unused_imports)]
 use crate::parser::valid_for as _valid_for_reexport;
+
+// Only the PC console accepts a word here. IOS requires an IPv4 literal.
+fn resolve_ping_target(host: &mut dyn CliHost, target: &str) -> Result<Ipv4Addr, String> {
+    if let Ok(ip) = target.parse() {
+        return Ok(ip);
+    }
+    if target.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Err("Invalid address".into());
+    }
+    let result = run_nslookup(host, target, None)?;
+    result.addresses.first().copied().ok_or_else(|| {
+        result
+            .error
+            .unwrap_or_else(|| format!("Could not resolve {target}"))
+    })
+}

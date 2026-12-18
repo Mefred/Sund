@@ -60,6 +60,7 @@ fn dhcp_pool_and_dns_server_work_through_the_console() {
         "dns-server 192.168.1.1",
         "lease 1",
         "exit",
+        "ip host gateway.example 192.168.1.1",
         "ip host pc0.example 192.168.1.2",
         "end",
     ];
@@ -92,6 +93,20 @@ fn dhcp_pool_and_dns_server_work_through_the_console() {
         assert!(
             host.out.iter().any(|l| l.contains("DHCP assigned")),
             "DHCP output missing: {:?}",
+            host.out
+        );
+        host.out.clear();
+        sess.execute(&mut host, "ping gateway.example");
+        assert!(
+            host.out.iter().any(|l| l.contains("Received = 4")),
+            "{:?}",
+            host.out
+        );
+        host.out.clear();
+        sess.execute(&mut host, "ping missing.example");
+        assert!(
+            host.out.len() == 1 && host.out[0].starts_with('%'),
+            "{:?}",
             host.out
         );
         sess.execute(&mut host, "nslookup pc0.example");

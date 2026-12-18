@@ -79,7 +79,7 @@ cosmetic metadata for `show running-config`.
 **PC console** (Packet Tracer-style)
 `ipconfig [/all]`, `ipconfig /ip ADDR MASK [/gw GW]`, `ipconfig /dg GW`,
 `ipconfig /dns ADDR`, `ipconfig /dhcp`, `nslookup NAME [SERVER]`,
-`ping ADDR` (Windows-format output), `arp [-a]`,
+`ping ADDR|NAME` (Windows-format output, uses the first DNS A record for names), `arp [-a]`,
 `show interfaces`.
 
 `ipconfig /dhcp` performs a complete DISCOVER/OFFER/REQUEST/ACK exchange

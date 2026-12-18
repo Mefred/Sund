@@ -436,8 +436,8 @@ pub fn build_tables() -> ModeTables {
         NSLOOKUP,
     );
     pc.add(
-        &[L("ping"), P(ParamKind::Ipv4)],
-        "Send ICMP echo requests",
+        &[L("ping"), P(ParamKind::Word)],
+        "Send ICMP echo requests to an IPv4 address or hostname",
         PING,
     );
     pc.add(&[L("arp")], "Show the ARP cache", ARP_PC);
