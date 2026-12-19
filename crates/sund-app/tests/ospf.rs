@@ -49,7 +49,7 @@ fn forwards_after_convergence() {
     assert_eq!(s.view(0)["events"], copy.view(0)["events"]);
     assert!(cmd(&mut s, "R0", "show ip route").contains("O    10.2.0.0/24 [110/3] via 192.0.2.2"));
     assert_eq!(
-        cmd(&mut s, "R1", "sh ip ospf nei").matches("2-Way").count(),
+        cmd(&mut s, "R1", "sh ip ospf nei").matches("Full").count(),
         2
     );
     assert!(cmd(&mut s, "R0", "sh ip ospf database").contains("3.3.3.3"));
@@ -160,7 +160,7 @@ fn passive_lan_stays_advertised_and_transit_recovers() {
         }
         run(&mut s, 50);
         assert_eq!(
-            cmd(&mut s, "R0", "show ip ospf neighbor").contains("2-Way"),
+            cmd(&mut s, "R0", "show ip ospf neighbor").contains("Full"),
             up
         );
         assert_eq!(

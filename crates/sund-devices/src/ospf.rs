@@ -1,6 +1,7 @@
-//! Single-area, numbered point-to-point OSPFv2. Database synchronization
-//! floods the current Router-LSAs directly on a new two-way relationship.
+//! Single-area, numbered point-to-point OSPFv2.
+mod exchange;
 use crate::{IpStack, Route, RouteKind};
+use exchange::{Exchange, State};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet, BinaryHeap},
@@ -21,9 +22,23 @@ pub struct Neighbor {
     pub id: Ip,
     pub address: Ip,
     pub seen: u64,
-    pub two_way: bool,
+    exchange: Exchange,
     // Last send time by origin. A new instance replaces the old retransmission.
     pending: BTreeMap<Ip, u64>,
+}
+impl Neighbor {
+    pub fn state(&self) -> &'static str {
+        match self.exchange.state {
+            State::Init => "Init",
+            State::ExStart => "ExStart",
+            State::Exchange => "Exchange",
+            State::Loading => "Loading",
+            State::Full => "Full",
+        }
+    }
+    fn full(&self) -> bool {
+        self.exchange.state == State::Full
+    }
 }
 #[derive(Clone, Debug)]
 struct Entry {
@@ -31,6 +46,11 @@ struct Entry {
     received: u64,
 }
 impl Entry {
+    fn update(&self, now: u64) -> Message {
+        let mut lsa = self.lsa.clone();
+        lsa.age = (self.age(now) + 1).min(3600) as u16;
+        Message::Update(lsa)
+    }
     fn age(&self, now: u64) -> u64 {
         u64::from(self.lsa.age) + now.saturating_sub(self.received)
     }
@@ -105,7 +125,7 @@ impl Process {
     }
     fn install(&mut self, lsa: Lsa, now: u64, except: Option<u16>) {
         for (&port, n) in &mut self.neighbors {
-            if n.two_way && Some(port) != except {
+            if n.exchange.state != State::Init && Some(port) != except {
                 n.pending.insert(lsa.origin, 0);
             }
         }
@@ -154,29 +174,24 @@ impl Process {
                 id: p.router,
                 address: ip.src,
                 seen: now,
-                two_way: false,
+                exchange: Exchange::default(),
                 pending: BTreeMap::new(),
             });
             n.seen = now;
             let two = seen == Some(me);
-            if first || n.two_way != two {
-                n.two_way = two;
+            if first || (n.exchange.state != State::Init) != two {
                 n.pending.clear();
-                if two {
-                    for &id in self.db.keys() {
-                        n.pending.insert(id, 0);
-                    }
-                }
+                n.exchange = if two {
+                    Exchange::start(me > p.router, now as u32, &self.db)
+                } else {
+                    Exchange::default()
+                };
                 self.hello.remove(&i);
                 self.dirty = true;
                 c.log(
                     LogKind::Info,
                     Some(i),
-                    format!(
-                        "OSPF neighbor {} {}",
-                        p.router,
-                        if two { "2-Way" } else { "Init" }
-                    ),
+                    format!("OSPF neighbor {} {}", p.router, n.state()),
                 );
             }
             return;
@@ -184,11 +199,44 @@ impl Process {
         let Some(n) = self
             .neighbors
             .get_mut(&i)
-            .filter(|n| n.two_way && n.id == p.router && n.address == ip.src)
+            .filter(|n| n.exchange.state != State::Init && n.id == p.router && n.address == ip.src)
         else {
             return;
         };
         match p.message {
+            Message::Description(d) => {
+                let before = n.exchange.state;
+                let reply = n.exchange.receive(d, &self.db, now);
+                if before != n.exchange.state {
+                    c.log(
+                        LogKind::Info,
+                        Some(i),
+                        format!("OSPF neighbor {} {}", n.id, n.state()),
+                    );
+                    self.dirty = true;
+                }
+                let request = if n.exchange.state == State::Loading {
+                    n.exchange.poll(now, &self.db)
+                } else {
+                    None
+                };
+                for m in reply.into_iter().chain(request) {
+                    self.send(s, c, i, m);
+                }
+            }
+            _ if n.exchange.state == State::ExStart => return,
+            Message::Request(ids) => {
+                for origin in ids.into_iter().collect::<BTreeSet<_>>() {
+                    if let Some(e) = self.db.get(&origin) {
+                        self.neighbors
+                            .get_mut(&i)
+                            .unwrap()
+                            .pending
+                            .insert(origin, now + 5);
+                        self.send(s, c, i, e.update(now));
+                    }
+                }
+            }
             Message::Ack(h) => {
                 let origin = Ip::from(<[u8; 4]>::try_from(&h[8..12]).unwrap());
                 if self
@@ -291,6 +339,7 @@ impl Process {
         for i in ports {
             let iface = s.interface(i).unwrap();
             let (network, mask) = iface.network().unwrap();
+            let local = iface.ip.unwrap();
             let cost = self.costs.get(&i).copied().unwrap_or_else(|| {
                 (100_000_000 / iface.bandwidth_bps.max(1)).clamp(1, 65535) as u16
             });
@@ -301,13 +350,6 @@ impl Process {
             });
             if self.passive.contains(&i) {
                 continue;
-            }
-            if let Some(n) = self.neighbors.get(&i).filter(|n| n.two_way) {
-                links.push(Link::Peer {
-                    router: n.id,
-                    local: iface.ip.unwrap(),
-                    cost,
-                });
             }
             if self.hello.get(&i).is_none_or(|&due| now >= due) {
                 self.send(
@@ -320,6 +362,28 @@ impl Process {
                     },
                 );
                 self.hello.insert(i, now + 10);
+            }
+            if let Some(n) = self.neighbors.get_mut(&i) {
+                let before = n.exchange.state;
+                let request = n.exchange.poll(now, &self.db);
+                if n.exchange.state != before {
+                    self.dirty = true;
+                    c.log(
+                        LogKind::Info,
+                        Some(i),
+                        format!("OSPF neighbor {} {}", n.id, n.state()),
+                    );
+                }
+                if let Some(m) = request {
+                    self.send(s, c, i, m);
+                }
+            }
+            if let Some(n) = self.neighbors.get(&i).filter(|n| n.full()) {
+                links.push(Link::Peer {
+                    router: n.id,
+                    local,
+                    cost,
+                });
             }
         }
         let len = self.db.len();
@@ -341,14 +405,15 @@ impl Process {
             );
         }
         for (&i, n) in &self.neighbors {
+            if n.exchange.state == State::ExStart {
+                continue;
+            }
             for (&origin, &due) in &n.pending {
                 if now < due {
                     continue;
                 }
                 if let Some(e) = self.db.get(&origin) {
-                    let mut lsa = e.lsa.clone();
-                    lsa.age = (e.age(now) + 1).min(3600) as u16;
-                    self.send(s, c, i, Message::Update(lsa));
+                    self.send(s, c, i, e.update(now));
                 }
             }
         }
@@ -397,7 +462,7 @@ impl Process {
                         }
                         let (hop, out) = if current == id {
                             let Some((&i, n)) = self.neighbors.iter().find(|(i, n)| {
-                                n.two_way
+                                n.full()
                                     && n.id == router
                                     && s.interface(**i).is_some_and(|p| p.ip == Some(local))
                             }) else {

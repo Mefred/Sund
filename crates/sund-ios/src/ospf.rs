@@ -199,7 +199,7 @@ pub fn execute(
                     rows.push(format!(
                         "{} {} {remaining}s {} {}",
                         n.id,
-                        if n.two_way { "2-Way" } else { "Init" },
+                        n.state(),
                         n.address,
                         s.interfaces[i as usize].as_ref().unwrap().name
                     ));
