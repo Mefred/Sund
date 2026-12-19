@@ -133,7 +133,7 @@ impl Icmpv4 {
 
     /// Decodes a message, verifying the checksum.
     pub fn decode(data: &[u8]) -> PacketResult<Self> {
-        if data.len() < 4 {
+        if data.len() < 8 {
             return Err(PacketError::Truncated {
                 offset: data.len(),
                 context: "icmp header",
