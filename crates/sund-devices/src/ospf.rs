@@ -230,7 +230,7 @@ impl Process {
                     self.send(s, c, i, m);
                 }
             }
-            _ if n.exchange.state == State::ExStart => return,
+            _ if n.exchange.state == State::ExStart => (),
             Message::Request(ids) => {
                 for origin in ids.into_iter().collect::<BTreeSet<_>>() {
                     if let Some(e) = self.db.get(&origin) {
@@ -270,12 +270,11 @@ impl Process {
                             e.lsa.sequence == lsa.sequence && e.lsa.links != lsa.links
                         }))
                         && lsa.sequence < i32::MAX
+                        && let Some(local) = self.db.get_mut(&me)
                     {
-                        if let Some(local) = self.db.get_mut(&me) {
-                            local.lsa.sequence = lsa.sequence;
-                            local.received = now;
-                            local.lsa.age = 1800;
-                        }
+                        local.lsa.sequence = lsa.sequence;
+                        local.received = now;
+                        local.lsa.age = 1800;
                     }
                 } else if old.is_none_or(|seq| lsa.sequence > seq) {
                     self.install(lsa, now, Some(i));

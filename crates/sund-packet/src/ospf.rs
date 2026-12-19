@@ -249,26 +249,23 @@ impl Packet {
                 }
             }
             2 if b.len() >= 32
-                && (b.len() - 32) % 20 == 0
+                && (b.len() - 32).is_multiple_of(20)
                 && short(&b[24..]) <= 1500
                 && b[26] == 2 =>
             {
                 let d = Description {
                     sequence: u32::from_be_bytes(b[28..32].try_into().ok()?),
                     flags: b[27],
-                    headers: b[32..]
-                        .chunks_exact(20)
-                        .map(|h| h.try_into().unwrap())
-                        .collect(),
+                    headers: b[32..].as_chunks::<20>().0.to_vec(),
                 };
                 if !d.valid() {
                     return None;
                 }
                 Message::Description(d)
             }
-            3 if b.len() > 24 && (b.len() - 24) % 12 == 0 => {
+            3 if b.len() > 24 && (b.len() - 24).is_multiple_of(12) => {
                 let mut ids = Vec::new();
-                for r in b[24..].chunks_exact(12) {
+                for r in b[24..].as_chunks::<12>().0 {
                     let id = ip(&r[4..]);
                     if r[..4] != 1u32.to_be_bytes() || r[4..8] != r[8..12] || !valid_id(id) {
                         return None;

@@ -223,6 +223,8 @@ Remove a network or process by prefixing its command with `no`.
 Configure the process before setting `ip ospf cost 1–65535` on an
 interface. Reset with `no ip ospf cost`. Inspect the process with
 `show ip ospf`, `show ip ospf neighbor` and `show ip ospf database`.
+Use `show ip ospf neighbor detail` to inspect the request list and
+retransmission queue. Both should drain after convergence.
 Installed O routes have administrative distance 110. Extended ACLs
 accept `ospf` for IPv4 protocol 89.
 

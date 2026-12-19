@@ -483,6 +483,14 @@ const fs = require("node:fs");
         await command(c);
     }
     await click("skip");
+    await device(1);
+    await command("show ip ospf neighbor detail");
+    const adjacencies = await page.innerText("#output");
+    assert.equal(adjacencies.match(/Full/g)?.length, 2);
+    assert.equal(
+      adjacencies.match(/Request list 0  Retransmission queue 0/g)?.length,
+      2,
+    );
     await device(0);
     await command("show ip route");
     assert.match(await page.innerText("#output"), /110\/3.*192\.0\.2\.2/);

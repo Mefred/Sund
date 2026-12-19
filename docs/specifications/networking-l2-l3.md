@@ -266,13 +266,17 @@ extension headers, fragmentation, DHCPv6 and dynamic IPv6 routing.
 
 Sund implements a point-to-point subset of [RFC 2328](https://www.rfc-editor.org/rfc/rfc2328.html).
 Use one peer per transit interface and one numeric area per process.
-IPv4 protocol 89 carries multicast Hellos, updates containing one
-Router-LSA, and acknowledgments. Hello and dead intervals are 10 and
-40 virtual seconds. At 2-Way peers exchange their databases by flooding
-updates directly. Retransmission uses five seconds, refresh uses 1800
+IPv4 protocol 89 carries multicast Hellos, Database Descriptions, Link
+State Requests, single Router-LSA updates and acknowledgments. Hello and dead intervals are 10 and
+40 virtual seconds. After bidirectional Hellos, the higher router ID
+controls the exchange sequence. Peers compare up to 72 Router-LSA
+headers per description and request missing or newer sequences in
+batches of up to 121. Only Full neighbors become transit links in SPF.
+The responder repeats its last answer when a duplicate poll arrives.
+An exchange with no progress for 40 seconds restarts neighbor discovery. Retransmission uses five seconds, refresh uses 1800
 seconds and expiry uses 3600 seconds. SPF requires reciprocal links
 and selects a single path. The database limit is 512 routers and the
 process supports up to 59 active interfaces.
 
-Database Description, Link State Request, Full adjacency, authentication,
+Authentication, other LSA types, variable MTU negotiation,
 DR/BDR election, multiple areas and ECMP remain unsupported.
