@@ -592,6 +592,9 @@ impl V6 {
                 Duration::from_secs(4),
                 DeviceTimerId::new(DISCOVER, self.discovery),
             );
+        } else if self.client.is_some() {
+            // DHCPv6 leases can succeed before a default router is online.
+            self.restart(c, 60);
         }
     }
     fn discovery_message(

@@ -236,6 +236,31 @@ pub fn execute(
                             pool.interface = Some(i);
                         }
                     }
+                    BINDINGS if last == "pool" => {
+                        let Some(pool) = &v.pool else {
+                            return Ok(vec!["No DHCPv6 pool configured".into()]);
+                        };
+                        let iface = pool.interface.and_then(|i| s.interface(i));
+                        let state = match (pool.network, pool.interface) {
+                            (None, _) => "missing address prefix",
+                            (_, None) => "detached",
+                            (_, Some(i)) if !s.operational(i) => "interface down",
+                            (Some(prefix), Some(i))
+                                if v.addresses.get(&i).map(|a| a.network()) != Some(prefix) =>
+                            {
+                                "interface prefix mismatch"
+                            }
+                            _ => "serving",
+                        };
+                        lines.push(format!(
+                            "Pool {} prefix {} on {} · {state} · {} active leases",
+                            pool.name,
+                            pool.network
+                                .map_or_else(|| "unset".into(), |p| p.to_string()),
+                            iface.map_or("none", |p| p.name.as_str()),
+                            pool.bindings(c.now().as_duration()).count()
+                        ));
+                    }
                     BINDINGS => {
                         if let Some(pool) = &v.pool {
                             let now = c.now().as_duration();

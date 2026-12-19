@@ -269,6 +269,7 @@ in the saved configuration.
 `ipv6 dhcp pool NAME` opens pool configuration. Set `address prefix NETWORK/64`
 and attach the pool with `ipv6 dhcp server NAME` on a router interface.
 Use `no ipv6 dhcp server NAME` to detach it and `no ipv6 dhcp pool NAME`
-to delete the pool and bindings. Inspect active leases with
+to delete the pool and bindings. Check prefix and interface status with
+`show ipv6 dhcp pool`. Inspect active leases with
 `show ipv6 dhcp binding`. PC consoles support `ipconfig /dhcp6` and
 `show ipv6 dhcp interface`. Manual IPv6 configuration cancels the client.

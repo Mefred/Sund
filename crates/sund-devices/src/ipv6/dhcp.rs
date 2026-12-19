@@ -139,6 +139,12 @@ impl V6 {
         match t.kind {
             RETRY if t.aux == client.retry => {
                 let Some(mut tx) = client.tx else { return };
+                // Leave the final Request transaction live for its full
+                // timeout, including replies already in flight.
+                if tx.kind == Kind::Request && client.attempts >= 5 {
+                    self.begin(c, Kind::Solicit, None, None);
+                    return;
+                }
                 let Some(port) = s.interface(0) else { return };
                 tx.client = port.mac;
                 if s.operational(0) {
@@ -149,12 +155,8 @@ impl V6 {
                     return;
                 }
                 client.attempts = client.attempts.saturating_add(1);
-                if tx.kind == Kind::Request && client.attempts >= 5 {
-                    self.begin(c, Kind::Solicit, None, None);
-                } else {
-                    let delay = 1u64 << (client.attempts - 1).min(5);
-                    c.schedule_timer(Duration::from_secs(delay), t);
-                }
+                let delay = 1u64 << (client.attempts - 1).min(5);
+                c.schedule_timer(Duration::from_secs(delay), t);
             }
             RENEW | REBIND if t.aux == self.lease => {
                 if let Some((addr, server, _)) = client.binding {

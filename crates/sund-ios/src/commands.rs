@@ -82,6 +82,11 @@ pub fn build_tables() -> ModeTables {
         "Active DHCPv6 bindings",
         crate::ipv6::BINDINGS,
     );
+    user.add(
+        &[L("show"), L("ipv6"), L("dhcp"), L("pool")],
+        "DHCPv6 prefix, attachment and service status",
+        crate::ipv6::BINDINGS,
+    );
     let mut priv_ = user.clone();
     priv_.add(&[L("disable")], "Turn off privileged commands", DISABLE);
     priv_.add(

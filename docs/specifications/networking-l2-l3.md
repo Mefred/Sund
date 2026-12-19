@@ -308,7 +308,8 @@ detection before first use. A Decline quarantines the address for 600
 seconds and restarts acquisition. Expired leases disappear from binding
 output and are reclaimed at the next server exchange.
 
-The PC requests router advertisements independently. An address can
+The PC requests router advertisements independently. After three unanswered
+solicitations it retries discovery after 60 virtual seconds. An address can
 work on-link without a gateway. Only a matching advertised prefix and
 a live router lifetime install the default route. The simulator uses
 a fixed /64 and does not implement general DHCPv6 options, relay,

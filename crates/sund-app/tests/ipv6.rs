@@ -347,3 +347,103 @@ fn dhcp6_grade_distinguishes_static_address_and_reacquires_after_save() {
     cmd(&mut s, "PC0", "ipconfig /gw6 2001:db8:1::1");
     assert!(s.grade().unwrap().contains("Score 4/10"));
 }
+
+#[test]
+fn dhcp6_gateway_can_appear_and_expire_independently_of_address() {
+    let mut s = dhcp_lab();
+    for line in ["conf t", "no ipv6 unicast-routing", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    cmd(&mut s, "PC0", "ipconfig /dhcp6");
+    advance(&mut s, 20);
+    assert!(cmd(&mut s, "PC0", "show ipv6 route").contains("C 2001:db8:1::/64"));
+    for line in ["conf t", "ipv6 unicast-routing", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 75);
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:2::10").contains("Received = 4"));
+    for line in ["conf t", "no ipv6 unicast-routing", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 200);
+    let pc = s
+        .net
+        .device_as::<sund_devices::Pc>(sund_core::NodeId(0))
+        .unwrap()
+        .stack
+        .v6
+        .as_ref()
+        .unwrap();
+    assert!(pc.routes.is_empty());
+    assert!(pc.addresses.contains_key(&0));
+}
+
+#[test]
+fn dhcp6_wrong_prefix_and_late_server() {
+    let mut s = dhcp_lab();
+    for line in [
+        "conf t",
+        "ipv6 dhcp pool LAN",
+        "address prefix 2001:db8:9::/64",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    assert!(cmd(&mut s, "R0", "sh ipv6 dhcp po").contains("prefix mismatch"));
+    assert!(cmd(&mut s, "PC0", "ipconfig /dhcp6").contains("pending"));
+    for line in [
+        "conf t",
+        "ipv6 dhcp pool LAN",
+        "address prefix 2001:db8:1::/64",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 40);
+    assert!(cmd(&mut s, "R0", "show ipv6 dhcp pool").contains("1 active leases"));
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:2::10").contains("Received = 4"));
+}
+
+#[test]
+fn dhcp6_accepts_a_reply_on_the_final_request_attempt() {
+    let mut doc = dhcp_lab().doc;
+    doc.nodes[0].config = vec!["ipconfig /dhcp6".into()];
+    let mut s = Studio::open("retry.sbf", &doc.to_sbf().unwrap()).unwrap().0;
+    for _ in 0..200 {
+        s.net.step().unwrap();
+        if s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("DHCPv6 Advertise"))
+        {
+            break;
+        }
+    }
+    for line in [
+        "enable",
+        "conf t",
+        "int gi0/0",
+        "no ipv6 dhcp server LAN",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 10);
+    assert!(cmd(&mut s, "PC0", "show ipv6 dhcp interface").contains("pending"));
+    for line in ["conf t", "int gi0/0", "ipv6 dhcp server LAN", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 12);
+    let sent = |kind: &str| {
+        s.net
+            .log()
+            .entries()
+            .filter(|e| {
+                e.node == Some(sund_core::NodeId(0)) && e.flight.is_some() && e.text.contains(kind)
+            })
+            .count()
+    };
+    assert_eq!(sent("DHCPv6 Solicit"), 1);
+    assert_eq!(sent("DHCPv6 Request"), 5);
+    assert!(cmd(&mut s, "PC0", "show ipv6 dhcp interface").contains("::100"));
+}
