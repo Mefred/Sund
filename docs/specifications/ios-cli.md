@@ -273,3 +273,15 @@ to delete the pool and bindings. Check prefix and interface status with
 `show ipv6 dhcp pool`. Inspect active leases with
 `show ipv6 dhcp binding`. PC consoles support `ipconfig /dhcp6` and
 `show ipv6 dhcp interface`. Manual IPv6 configuration cancels the client.
+
+### IPv4 NAT on routers
+
+Use `ip nat inside` and `ip nat outside` in interface or subinterface
+mode. In global configuration use `ip nat inside source static LOCAL GLOBAL`
+for each one-to-one mapping and `ip nat inside source list ACL interface IFACE overload`
+for one interface overload rule per router. Each accepts its corresponding
+`no` form. The ACL number selects traffic for translation.
+
+Inspect mappings with `show ip nat translations` and roles and counters
+with `show ip nat statistics`. Privileged `clear ip nat translation *`
+clears dynamic entries. See the [worked lab](../../labs/README.md).

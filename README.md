@@ -15,6 +15,8 @@ and DNS. Try [Campus core](labs/svi.sund) for IPv4 inter-VLAN routing
 or [IPv6 branch](labs/ipv6.sund) for neighbor discovery, static routing
 and SLAAC with duplicate address detection. In the [DHCPv6 lab](labs/dhcp6.sund),
 configure a server pool, inspect lease renewal and recover from an outage.
+In the [NAT lab](labs/nat.sund), share one outside IPv4 address between two PCs,
+then publish one PC through a static mapping.
 See the [graded lab instructions](labs/README.md).
 The [campus labs](crates/sund-app/tests/campus.rs) exercise access and
 trunk VLANs, router-on-a-stick, floating static routes and dynamic port security.

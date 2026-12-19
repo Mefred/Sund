@@ -267,7 +267,7 @@ The client renews after 60 seconds. This subset expects the simulator's
 source link-layer and prefix option layout and one router. It omits
 duplicate detection for manual and link-local addresses,
 full neighbor unreachability detection, unsolicited periodic advertisements,
-extension headers, fragmentation, DHCPv6 and dynamic IPv6 routing.
+extension headers, fragmentation, DHCPv6 relay and dynamic IPv6 routing.
 
 ### Single-area OSPFv2
 
@@ -315,3 +315,25 @@ a live router lifetime install the default route. The simulator uses
 a fixed /64 and does not implement general DHCPv6 options, relay,
 prefix delegation, multiple server selection, Release, or separate
 preferred-address selection. Timers and retry limits are lab defaults.
+
+### IPv4 inside source translation
+
+Sund implements a subset of [traditional NAT](https://www.rfc-editor.org/rfc/rfc3022.html)
+on routers. An inside packet routed to an outside interface uses a static
+mapping first. Otherwise, a permit in the configured numbered ACL selects
+overload on the named egress interface. A deny or missing permit leaves
+the source unchanged. Use a separate interface ACL to block traffic.
+Ingress ACLs see the packet as received. Egress ACLs see translated addresses.
+
+Return traffic undergoes destination translation before local delivery and
+route selection. A translated destination needs an inside route. An outside
+interface answers ARP for on-link static aliases. Dynamic replies must match
+the global address, translated port or echo identifier, protocol, peer
+address and remote port. Sund validates transport checksums before rewriting
+ICMP echo, UDP and TCP and preserves disabled IPv4 UDP checksums.
+
+The router shares 8,192 slots (40000–48191) across protocols. Exhaustion
+drops selected packets with a trace reason. Idle limits in virtual seconds
+are 60 for ICMP, 120 for UDP and 300 for TCP. TCP translation operates
+on segments without connection tracking. No address pools, port forwarding,
+hairpinning, fragment translation or translation of ICMP error quotations.

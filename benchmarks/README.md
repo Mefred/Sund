@@ -135,6 +135,7 @@ The SLAAC and DHCPv6 cases also advance virtual time for address acquisition and
 | IPv6 branch | 2791 | 693 | 355 | 164.347 µs |
 | IPv6 branch with SLAAC | 2735 | 647 | 354 | 165.275 µs |
 | Stateful DHCPv6 | 2994 | 751 | 414 | 235.172 µs |
+| Static NAT and overload | 3096 | 683 | 426 | 246.697 µs |
 
 | Raw bytes | Header | Devices | Positions | Configuration | Links | Activity |
 |---|---:|---:|---:|---:|---:|---:|
@@ -142,6 +143,7 @@ The SLAAC and DHCPv6 cases also advance virtual time for address acquisition and
 | IPv6 branch | 17 | 8 | 12 | 391 | 20 | 245 |
 | IPv6 branch with SLAAC | 17 | 8 | 12 | 345 | 20 | 245 |
 | Stateful DHCPv6 | 21 | 8 | 12 | 438 | 20 | 252 |
+| Static NAT and overload | 27 | 9 | 16 | 318 | 20 | 293 |
 
 ### Three-router OSPF branch
 

@@ -39,7 +39,7 @@
 
 ## Phase 3 — Depth
 
-* OSPF broadcast networks and multi-area routing, OSPFv3, DHCPv6 prefix delegation, NAT/PAT.
+* OSPF broadcast networks and multi-area routing, OSPFv3, DHCPv6 prefix delegation, NAT pools and ICMP error translation.
 * Routed switch ports, dedicated server devices (HTTP/FTP/SSH plus richer DHCP/DNS),
   activity evaluation v2 against real state.
 * Broaden PT topology import (additional devices/features) only where the

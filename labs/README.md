@@ -215,3 +215,41 @@ on Gi0/0. Advance three 60-second intervals and inspect Renew and Rebind
 traffic and lease expiry. Restore the service and advance another interval.
 Check that PC0 acquires a lease again. Saving stores the configuration
 and reopening repeats discovery.
+
+### [Inside source NAT and overload](nat.sund)
+
+PC2 has no default gateway. First ping 198.51.100.10 from PC1 and observe
+the failed return path. On R0, enter the following commands.
+
+```text
+enable
+configure terminal
+interface Gi0/0
+ ip nat inside
+ exit
+interface Gi0/1
+ ip nat outside
+ exit
+access-list 1 permit 10.1.0.0 0.0.0.255
+ip nat inside source list 1 interface Gi0/1 overload
+end
+```
+
+Ping PC2 from PC0 and PC1. Run `show ip nat translations` on R0 before
+60 virtual seconds pass. Both PCs use 198.51.100.1 with different ICMP
+identifiers. Grade now for 5/10. The check requires four replies and a
+matching dynamic entry for the new PC1 probe. Grading runs on a copy.
+
+```text
+configure terminal
+ip nat inside source static 10.1.0.10 198.51.100.20
+end
+show ip nat translations
+show ip nat statistics
+```
+
+PC0 now has a static address. From PC2, ping 198.51.100.20 and grade again
+for 10/10. The second check scores reachability of the alias. Inspect ARP
+and NAT events to see R0 answer for the alias and translate the destination.
+Use `clear ip nat translation *` to remove dynamic sessions while keeping
+the static mapping. Save as SBF and reopen to repeat with empty session tables.

@@ -222,3 +222,17 @@ router expiry token controls the learned gateway. The controller uses the
 same duplicate detection path as SLAAC. Grading compares the installed
 address, client MAC and server identity against an unexpired binding
 on the named router in the grading fork.
+
+### NAT state and scheduling
+
+The packet crate validates and rewrites endpoints. A router allocates the
+optional NAT state on its IP stack when configured. The forward flow index
+and reverse slot index share a deterministic allocation cursor. An ordered
+set of (deadline, slot) pairs tracks idle expiry. Refresh replaces the old
+pair. The timer handler ignores superseded deadlines and schedules the next
+expiry even on an idle network. A new static mapping removes dynamic entries
+for that inside host from all three indexes.
+
+Saved projects replay IOS configuration. Dynamic translations belong to
+the running simulation. The PAT activity check correlates the grading
+fork's ICMP session identifier with a live binding and four replies.

@@ -42,7 +42,7 @@ differences are validated by controlled observation where possible (see
 | OSPFv2 | 🔶 | Single-area point-to-point links, paged database exchange, Full adjacencies, Router-LSAs, SPF, cost, timeout, ACLs and route grading. No DR election, multi-area or authentication |
 | EIGRP / BGP | 📋 | No dynamic adjacencies |
 | IPv4 ACLs | 🔶 | Numbered standard and extended lists, inbound and transit outbound, counters |
-| NAT/PAT | 📋 | No translation |
+| NAT/PAT | 🔶 | Router static IPv4 mappings, proxy ARP and one numbered ACL interface overload rule. ICMP echo, UDP and TCP header translation, idle expiry and [graded lab](../../labs/nat.sund). No pools, fragments, ICMP error translation or hairpinning |
 | Wireless | 📋 | |
 
 ## Devices
