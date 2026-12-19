@@ -479,6 +479,7 @@ pub struct IpStack {
     pub(crate) ospf_pending: bool,
     pub rip: Option<Box<crate::rip::Rip>>,
     pub(crate) rip_pending: bool,
+    pub nat: Option<Box<crate::nat::Nat>>,
     pub filters: Option<Box<crate::acl::Filters>>,
     /// Device identity.
     pub hostname: String,
@@ -568,6 +569,7 @@ impl IpStack {
         IpStack {
             hostname,
             forwarding,
+            nat: None,
             filters: None,
             origin_ttl: if forwarding { DEFAULT_TTL } else { HOST_TTL },
             dot1q: Default::default(),
@@ -1125,17 +1127,12 @@ impl IpStack {
         }
 
         let is_mine = self.interface(port).and_then(|i| i.ip) == Some(arp.target_ip);
-        if arp.is_request() && is_mine {
+        if arp.is_request() && (is_mine || self.nat_alias(port, arp.target_ip)) {
             // Reply with our address for the target interface.
             let iface = self.interface(port).filter(|i| i.is_usable()).cloned();
             if let Some(iface) = iface {
-                // The reply's sender address is the address of *our*
-                // interface on the arriving port, which owns target_ip.
-                let my_ip = self
-                    .interface(port)
-                    .and_then(|i| i.ip)
-                    .unwrap_or(arp.target_ip);
-                let reply = ArpPacket::reply(iface.mac, my_ip, arp.sender_mac, arp.sender_ip);
+                let reply =
+                    ArpPacket::reply(iface.mac, arp.target_ip, arp.sender_mac, arp.sender_ip);
                 let frame = Frame::new(arp.sender_mac, iface.mac, EtherType::Arp, reply.encode());
                 self.emit(ctx, port, frame);
             }
@@ -1202,6 +1199,10 @@ impl IpStack {
             {
                 self.deliver_locally(ctx, port, pkt);
             }
+            return;
+        }
+        let mut pkt = pkt;
+        if self.nat.is_some() && !self.translate(ctx, port, None, &mut pkt) {
             return;
         }
         if self.owns_ip(pkt.dst) || pkt.dst.is_broadcast() {
@@ -1878,6 +1879,9 @@ impl IpStack {
             return;
         };
         let out_iface_idx = route.out_iface;
+        if self.nat.is_some() && !self.translate(ctx, in_port, Some(out_iface_idx), &mut pkt) {
+            return;
+        }
         if let Some(filters) = &mut self.filters
             && !filters.allow(ctx, out_iface_idx, crate::acl::Direction::Out, &pkt)
         {
@@ -1919,7 +1923,7 @@ impl IpStack {
             Some(in_port),
             format!(
                 "forwarded {} -> {} out {} (ttl now {})",
-                src, dst, out_iface.name, pkt.ttl
+                pkt.src, dst, out_iface.name, pkt.ttl
             ),
         );
         let _ = self.send_via_arp(ctx, out_iface_idx, next_hop, encoded);

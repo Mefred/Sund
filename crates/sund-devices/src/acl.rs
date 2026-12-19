@@ -188,7 +188,7 @@ impl Rule {
             eq(self.dst_port)
         )
     }
-    fn matches(&self, p: &Ipv4Packet) -> bool {
+    pub(crate) fn matches(&self, p: &Ipv4Packet) -> bool {
         if !self.src.matches(p.src)
             || !self.dst.matches(p.dst)
             || self.proto.is_some_and(|v| v != p.protocol)
