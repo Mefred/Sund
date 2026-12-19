@@ -316,3 +316,34 @@ fn dhcp6_does_not_supply_a_gateway_or_override_manual_configuration() {
     assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("::7/64"));
     assert!(cmd(&mut s, "R0", "show ipv6 dhcp binding").contains("Pool LAN"));
 }
+
+#[test]
+fn dhcp6_grade_distinguishes_static_address_and_reacquires_after_save() {
+    let mut s = Studio::open("dhcp6.sund", include_bytes!("../../../labs/dhcp6.sund"))
+        .unwrap()
+        .0;
+    assert!(s.grade().unwrap().contains("Score 0/10"));
+    for line in [
+        "enable",
+        "conf t",
+        "ipv6 dhcp pool LAN",
+        "address prefix 2001:db8:1::/64",
+        "exit",
+        "int gi0/0",
+        "ipv6 dhcp server LAN",
+        "end",
+        "copy run start",
+        "reload",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    cmd(&mut s, "PC0", "ipconfig /dhcp6");
+    let mut copy = Studio::open("dhcp6.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    let score = copy.grade().unwrap();
+    assert!(score.contains("Score 10/10"), "{score}");
+    cmd(&mut s, "PC0", "ipconfig /ipv6 2001:db8:1::100/64");
+    cmd(&mut s, "PC0", "ipconfig /gw6 2001:db8:1::1");
+    assert!(s.grade().unwrap().contains("Score 4/10"));
+}

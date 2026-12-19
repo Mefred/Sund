@@ -42,6 +42,11 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
                 b.extend(destination.octets());
                 b.extend(gateway.octets());
             }
+            Task::Dhcp6Lease { device, server } => {
+                b.push(14);
+                string(b, device);
+                string(b, server);
+            }
             Task::Ipv6Echo { device, to } => {
                 b.push(11);
                 string(b, device);
@@ -165,6 +170,10 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            14 => Task::Dhcp6Lease {
+                device,
+                server: r.text()?,
+            },
             13 => Task::EtherChannel {
                 device,
                 group: r.count(4096)? as u16,

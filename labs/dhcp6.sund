@@ -1,0 +1,143 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "Stateful DHCPv6",
+  "positions": {
+    "PC0": [
+      40,
+      180
+    ],
+    "SW0": [
+      210,
+      180
+    ],
+    "R0": [
+      390,
+      180
+    ],
+    "R1": [
+      570,
+      180
+    ],
+    "PC1": [
+      740,
+      180
+    ]
+  },
+  "nodes": [
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": []
+    },
+    {
+      "name": "SW0",
+      "kind": "switch"
+    },
+    {
+      "name": "R0",
+      "kind": "router",
+      "config": [
+        "int Gi0/0",
+        "ipv6 address 2001:db8:1::1/64",
+        "no shutdown",
+        "exit",
+        "int Gi0/1",
+        "ipv6 address 2001:db8:12::1/64",
+        "no shutdown",
+        "exit",
+        "ipv6 unicast-routing",
+        "ipv6 route 2001:db8:2::/64 2001:db8:12::2"
+      ]
+    },
+    {
+      "name": "R1",
+      "kind": "router",
+      "config": [
+        "int Gi0/0",
+        "ipv6 address 2001:db8:12::2/64",
+        "no shutdown",
+        "exit",
+        "int Gi0/1",
+        "ipv6 address 2001:db8:2::1/64",
+        "no shutdown",
+        "exit",
+        "ipv6 unicast-routing",
+        "ipv6 route ::/0 2001:db8:12::1"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ipv6 2001:db8:2::10/64",
+        "ipconfig /gw6 2001:db8:2::1"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "SW0",
+        "port": "Fa0/2"
+      },
+      "b": {
+        "node": "R0",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R0",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "R1",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R1",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "PC1",
+        "port": "Fa0"
+      }
+    }
+  ],
+  "activity": {
+    "instructions": "On R0 create IPv6 DHCP pool LAN for 2001:db8:1::/64 and attach it to Gi0/0. Request DHCPv6 on PC0. Verify the server binding and ping PC1 at 2001:db8:2::10.",
+    "objectives": [
+      {
+        "title": "Obtain a live DHCPv6 lease from R0",
+        "points": 6,
+        "check": {
+          "type": "dhcp6-lease",
+          "device": "PC0",
+          "server": "R0"
+        }
+      },
+      {
+        "title": "Reach PC1 over IPv6",
+        "points": 4,
+        "check": {
+          "type": "ipv6-echo",
+          "device": "PC0",
+          "to": "2001:db8:2::10"
+        }
+      }
+    ]
+  }
+}

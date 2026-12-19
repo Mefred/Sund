@@ -21,6 +21,10 @@ pub enum Task {
         destination: Ipv4Addr,
         gateway: Ipv4Addr,
     },
+    Dhcp6Lease {
+        device: String,
+        server: String,
+    },
     Ipv6Echo {
         device: String,
         to: std::net::Ipv6Addr,
@@ -104,6 +108,33 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
     let mut results = Vec::new();
     for task in tasks {
         let result = match task {
+            Task::Dhcp6Lease { device, server } => {
+                let now = net.now().as_duration();
+                let bound = (|| {
+                    let pc = &net.device_as::<Pc>(net.node_by_name(device)?)?.stack;
+                    let v = pc.v6.as_ref()?;
+                    let (addr, id, until) = v.client.as_ref()?.binding?;
+                    let router = &net
+                        .device_as::<sund_devices::Router>(net.node_by_name(server)?)?
+                        .stack;
+                    let pool = router.v6.as_ref()?.pool.as_ref()?;
+                    let client = pc.interface(0)?.mac;
+                    let matches = until > now
+                        && v.addresses.get(&0)?.0 == addr
+                        && router.interface(pool.interface?)?.mac == id
+                        && pool.bindings(now).any(|(m, a, _)| m == client && a == addr);
+                    matches.then_some(addr)
+                })();
+                TaskResult {
+                    passed: bound.is_some(),
+                    detail: match bound {
+                        Some(addr) => format!("{device} holds {addr} from {server}"),
+                        None => {
+                            format!("No matching active DHCPv6 binding for {device} on {server}")
+                        }
+                    },
+                }
+            }
             Task::Ipv6Echo { device, to } => {
                 let result = net
                     .node_by_name(device)
