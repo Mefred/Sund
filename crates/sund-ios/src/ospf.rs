@@ -1,0 +1,209 @@
+//! IOS configuration for Sund's single-area OSPFv2 process.
+use crate::{
+    Arg, CliHost, Mode, Node,
+    ParamKind::{Ipv4, Number},
+    Token::{Lit as L, Param as P},
+    commands::with_routing_stack,
+    handlers::{END, EXIT},
+};
+use std::net::Ipv4Addr as Ip;
+use sund_devices::{Router, Switch};
+
+pub const START: u16 = 280;
+const STOP: u16 = 281;
+const ID: u16 = 282;
+const NETWORK: u16 = 283;
+const REMOVE: u16 = 284;
+pub const COST: u16 = 285;
+pub const RESET: u16 = 286;
+const NEIGHBORS: u16 = 287;
+const DATABASE: u16 = 288;
+pub const SHOW: u16 = 289;
+pub fn register(global: &mut Node) -> Node {
+    global.add(
+        &[L("router"), L("ospf"), P(Number)],
+        "Configure a single-area OSPFv2 process",
+        START,
+    );
+    global.add(
+        &[L("no"), L("router"), L("ospf"), P(Number)],
+        "Remove OSPF process",
+        STOP,
+    );
+    let mut n = Node::default();
+    n.add(&[L("router-id"), P(Ipv4)], "Set unique OSPF router ID", ID);
+    n.add(
+        &[L("network"), P(Ipv4), P(Ipv4), L("area"), P(Number)],
+        "Match interface addresses by wildcard",
+        NETWORK,
+    );
+    n.add(
+        &[
+            L("no"),
+            L("network"),
+            P(Ipv4),
+            P(Ipv4),
+            L("area"),
+            P(Number),
+        ],
+        "Remove network selection",
+        REMOVE,
+    );
+    n.add(&[L("exit")], "Global configuration", EXIT);
+    n.add(&[L("end")], "Privileged EXEC", END);
+    n
+}
+pub fn interface(n: &mut Node) {
+    n.add(
+        &[L("ip"), L("ospf"), L("cost"), P(Number)],
+        "Outgoing cost (1-65535)",
+        COST,
+    );
+    n.add(
+        &[L("no"), L("ip"), L("ospf"), L("cost")],
+        "Use bandwidth-based cost",
+        RESET,
+    );
+}
+pub fn show(n: &mut Node) {
+    n.add(
+        &[L("show"), L("ip"), L("ospf")],
+        "OSPF process and area",
+        SHOW,
+    );
+    n.add(
+        &[L("show"), L("ip"), L("ospf"), L("neighbor")],
+        "Observed Hello relationships",
+        NEIGHBORS,
+    );
+    n.add(
+        &[L("show"), L("ip"), L("ospf"), L("database")],
+        "Router-LSAs, ages and sequence numbers",
+        DATABASE,
+    );
+}
+pub fn execute(
+    host: &mut dyn CliHost,
+    mode: Mode,
+    h: u16,
+    args: &[Arg],
+) -> Result<(), &'static str> {
+    let last = args.last().unwrap().as_str();
+    let number = || {
+        last.parse::<u16>()
+            .ok()
+            .filter(|v| *v > 0)
+            .ok_or("Expected 1-65535")
+    };
+    if h == START {
+        let process = number()?;
+        let node = host.node();
+        return host
+            .network()
+            .act_on_device(node, |d, c| {
+                let stack = if let Some(r) = d.as_any_mut().downcast_mut::<Router>() {
+                    &mut r.stack
+                } else if let Some(s) = d
+                    .as_any_mut()
+                    .downcast_mut::<Switch>()
+                    .and_then(|sw| sw.kernel.svis.as_mut())
+                {
+                    &mut s.stack
+                } else {
+                    return Err("OSPF requires routed interfaces");
+                };
+                if stack.ospf.as_ref().is_some_and(|p| p.number != process) {
+                    return Err("Only one OSPF process is supported");
+                }
+                stack.start_ospf(c, process);
+                Ok(())
+            })
+            .ok_or("Unknown device")?;
+    }
+    let now = host.network().now().as_duration().as_secs();
+    let rows = with_routing_stack(host, |s| -> Result<Vec<String>, &'static str> {
+        let mut rows = vec![];
+        let p = s.ospf.as_mut().ok_or("OSPF is not configured")?;
+        match h {
+            STOP => {
+                if p.number != number()? {
+                    return Err("Process ID does not match");
+                }
+                s.ospf = None;
+            }
+            ID => {
+                let id: Ip = last.parse().map_err(|_| "Invalid router ID")?;
+                if id.is_unspecified() || id.is_multicast() || id.is_broadcast() {
+                    return Err("Expected unicast router ID");
+                }
+                p.configured_id = Some(id);
+            }
+            NETWORK | REMOVE => {
+                let mut ips = args.iter().filter_map(|a| a.get(Ipv4)?.parse::<Ip>().ok());
+                let pair = (
+                    ips.next().ok_or("Expected address")?,
+                    ips.next().ok_or("Expected wildcard")?,
+                );
+                let area = last.parse::<u32>().map_err(|_| "Invalid area")?;
+                if h == REMOVE {
+                    if p.networks.get(&pair) != Some(&area) {
+                        return Err("No such network statement");
+                    }
+                    p.networks.remove(&pair);
+                } else {
+                    if p.area().is_some_and(|a| a != area) {
+                        return Err("Only one OSPF area is supported");
+                    }
+                    p.networks.insert(pair, area);
+                }
+            }
+            COST | RESET => {
+                let Mode::IfConfig(i) = mode else {
+                    return Err("Select a routed interface");
+                };
+                if h == COST {
+                    p.costs.insert(i, number()?);
+                } else {
+                    p.costs.remove(&i);
+                }
+            }
+            NEIGHBORS => {
+                rows.push(
+                    "Neighbor ID     State     Dead time  Address          Interface".to_owned(),
+                );
+                for (&i, n) in &p.neighbors {
+                    let remaining = 40u64.saturating_sub(now.saturating_sub(n.seen));
+                    rows.push(format!(
+                        "{} {} {remaining}s {} {}",
+                        n.id,
+                        if n.two_way { "2-Way" } else { "Init" },
+                        n.address,
+                        s.interfaces[i as usize].as_ref().unwrap().name
+                    ));
+                }
+            }
+            DATABASE => {
+                rows.push("Router Link States    Age    Sequence".to_owned());
+                for (id, seq, age) in p.database(now) {
+                    rows.push(format!("{id} {age}s 0x{seq:08x}"));
+                }
+            }
+            SHOW => {
+                rows.push(format!(
+                    "OSPF {} router ID {} area {} point-to-point, Hello 10s Dead 40s",
+                    p.number,
+                    p.id.or(p.configured_id)
+                        .map_or_else(|| "pending".into(), |i| i.to_string()),
+                    p.area().map_or_else(|| "unset".into(), |a| a.to_string())
+                ));
+            }
+            _ => unreachable!(),
+        }
+        Ok(rows)
+    })
+    .ok_or("OSPF requires routed interfaces")??;
+    for line in rows {
+        host.write_line(&line);
+    }
+    Ok(())
+}

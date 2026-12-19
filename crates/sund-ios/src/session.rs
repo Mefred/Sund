@@ -65,7 +65,7 @@ fn switch_only(handler: u16) -> bool {
 fn router_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::ipv6::ADDR..=crate::ipv6::AUTO|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
+        crate::ospf::START..=crate::ospf::SHOW|crate::ipv6::ADDR..=crate::ipv6::AUTO|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
             | SHOW_ARP
             | SHOW_DHCP_BINDING
             | SHOW_IP_HOST
@@ -89,7 +89,7 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
     let (cache, exclude): (_, fn(u16) -> bool) = match kind {
         Some(DeviceKind::L3Switch) => (&MULTI, |h| {
             router_only(h)
-                && !matches!(h,IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
+                && !matches!(h,crate::ospf::START..=crate::ospf::SHOW|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
         }),
         Some(DeviceKind::Switch) => (&SWITCH, |h| {
             router_only(h) || matches!(h, IP_ROUTING | NO_ROUTING | SVI)
@@ -118,7 +118,11 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
         }
         if kind == Some(DeviceKind::L3Switch) {
             prune(&mut t.interface_config, |h| {
-                matches!(h, HELPER | NO_HELPER | ACL_IN..=ACL_NO_OUT)
+                matches!(
+                    h,
+                    crate::ospf::COST | crate::ospf::RESET | HELPER | NO_HELPER | ACL_IN
+                        ..=ACL_NO_OUT
+                )
             });
         }
         t
@@ -141,6 +145,7 @@ pub enum Mode {
     IfConfig(u16),
     /// DHCP pool configuration (IOS-style sub-mode).
     DhcpPoolConfig,
+    OspfConfig,
     RipConfig,
     /// Console line configuration.
     LineConfig,
@@ -159,6 +164,7 @@ impl Mode {
             Mode::PrivExec => &device_tables(kind).priv_exec,
             Mode::GlobalConfig => &device_tables(kind).global_config,
             Mode::IfConfig(_) => &device_tables(kind).interface_config,
+            Mode::OspfConfig => &device_tables(kind).ospf_config,
             Mode::RipConfig => &device_tables(kind).rip_config,
             Mode::DhcpPoolConfig => &device_tables(kind).dhcp_pool_config,
             Mode::LineConfig => &device_tables(kind).line_config,
@@ -295,7 +301,7 @@ impl CliSession {
             Mode::PrivExec => format!("{hostname}#"),
             Mode::GlobalConfig => format!("{hostname}(config)#"),
             Mode::IfConfig(_) => format!("{hostname}(config-if)#"),
-            Mode::RipConfig => format!("{hostname}(config-router)#"),
+            Mode::OspfConfig | Mode::RipConfig => format!("{hostname}(config-router)#"),
             Mode::DhcpPoolConfig => format!("{hostname}(config-dhcp)#"),
             Mode::LineConfig => format!("{hostname}(config-line)#"),
             Mode::SviConfig(_) => format!("{hostname}(config-if)#"),
@@ -499,6 +505,7 @@ impl CliSession {
                 self.mode,
                 Mode::GlobalConfig
                     | Mode::IfConfig(_)
+                    | Mode::OspfConfig
                     | Mode::RipConfig
                     | Mode::DhcpPoolConfig
                     | Mode::LineConfig
@@ -560,6 +567,7 @@ impl CliSession {
             }
             Mode::GlobalConfig => self.mode = Mode::PrivExec,
             Mode::IfConfig(_)
+            | Mode::OspfConfig
             | Mode::RipConfig
             | Mode::DhcpPoolConfig
             | Mode::LineConfig
@@ -1180,6 +1188,13 @@ impl CliSession {
                     ));
                 }
             }
+            crate::ospf::START..=crate::ospf::SHOW => {
+                match crate::ospf::execute(host, routed_mode, handler, args) {
+                    Err(e) => host.write_line(&format!("% {e}")),
+                    Ok(()) if handler == crate::ospf::START => self.mode = Mode::OspfConfig,
+                    _ => {}
+                }
+            }
             RIP => {
                 let node = host.node();
                 let ok = host.network().act_on_device(node, |d, c| {
@@ -1223,6 +1238,9 @@ impl CliSession {
                 });
             }
             SHOW_RIP => {
+                if with_routing_stack(host, |s| s.ospf.is_some()) == Some(true) {
+                    let _ = crate::ospf::execute(host, self.mode, crate::ospf::SHOW, args);
+                }
                 let row = with_routing_stack(host, |stack| match &stack.rip {
                     None => "RIP disabled".to_owned(),
                     Some(rip) => format!(

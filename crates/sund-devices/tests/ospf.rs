@@ -110,3 +110,22 @@ fn area_mismatch_prevents_adjacency() {
             .is_empty()
     );
 }
+
+#[test]
+fn changing_area_discards_old_database() {
+    let mut n = triangle();
+    step(&mut n, 10);
+    assert!(path(&n).is_some());
+    *n.device_as_mut::<Router>(NodeId(0))
+        .unwrap()
+        .stack
+        .ospf
+        .as_mut()
+        .unwrap()
+        .networks
+        .values_mut()
+        .next()
+        .unwrap() = 1;
+    step(&mut n, 2);
+    assert!(path(&n).is_none());
+}

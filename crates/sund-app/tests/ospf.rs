@@ -1,0 +1,115 @@
+use std::time::Duration;
+use sund_app::Studio;
+use sund_core::NodeId;
+use sund_devices::{RouteKind, Router};
+fn cmd(s: &mut Studio, n: &str, c: &str) -> String {
+    let lines = s.terminal(n, c, false).unwrap().output;
+    let start = lines
+        .iter()
+        .rposition(|l| l.ends_with(&format!(" {c}")))
+        .unwrap();
+    let output = lines[start + 1..].join("\n");
+    assert!(!output.lines().any(|l| l.starts_with('%')), "{c}: {output}");
+    output
+}
+fn configured() -> Studio {
+    let mut s = Studio::open("ospf.sund", include_bytes!("../../../labs/ospf.sund"))
+        .unwrap()
+        .0;
+    assert!(s.grade().unwrap().contains("Score 0/10"));
+    for i in 0..3 {
+        let addr = i + 1;
+        for line in [
+            "enable",
+            "conf t",
+            &format!("router ospf {addr}"),
+            &format!("router-id {addr}.{addr}.{addr}.{addr}"),
+            "net 192.0.2.0 0.0.0.255 area 0",
+            "network 10.0.0.0 0.255.255.255 area 0",
+            "end",
+        ] {
+            cmd(&mut s, &format!("R{i}"), line);
+        }
+    }
+    s
+}
+fn run(s: &mut Studio, t: u64) {
+    assert!(s.net.run_bounded(Duration::from_secs(t), 20000));
+}
+#[test]
+fn forwards_after_convergence() {
+    let s = configured();
+    let bytes = s.doc.to_sbf().unwrap();
+    let mut s = Studio::open("lab.sbf", &bytes).unwrap().0;
+    let mut copy = Studio::open("lab.sbf", &bytes).unwrap().0;
+    let report = s.grade().unwrap();
+    assert!(report.contains("Score 10/10"), "{report}");
+    run(&mut s, 8);
+    run(&mut copy, 8);
+    assert_eq!(s.view(0)["events"], copy.view(0)["events"]);
+    assert!(cmd(&mut s, "R0", "show ip route").contains("O    10.2.0.0/24 [110/3] via 192.0.2.2"));
+    assert_eq!(
+        cmd(&mut s, "R1", "sh ip ospf nei").matches("2-Way").count(),
+        2
+    );
+    assert!(cmd(&mut s, "R0", "sh ip ospf database").contains("3.3.3.3"));
+    assert!(cmd(&mut s, "PC0", "ping 10.2.0.10").contains("Received = 4"));
+    for c in [
+        "enable",
+        "conf t",
+        "int gi0/1",
+        "ip ospf cost 25",
+        "end",
+        "copy run start",
+        "reload",
+        "enable",
+    ] {
+        cmd(&mut s, "R0", c);
+    }
+    run(&mut s, 30);
+    let routes = cmd(&mut s, "R0", "show ip route");
+    assert!(routes.contains("[110/27]"), "{routes}");
+    assert!(cmd(&mut s, "PC0", "ping 10.2.0.10").contains("Received = 4"));
+}
+#[test]
+fn withdrawal_and_recovery() {
+    let mut s = configured();
+    run(&mut s, 8);
+    for c in [
+        "conf t",
+        "router ospf 3",
+        "no network 10.0.0.0 0.255.255.255 area 0",
+        "end",
+    ] {
+        cmd(&mut s, "R2", c);
+    }
+    run(&mut s, 5);
+    assert!(
+        s.net
+            .device_as::<Router>(NodeId(0))
+            .unwrap()
+            .stack
+            .lookup_route("10.2.0.10".parse().unwrap())
+            .is_none()
+    );
+    assert!(cmd(&mut s, "PC0", "ping 10.2.0.10").contains("Received = 0"));
+    for c in [
+        "conf t",
+        "router ospf 3",
+        "network 10.0.0.0 0.255.255.255 area 0",
+        "end",
+    ] {
+        cmd(&mut s, "R2", c);
+    }
+    run(&mut s, 6);
+    assert_eq!(
+        s.net
+            .device_as::<Router>(NodeId(0))
+            .unwrap()
+            .stack
+            .lookup_route("10.2.0.10".parse().unwrap())
+            .unwrap()
+            .kind,
+        RouteKind::Ospf
+    );
+}

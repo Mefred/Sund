@@ -22,6 +22,7 @@ pub struct ModeTables {
     pub priv_exec: Node,
     pub global_config: Node,
     pub interface_config: Node,
+    pub ospf_config: Node,
     pub rip_config: Node,
     pub dhcp_pool_config: Node,
     pub line_config: Node,
@@ -135,6 +136,7 @@ pub fn build_tables() -> ModeTables {
         RIP,
     );
     global.add(&[L("no"), L("router"), L("rip")], "Stop RIP", NO_RIP);
+    let ospf_config = crate::ospf::register(&mut global);
     let mut rip = Node::default();
     rip.add(
         &[L("version"), L("2")],
@@ -289,6 +291,7 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- Interface configuration ----------------
     let mut iface = Node::default();
+    crate::ospf::interface(&mut iface);
     crate::ipv6::configure(&mut global, &mut iface);
     for mode in ["active", "passive"] {
         iface.add(
@@ -547,6 +550,7 @@ pub fn build_tables() -> ModeTables {
         SVI,
     );
     let mut svi = Node::default();
+    crate::ospf::interface(&mut svi);
     crate::acl::bindings(&mut svi);
     svi.add(
         &[L("ip"), L("helper-address"), P(ParamKind::Ipv4)],
@@ -682,6 +686,7 @@ pub fn build_tables() -> ModeTables {
         priv_exec: priv_,
         global_config: global,
         interface_config: iface,
+        ospf_config,
         rip_config: rip,
         dhcp_pool_config: pool,
         line_config: line,
@@ -751,6 +756,7 @@ fn add_switch_show(t: &mut Node) {
 }
 
 fn add_router_show(t: &mut Node) {
+    crate::ospf::show(t);
     t.add(
         &[L("show"), L("ip"), L("protocols")],
         "RIP timers and configured networks",
@@ -1161,18 +1167,27 @@ pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
         mask: Ipv4Addr,
         gateway: Option<Ipv4Addr>,
         distance: u8,
-        metric: u8,
+        metric: u32,
         iface_name: String,
     }
     let rows: Vec<Row> = with_routing_stack(host, |stack| {
         let mut rows = Vec::new();
         for rt in stack.installed_routes() {
             rows.push(Row {
-                metric: stack
-                    .rip
-                    .as_ref()
-                    .and_then(|rip| rip.metric(rt.dst, rt.mask))
-                    .unwrap_or_default(),
+                metric: if rt.kind == sund_devices::RouteKind::Ospf {
+                    stack
+                        .ospf
+                        .as_ref()
+                        .and_then(|p| p.cost(rt.dst, rt.mask))
+                        .unwrap_or_default()
+                } else {
+                    stack
+                        .rip
+                        .as_ref()
+                        .and_then(|rip| rip.metric(rt.dst, rt.mask))
+                        .unwrap_or_default()
+                        .into()
+                },
                 kind: rt.kind,
                 dst: rt.dst,
                 mask: rt.mask,
@@ -1192,7 +1207,7 @@ pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
         .any(|rt| rt.dst == Ipv4Addr::UNSPECIFIED && rt.mask == Ipv4Addr::UNSPECIFIED);
 
     let mut lines = vec![
-        "Codes: C - connected, S - static, R - RIP".to_string(),
+        "Codes: C - connected, S - static, R - RIP, O - OSPF".to_string(),
         if has_default {
             "Gateway of last resort is set".to_string()
         } else {
@@ -1210,14 +1225,22 @@ pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
             rt.iface_name
         ));
     }
-    for rt in rows
-        .iter()
-        .filter(|rt| rt.kind == sund_devices::RouteKind::Rip)
-    {
+    for rt in rows.iter().filter(|rt| {
+        matches!(
+            rt.kind,
+            sund_devices::RouteKind::Rip | sund_devices::RouteKind::Ospf
+        )
+    }) {
         lines.push(format!(
-            "R    {}/{} [120/{}] via {}, {}",
+            "{}    {}/{} [{}/{}] via {}, {}",
+            if rt.kind == sund_devices::RouteKind::Rip {
+                "R"
+            } else {
+                "O"
+            },
             rt.dst,
             prefix_len(rt.mask),
+            rt.distance,
             rt.metric,
             rt.gateway.unwrap(),
             rt.iface_name

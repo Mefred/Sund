@@ -449,11 +449,11 @@ impl Activity {
                             || s.kernel
                                 .svis
                                 .as_ref()
-                                .is_some_and(|s| s.stack.rip.is_some())
+                                .is_some_and(|s| s.stack.rip.is_some() || s.stack.ospf.is_some())
                     })
                 || d.as_any()
                     .downcast_ref::<sund_devices::Router>()
-                    .is_some_and(|r| r.stack.rip.is_some())
+                    .is_some_and(|r| r.stack.rip.is_some() || r.stack.ospf.is_some())
         }) && !trial.run_bounded(std::time::Duration::from_secs(60), 100_000)
         {
             return Err("Activity exceeded the convergence event budget");

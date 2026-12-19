@@ -178,11 +178,16 @@ impl Switch {
         let fresh = Switch::new(self.node, name, fast, gigs);
         let mut tree = std::mem::take(&mut self.kernel.tree);
         tree.reset();
-        let pending = self.kernel.svis.as_ref().map(|s| s.stack.rip_pending);
+        let pending = self
+            .kernel
+            .svis
+            .as_ref()
+            .map(|s| (s.stack.rip_pending, s.stack.ospf_pending));
         self.kernel = fresh.kernel;
-        if let Some(pending) = pending {
+        if let Some((pending, ospf)) = pending {
             self.enable_multilayer();
             self.kernel.svis.as_mut().unwrap().stack.rip_pending = pending;
+            self.kernel.svis.as_mut().unwrap().stack.ospf_pending = ospf;
         }
         self.kernel.tree = tree;
         self.enable_secret = None;

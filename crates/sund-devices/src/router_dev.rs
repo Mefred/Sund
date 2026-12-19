@@ -108,6 +108,7 @@ impl Router {
         if let Some(v) = &self.stack.v6 {
             lines.extend(v.config(false));
         }
+        self.stack.ospf_config(&mut lines);
         self.stack.acl_config(&mut lines);
         for iface in self.stack.configured_interfaces() {
             lines.push(format!("interface {}", iface.name));
@@ -316,6 +317,9 @@ impl IpStack {
 
 impl IpStack {
     pub(crate) fn binding_config(&self, lines: &mut Vec<String>, port: u16) {
+        if let Some(cost) = self.ospf.as_ref().and_then(|p| p.costs.get(&port)) {
+            lines.push(format!(" ip ospf cost {cost}"));
+        }
         if let Some(filters) = &self.filters {
             for dir in [crate::acl::Direction::In, crate::acl::Direction::Out] {
                 if let Some(id) = filters.bindings.get(&(port, dir)) {

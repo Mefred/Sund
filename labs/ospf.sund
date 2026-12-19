@@ -1,0 +1,144 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "OSPF branch",
+  "nodes": [
+    {
+      "name": "R0",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 10.1.0.1 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 192.0.2.1 255.255.255.252",
+        "no shutdown",
+        "exit"
+      ]
+    },
+    {
+      "name": "R1",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 192.0.2.2 255.255.255.252",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 192.0.2.5 255.255.255.252",
+        "no shutdown",
+        "exit"
+      ]
+    },
+    {
+      "name": "R2",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 192.0.2.6 255.255.255.252",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 10.2.0.1 255.255.255.0",
+        "no shutdown",
+        "exit"
+      ]
+    },
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.1.0.10 255.255.255.0",
+        "ipconfig /dg 10.1.0.1"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.2.0.10 255.255.255.0",
+        "ipconfig /dg 10.2.0.1"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "R0",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R0",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "R1",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R1",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "R2",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R2",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "PC1",
+        "port": "Fa0"
+      }
+    }
+  ],
+  "positions": {
+    "R0": [
+      240,
+      180
+    ],
+    "R1": [
+      440,
+      180
+    ],
+    "R2": [
+      640,
+      180
+    ],
+    "PC0": [
+      40,
+      180
+    ],
+    "PC1": [
+      840,
+      180
+    ]
+  },
+  "activity": {
+    "instructions": "Run one OSPFv2 process per router. Select the LAN and transit addresses in area 0. Verify the remote LAN appears as an O route, then ping PC1. The score tests reachability.",
+    "objectives": [
+      {
+        "title": "Reach branch PC",
+        "points": 10,
+        "check": {
+          "type": "connectivity",
+          "from": "PC0",
+          "to": "10.2.0.10",
+          "min_success_pct": 100
+        }
+      }
+    ]
+  }
+}

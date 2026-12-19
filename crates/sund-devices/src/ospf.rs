@@ -47,6 +47,7 @@ pub struct Process {
     paths: BTreeMap<Prefix, (u32, Route)>,
     hello: BTreeMap<u16, u64>,
     dirty: bool,
+    running_area: Option<u32>,
 }
 impl Process {
     pub fn database(&self, now: u64) -> impl Iterator<Item = (Ip, i32, u64)> + '_ {
@@ -208,7 +209,12 @@ impl Process {
                 }
                 self.send(s, c, i, Message::Ack(lsa.header().unwrap()));
                 if origin == me {
-                    if old.is_none_or(|seq| seq < lsa.sequence) && lsa.sequence < i32::MAX {
+                    if (old.is_none_or(|seq| seq < lsa.sequence)
+                        || self.db.get(&me).is_some_and(|e| {
+                            e.lsa.sequence == lsa.sequence && e.lsa.links != lsa.links
+                        }))
+                        && lsa.sequence < i32::MAX
+                    {
                         if let Some(local) = self.db.get_mut(&me) {
                             local.lsa.sequence = lsa.sequence;
                             local.received = now;
@@ -238,7 +244,8 @@ impl Process {
         }) else {
             return;
         };
-        if self.id != Some(id) {
+        if self.id != Some(id) || self.running_area != self.area() {
+            self.running_area = self.area();
             self.id = Some(id);
             self.neighbors.clear();
             self.db.clear();
@@ -428,6 +435,18 @@ impl Process {
     }
 }
 impl IpStack {
+    pub(crate) fn ospf_config(&self, lines: &mut Vec<String>) {
+        if let Some(p) = &self.ospf {
+            lines.push(format!("router ospf {}", p.number));
+            if let Some(id) = p.configured_id {
+                lines.push(format!(" router-id {id}"));
+            }
+            for ((net, wild), area) in &p.networks {
+                lines.push(format!(" network {net} {wild} area {area}"));
+            }
+            lines.push("exit".into());
+        }
+    }
     pub fn start_ospf(&mut self, c: &mut NetCtx, number: u16) {
         self.ospf.get_or_insert_with(|| {
             Box::new(Process {

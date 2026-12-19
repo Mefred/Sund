@@ -42,6 +42,7 @@ impl Svis {
         });
     }
     pub fn config(&self, lines: &mut Vec<String>) {
+        self.stack.ospf_config(lines);
         self.stack.acl_config(lines);
         self.stack.rip_config(lines);
         if self.stack.forwarding {
@@ -85,7 +86,11 @@ impl SwitchKernel {
             return false;
         };
         let local = f.dst == s.mac;
-        if !local && !f.dst.is_broadcast() && f.dst != crate::rip::MAC {
+        if !local
+            && !f.dst.is_broadcast()
+            && f.dst != crate::rip::MAC
+            && f.dst != sund_packet::ospf::MAC
+        {
             return false;
         }
         let Some(&i) = s.vlans.get(&v) else {
