@@ -127,19 +127,21 @@ Run `cargo run --release -p sund-app --example gateways`. The example
 configures each solution through the console and reopens SBF 21 times.
 The median includes forking and grading the network from cold caches.
 It excludes file opening and verifies a full score on every run.
-The SLAAC case also advances virtual time for address acquisition and duplicate detection.
+The SLAAC and DHCPv6 cases also advance virtual time for address acquisition and duplicate detection.
 
 | Lab | JSON | Raw | SBF | Grade median |
 |---|---:|---:|---:|---:|
 | Campus core | 2439 | 541 | 321 | 159.758 µs |
 | IPv6 branch | 2791 | 693 | 355 | 164.347 µs |
 | IPv6 branch with SLAAC | 2735 | 647 | 354 | 165.275 µs |
+| Stateful DHCPv6 | 2994 | 751 | 414 | 235.172 µs |
 
 | Raw bytes | Header | Devices | Positions | Configuration | Links | Activity |
 |---|---:|---:|---:|---:|---:|---:|
 | Campus core | 17 | 5 | 12 | 294 | 12 | 201 |
 | IPv6 branch | 17 | 8 | 12 | 391 | 20 | 245 |
 | IPv6 branch with SLAAC | 17 | 8 | 12 | 345 | 20 | 245 |
+| Stateful DHCPv6 | 21 | 8 | 12 | 438 | 20 | 252 |
 
 ### Three-router OSPF branch
 

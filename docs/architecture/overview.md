@@ -212,3 +212,13 @@ candidate only if its lease identifier still matches. A duplicate probe,
 an owner advertisement or manual configuration cancels that assignment.
 The file stores the automatic configuration request. Reopening repeats
 router discovery and checks the address on the current link.
+
+### DHCPv6 lifecycle
+
+The packet crate handles DHCPv6 options inside IPv6 UDP datagrams.
+The shared IPv6 stack owns a router pool or PC client. Retry events carry
+transaction tokens and lifetime events carry lease generations. A separate
+router expiry token controls the learned gateway. The controller uses the
+same duplicate detection path as SLAAC. Grading compares the installed
+address, client MAC and server identity against an unexpired binding
+on the named router in the grading fork.

@@ -57,4 +57,21 @@ fn main() {
     report("IPv6", &s);
     s.terminal("PC0", "ipconfig /auto6", false).unwrap();
     report("SLAAC", &s);
+    let mut s = Studio::open("dhcp6.sund", include_bytes!("../../../labs/dhcp6.sund"))
+        .unwrap()
+        .0;
+    for c in [
+        "enable",
+        "conf t",
+        "ipv6 dhcp pool LAN",
+        "address prefix 2001:db8:1::/64",
+        "exit",
+        "int gi0/0",
+        "ipv6 dhcp server LAN",
+        "end",
+    ] {
+        s.terminal("R0", c, false).unwrap();
+    }
+    s.terminal("PC0", "ipconfig /dhcp6", false).unwrap();
+    report("DHCPv6", &s);
 }

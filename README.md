@@ -13,7 +13,9 @@ their consoles, then inspect traffic as it crosses the links. Sund implements
 Ethernet switching, ARP, IPv4 routing, ICMP, UDP service dispatch, DHCPv4
 and DNS. Try [Campus core](labs/svi.sund) for IPv4 inter-VLAN routing
 or [IPv6 branch](labs/ipv6.sund) for neighbor discovery, static routing
-and SLAAC with duplicate address detection. Both include graded objectives and [lab instructions](labs/README.md).
+and SLAAC with duplicate address detection. In the [DHCPv6 lab](labs/dhcp6.sund),
+configure a server pool, inspect lease renewal and recover from an outage.
+See the [graded lab instructions](labs/README.md).
 The [campus labs](crates/sund-app/tests/campus.rs) exercise access and
 trunk VLANs, router-on-a-stick, floating static routes and dynamic port security.
 See the [compatibility matrix](docs/compatibility/matrix.md) for limits.

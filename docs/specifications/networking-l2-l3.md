@@ -287,3 +287,30 @@ process supports up to 59 active interfaces.
 
 Authentication, other LSA types, variable MTU negotiation,
 DR/BDR election, multiple areas and ECMP remain unsupported.
+
+### Stateful DHCPv6 on Ethernet
+
+Sund implements a direct-link subset of [RFC 9915](https://www.rfc-editor.org/rfc/rfc9915.html).
+The PC sends checksummed UDP from port 546 to ff02::1:2 port 547.
+The router unicasts its answers to the client's link-local address.
+Messages use a 24-bit transaction ID, Ethernet DUID-LL identifiers and
+one non-temporary identity association (IA_NA). The client checks the
+transaction, IAID, client identity and selected server. The service
+supports one named /64 pool on one interface with a matching prefix.
+
+The simulator reserves offers for 30 virtual seconds. It allocates
+the lowest available host number from hexadecimal 100 through 4ff,
+skipping the interface address and quarantined or occupied addresses.
+A Reply grants 120 seconds of validity, with renewal at 60 seconds,
+rebinding at 96 and a preferred lifetime of 100. Retry delays double
+from one second to a 32-second cap. The client runs duplicate address
+detection before first use. A Decline quarantines the address for 600
+seconds and restarts acquisition. Expired leases disappear from binding
+output and are reclaimed at the next server exchange.
+
+The PC requests router advertisements independently. An address can
+work on-link without a gateway. Only a matching advertised prefix and
+a live router lifetime install the default route. The simulator uses
+a fixed /64 and does not implement general DHCPv6 options, relay,
+prefix delegation, multiple server selection, Release, or separate
+preferred-address selection. Timers and retry limits are lab defaults.

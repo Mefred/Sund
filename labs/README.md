@@ -187,3 +187,31 @@ with `show ip ospf neighbor detail`. On R0 check `show ip route` for
 The installed OSPF route earns six points and connectivity earns four.
 Remove the process with `no router ospf 1` in global configuration
 on R1, advance past the dead interval and check route withdrawal.
+
+### [Stateful DHCPv6](dhcp6.sund)
+
+The routers have static IPv6 routes. PC0 starts without an address. On
+R0, create one pool for the client LAN and attach it to the LAN interface.
+
+```
+enable
+configure terminal
+ipv6 dhcp pool LAN
+address prefix 2001:db8:1::/64
+exit
+interface Gi0/0
+ipv6 dhcp server LAN
+end
+```
+
+On PC0 choose **DHCPv6** or enter `ipconfig /dhcp6`. Check
+`show ipv6 dhcp interface` and `show ipv6 route`. Compare the address
+with `show ipv6 dhcp binding` on R0. A matching lease earns six points.
+Ping `2001:db8:2::10` for the remaining four. Filter events by DHCPv6
+to see Solicit, Advertise, Request and Reply.
+
+For a failure exercise remove the service with `no ipv6 dhcp server LAN`
+on Gi0/0. Advance three 60-second intervals and inspect Renew and Rebind
+traffic and lease expiry. Restore the service and advance another interval.
+Check that PC0 acquires a lease again. Saving stores the configuration
+and reopening repeats discovery.
