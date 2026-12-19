@@ -53,12 +53,19 @@ impl Mode {
 
 #[derive(Clone, Debug, Default)]
 pub struct Channels {
+    pub disabled: std::collections::BTreeSet<u16>,
     pub config: BTreeMap<u16, (u16, Mode)>,
     received: BTreeMap<u16, (Actor, Actor, Duration)>,
     // Map collecting physical ports to a single STP/FDB representative.
     selected: BTreeMap<u16, u16>,
 }
 impl Channels {
+    pub fn members(&self, group: u16) -> Vec<u16> {
+        self.config
+            .iter()
+            .filter_map(|(&i, &(g, _))| (g == group).then_some(i))
+            .collect()
+    }
     pub fn count(&self, leader: u16) -> usize {
         self.selected.values().filter(|&&p| p == leader).count()
     }
@@ -112,7 +119,7 @@ impl Channels {
         let mut collecting = BTreeMap::new();
         for (&i, &(key, mode)) in &self.config {
             let p = &ports[i as usize];
-            if !p.is_forwarding() || ctx.link_on_port(i).is_none() {
+            if self.disabled.contains(&key) || !p.is_forwarding() || ctx.link_on_port(i).is_none() {
                 continue;
             }
             if mode == Mode::On {

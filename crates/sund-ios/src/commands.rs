@@ -21,6 +21,7 @@ pub struct ModeTables {
     pub user_exec: Node,
     pub priv_exec: Node,
     pub global_config: Node,
+    pub channel_config: Node,
     pub interface_config: Node,
     pub ospf_config: Node,
     pub rip_config: Node,
@@ -549,6 +550,11 @@ pub fn build_tables() -> ModeTables {
         "Configure VLAN interface",
         SVI,
     );
+    global.add(
+        &[L("interface"), L("port-channel"), P(ParamKind::Number)],
+        "Configure an existing Layer 2 bundle",
+        PORT_CHANNEL,
+    );
     let mut svi = Node::default();
     crate::ospf::interface(&mut svi);
     crate::acl::bindings(&mut svi);
@@ -685,6 +691,7 @@ pub fn build_tables() -> ModeTables {
         user_exec: user,
         priv_exec: priv_,
         global_config: global,
+        channel_config: iface.clone(),
         interface_config: iface,
         ospf_config,
         rip_config: rip,

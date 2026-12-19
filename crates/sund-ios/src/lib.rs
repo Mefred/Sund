@@ -11,6 +11,7 @@
 //! documented deviations from IOS.
 
 mod acl;
+mod channel;
 pub mod commands;
 mod ipv6;
 mod ospf;
@@ -116,6 +117,7 @@ pub mod handlers {
     pub const RIP_NET: u16 = 243;
     pub const NO_RIP_NET: u16 = 244;
     pub const SHOW_RIP: u16 = 245;
+    pub const PORT_CHANNEL: u16 = 233;
     pub const CHANNEL: u16 = 230;
     pub const NO_CHANNEL: u16 = 231;
     pub const SHOW_CHANNEL: u16 = 232;

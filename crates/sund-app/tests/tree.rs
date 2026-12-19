@@ -460,3 +460,83 @@ fn static_bundle_tracks_capacity_and_rejects_mixed_protocols() {
     assert_eq!(cost(&s), 19);
     assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
 }
+
+#[test]
+fn port_channel_trunk_pruning_shutdown_and_replay() {
+    let mut s = Studio::open("bundle.sund", include_bytes!("../../../labs/bundle.sund"))
+        .unwrap()
+        .0;
+    for (node, group) in [("SW0", "interface port-channel 1"), ("SW1", "int Po2")] {
+        for line in [
+            "enable",
+            "conf t",
+            "int fa0/3",
+            "switchport access vlan 10",
+            "exit",
+        ] {
+            cmd(&mut s, node, line);
+        }
+        if node == "SW0" {
+            for line in [
+                "int fa0/1",
+                "channel-group 1 mode active",
+                "exit",
+                "int fa0/2",
+                "channel-group 1 mode active",
+                "exit",
+            ] {
+                cmd(&mut s, node, line);
+            }
+        }
+        for line in [
+            group,
+            "switchport mode trunk",
+            "switchport trunk native vlan 20",
+            "switchport trunk allowed vlan 10,20",
+            "spanning-tree cost 7",
+            "end",
+        ] {
+            cmd(&mut s, node, line);
+        }
+    }
+    run(&mut s, 12);
+    assert!(
+        cmd(&mut s, "SW0", "show interfaces Po1").contains("2/2 bundled, trunk, native VLAN 20")
+    );
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    for line in [
+        "conf t",
+        "int Po1",
+        "switchport trunk allowed vlan remove 10",
+        "end",
+    ] {
+        cmd(&mut s, "SW0", line);
+    }
+    run(&mut s, 5);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(100% loss)"));
+    for line in [
+        "conf t",
+        "interface Port-channel1",
+        "switchport trunk allowed vlan add 10",
+        "shutdown",
+        "end",
+    ] {
+        cmd(&mut s, "SW0", line);
+    }
+    let mut s = Studio::open("trunk.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "SW0", "show interfaces Po1").contains("administratively down"));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(100% loss)"));
+    for line in ["enable", "conf t", "int Po1", "no shut", "end"] {
+        cmd(&mut s, "SW0", line);
+    }
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    for id in 0..2 {
+        let k = &s.net.device_as::<Switch>(NodeId(id)).unwrap().kernel;
+        assert_eq!(k.ports[0].mode, k.ports[1].mode);
+        assert_eq!(k.ports[1].path_cost, Some(7));
+    }
+}

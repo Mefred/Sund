@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        IP_ROUTING|NO_ROUTING|SVI|SW_MODE
+        IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -116,6 +116,20 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
         ] {
             prune(root, exclude);
         }
+        prune(&mut t.channel_config, |h| {
+            !matches!(
+                h,
+                EXIT | END
+                    | IF_SHUTDOWN
+                    | IF_NO_SHUTDOWN
+                    | TREE_COST
+                    | NO_TREE_COST
+                    | SW_MODE
+                    | SW_ACCESS_VLAN
+                    | SW_TRUNK_ALLOWED
+                    | SW_TRUNK_NATIVE
+            )
+        });
         if kind == Some(DeviceKind::L3Switch) {
             prune(&mut t.interface_config, |h| {
                 matches!(
@@ -143,6 +157,7 @@ pub enum Mode {
     GlobalConfig,
     /// Interface configuration (port index).
     IfConfig(u16),
+    Channel(u16),
     /// DHCP pool configuration (IOS-style sub-mode).
     DhcpPoolConfig,
     OspfConfig,
@@ -163,6 +178,7 @@ impl Mode {
             Mode::UserExec => &device_tables(kind).user_exec,
             Mode::PrivExec => &device_tables(kind).priv_exec,
             Mode::GlobalConfig => &device_tables(kind).global_config,
+            Mode::Channel(_) => &device_tables(kind).channel_config,
             Mode::IfConfig(_) => &device_tables(kind).interface_config,
             Mode::OspfConfig => &device_tables(kind).ospf_config,
             Mode::RipConfig => &device_tables(kind).rip_config,
@@ -300,7 +316,7 @@ impl CliSession {
             Mode::UserExec => format!("{hostname}>"),
             Mode::PrivExec => format!("{hostname}#"),
             Mode::GlobalConfig => format!("{hostname}(config)#"),
-            Mode::IfConfig(_) => format!("{hostname}(config-if)#"),
+            Mode::IfConfig(_) | Mode::Channel(_) => format!("{hostname}(config-if)#"),
             Mode::OspfConfig | Mode::RipConfig => format!("{hostname}(config-router)#"),
             Mode::DhcpPoolConfig => format!("{hostname}(config-dhcp)#"),
             Mode::LineConfig => format!("{hostname}(config-line)#"),
@@ -505,6 +521,7 @@ impl CliSession {
                 self.mode,
                 Mode::GlobalConfig
                     | Mode::IfConfig(_)
+                    | Mode::Channel(_)
                     | Mode::OspfConfig
                     | Mode::RipConfig
                     | Mode::DhcpPoolConfig
@@ -567,6 +584,7 @@ impl CliSession {
             }
             Mode::GlobalConfig => self.mode = Mode::PrivExec,
             Mode::IfConfig(_)
+            | Mode::Channel(_)
             | Mode::OspfConfig
             | Mode::RipConfig
             | Mode::DhcpPoolConfig
@@ -645,6 +663,24 @@ impl CliSession {
     fn dispatch(&mut self, host: &mut dyn CliHost, handler: u16, args: &[Arg], apply: bool) {
         if switch_only(handler) && device_kind(host) != DeviceKind::Switch {
             host.write_line("% This command requires a switch");
+            return;
+        }
+        if matches!(
+            handler,
+            SW_MODE
+                | SW_ACCESS_VLAN
+                | SW_TRUNK_ALLOWED
+                | SW_TRUNK_NATIVE
+                | TREE_COST
+                | NO_TREE_COST
+        ) || (matches!(self.mode, Mode::Channel(_))
+            && matches!(handler, IF_SHUTDOWN | IF_NO_SHUTDOWN))
+        {
+            if let Some(Err(e)) = with_switch(host, |s| {
+                crate::channel::configure(&mut s.kernel, self.mode, handler, args)
+            }) {
+                host.write_line(&format!("% {e}"));
+            }
             return;
         }
         let routed_mode = if let Mode::SviConfig(v) = self.mode {
@@ -786,23 +822,6 @@ impl CliSession {
                     host.write_line(&format!("% {msg}"));
                 }
             }
-            TREE_COST | NO_TREE_COST => {
-                let Mode::IfConfig(port) = self.mode else {
-                    return;
-                };
-                let cost = if handler == NO_TREE_COST {
-                    None
-                } else {
-                    let Some(n @ 1..=200_000_000) =
-                        args.last().and_then(|a| a.as_str().parse::<u32>().ok())
-                    else {
-                        host.write_line("% Expected a path cost from 1 through 200000000");
-                        return;
-                    };
-                    Some(n)
-                };
-                with_switch(host, |s| s.kernel.ports[port as usize].path_cost = cost);
-            }
             CHANNEL | NO_CHANNEL => {
                 let Mode::IfConfig(i) = self.mode else { return };
                 let key = args[1]
@@ -843,6 +862,9 @@ impl CliSession {
                     } else {
                         k.channels.config.remove(&i);
                     }
+                    k.channels
+                        .disabled
+                        .retain(|g| k.channels.config.values().any(|(key, _)| key == g));
                     k.channels.invalidate(i);
                     k.tree.invalidate(i);
                     k.topology_change();
@@ -1192,6 +1214,12 @@ impl CliSession {
                     .find(|a| matches!(a, Arg::Value(ParamKind::Interface, _)))
                 {
                     let name = arg.as_str().to_string();
+                    if let Some(g) = crate::channel::number(&name) {
+                        let line =
+                            with_switch(host, |s| crate::channel::detail(&s.kernel, g)).flatten();
+                        host.write_line(line.as_deref().unwrap_or("% Unknown port-channel"));
+                        return;
+                    }
                     match resolve_iface(host, &name) {
                         Some(port) => {
                             for line in interface_detail(host, port) {
@@ -1692,8 +1720,24 @@ impl CliSession {
                     }
                 }
             }
-            SVI | INTERFACE => {
+            PORT_CHANNEL | SVI | INTERFACE => {
                 let name = args.last().unwrap().as_str().to_ascii_lowercase();
+                let group = if handler == PORT_CHANNEL {
+                    name.parse().ok()
+                } else {
+                    crate::channel::number(&name)
+                };
+                if let Some(g) = group {
+                    if with_switch(host, |s| !s.kernel.channels.members(g).is_empty()) == Some(true)
+                    {
+                        self.mode = Mode::Channel(g);
+                    } else {
+                        host.write_line(
+                            "% Create the port-channel with channel-group on a member first",
+                        );
+                    }
+                    return;
+                }
                 if handler == SVI || name.starts_with("vlan") {
                     let Ok(v @ 1..=4094) = name.trim_start_matches("vlan").parse::<u16>() else {
                         host.write_line("% Expected VLAN 1-4094");
@@ -1935,150 +1979,6 @@ impl CliSession {
                     }
                 }
             }
-            SW_MODE => {
-                if let Mode::IfConfig(p) = self.mode {
-                    let m = args
-                        .last()
-                        .map(|a| a.as_str().to_ascii_lowercase())
-                        .unwrap_or_default();
-                    match m.as_str() {
-                        "access" => {
-                            with_switch(host, |s| {
-                                if let Some(sp) = s.kernel.ports.get_mut(p as usize) {
-                                    sp.mode = sund_devices::switch_kernel::PortMode::Access(
-                                        match sp.mode {
-                                            sund_devices::switch_kernel::PortMode::Access(v) => v,
-                                            sund_devices::switch_kernel::PortMode::Trunk {
-                                                native,
-                                                ..
-                                            } => native,
-                                        },
-                                    );
-                                }
-                            });
-                        }
-                        "trunk" => {
-                            if with_switch(host, |s| {
-                                let sp = &mut s.kernel.ports[p as usize];
-                                if sp.security.is_some() {
-                                    return false;
-                                }
-                                if !matches!(sp.mode, sund_devices::PortMode::Trunk { .. }) {
-                                    sp.mode = sund_devices::PortMode::Trunk {
-                                        native: 1,
-                                        allowed: (1..=4094).collect(),
-                                    };
-                                    s.kernel.mac_table.retain(|_, e| e.port != p);
-                                }
-                                true
-                            }) == Some(false)
-                            {
-                                host.write_line(
-                                    "% Disable port security before enabling trunk mode",
-                                )
-                            }
-                        }
-                        _ => host.write_line("% Invalid switchport mode (access|trunk)"),
-                    }
-                } else {
-                    host.write_line("% This command is valid only on switch interfaces");
-                }
-            }
-            SW_ACCESS_VLAN => {
-                if let Mode::IfConfig(p) = self.mode {
-                    let vlan = args
-                        .iter()
-                        .find_map(|a| a.get(ParamKind::Number))
-                        .and_then(|s| s.parse::<u16>().ok());
-                    match vlan {
-                        Some(v) if (1..=4094).contains(&v) => {
-                            with_switch(host, |s| {
-                                if let Some(sp) = s.kernel.ports.get_mut(p as usize) {
-                                    if sp.mode != sund_devices::PortMode::Access(v) {
-                                        if let Some(sec) = &mut sp.security {
-                                            sec.learned.clear()
-                                        }
-                                        s.kernel.mac_table.retain(|_, e| e.port != p);
-                                    }
-                                    s.kernel
-                                        .vlans
-                                        .entry(v)
-                                        .or_insert_with(|| format!("VLAN{v:04}"));
-                                    sp.mode = sund_devices::switch_kernel::PortMode::Access(v);
-                                }
-                            });
-                        }
-                        _ => host.write_line("% Invalid VLAN id (1-4094)"),
-                    }
-                } else {
-                    host.write_line("% This command is valid only on switch interfaces");
-                }
-            }
-            SW_TRUNK_ALLOWED => {
-                if let Mode::IfConfig(p) = self.mode {
-                    let list = args
-                        .iter()
-                        .find_map(|a| a.get(ParamKind::Rest))
-                        .map(|s| s.to_string());
-                    let Some(list) = list else {
-                        host.write_line("% Incomplete command.");
-                        return;
-                    };
-                    let result = with_switch(host, |s| match s.kernel.ports.get_mut(p as usize) {
-                        Some(sp) => match &mut sp.mode {
-                            sund_devices::switch_kernel::PortMode::Trunk { allowed, .. } => {
-                                apply_vlan_list(&list, allowed).err()
-                            }
-                            sund_devices::switch_kernel::PortMode::Access(_) => {
-                                Some("Port is not in trunk mode".to_string())
-                            }
-                        },
-                        None => Some("Invalid port".to_string()),
-                    })
-                    .flatten();
-                    if let Some(e) = result {
-                        host.write_line(&format!("% {e}"));
-                    }
-                } else {
-                    host.write_line("% This command is valid only on switch interfaces");
-                }
-            }
-            SW_TRUNK_NATIVE => {
-                if let Mode::IfConfig(p) = self.mode {
-                    let vlan = args
-                        .iter()
-                        .find_map(|a| a.get(ParamKind::Number))
-                        .and_then(|s| s.parse::<u16>().ok());
-                    match vlan {
-                        Some(v) if (1..=4094).contains(&v) => {
-                            let err =
-                                with_switch(host, |s| match s.kernel.ports.get_mut(p as usize) {
-                                    Some(sp) => {
-                                        if let sund_devices::switch_kernel::PortMode::Trunk {
-                                            native,
-                                            ..
-                                        } = &mut sp.mode
-                                        {
-                                            *native = v;
-                                            None
-                                        } else {
-                                            Some("Port is not in trunk mode".to_string())
-                                        }
-                                    }
-                                    None => Some("Invalid port".to_string()),
-                                })
-                                .flatten();
-                            if let Some(e) = err {
-                                host.write_line(&format!("% {e}"));
-                            }
-                        }
-                        _ => host.write_line("% Invalid VLAN id (1-4094)"),
-                    }
-                } else {
-                    host.write_line("% This command is valid only on switch interfaces");
-                }
-            }
-
             // ---- DHCP pool configuration ----
             POOL_NETWORK => {
                 if self.mode != Mode::DhcpPoolConfig {

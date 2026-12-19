@@ -1,0 +1,157 @@
+//! Shared VLAN and spanning-tree configuration for physical and aggregate ports.
+use crate::{Arg, Mode, handlers::*, session::apply_vlan_list};
+use sund_devices::{PortMode, switch_kernel::SwitchKernel};
+
+pub fn number(name: &str) -> Option<u16> {
+    let name = name.to_ascii_lowercase();
+    name.strip_prefix("port-channel")
+        .or_else(|| name.strip_prefix("po"))?
+        .parse()
+        .ok()
+}
+
+pub fn detail(k: &SwitchKernel, g: u16) -> Option<String> {
+    let members = k.channels.members(g);
+    let first = &k.ports[*members.first()? as usize];
+    let active = members
+        .iter()
+        .filter(|&&i| k.channels.logical(i).is_some())
+        .count();
+    let state = if k.channels.disabled.contains(&g) {
+        "administratively down"
+    } else if active == 0 {
+        "down"
+    } else {
+        "up"
+    };
+    let names = members
+        .iter()
+        .map(|&i| k.ports[i as usize].name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let vlan = match &first.mode {
+        PortMode::Access(v) => format!("access VLAN {v}"),
+        PortMode::Trunk { native, allowed } => format!(
+            "trunk, native VLAN {native}, {} allowed VLANs",
+            allowed.len()
+        ),
+    };
+    Some(format!(
+        "Port-channel{g} is {state}, {active}/{} bundled, {vlan}, members: {names}",
+        members.len()
+    ))
+}
+
+pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Result<(), String> {
+    let members = match mode {
+        Mode::Channel(g) => {
+            let members = k.channels.members(g);
+            if members.is_empty() {
+                return Err("Unknown port-channel".into());
+            }
+            if matches!(h, IF_SHUTDOWN | IF_NO_SHUTDOWN) {
+                let changed = if h == IF_SHUTDOWN {
+                    k.channels.disabled.insert(g)
+                } else {
+                    k.channels.disabled.remove(&g)
+                };
+                if changed {
+                    for i in members {
+                        k.channels.invalidate(i);
+                        k.tree.invalidate(i);
+                    }
+                    k.topology_change();
+                }
+                return Ok(());
+            }
+            members
+        }
+        Mode::IfConfig(i) => {
+            if let Some(&(g, _)) = k.channels.config.get(&i) {
+                return Err(format!(
+                    "Configure Port-channel{g} or remove this member first"
+                ));
+            }
+            vec![i]
+        }
+        _ => return Err("Select a switch interface".into()),
+    };
+    let value = args.last().unwrap().as_str();
+    if matches!(h, TREE_COST | NO_TREE_COST) {
+        let cost = if h == NO_TREE_COST {
+            None
+        } else {
+            Some(
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=200_000_000).contains(n))
+                    .ok_or("Expected a path cost from 1 through 200000000")?,
+            )
+        };
+        for i in members {
+            k.ports[i as usize].path_cost = cost;
+        }
+        return Ok(());
+    }
+    // Validate on a copy so a malformed incremental VLAN list changes no ports.
+    let mut next = k.ports[members[0] as usize].mode.clone();
+    let vlan = || {
+        value
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (1..=4094).contains(n))
+            .ok_or("Invalid VLAN id (1-4094)")
+    };
+    match h {
+        SW_MODE => match value.to_ascii_lowercase().as_str() {
+            "access" => {
+                if let PortMode::Trunk { native, .. } = next {
+                    next = PortMode::Access(native);
+                }
+            }
+            "trunk" => {
+                if members
+                    .iter()
+                    .any(|&i| k.ports[i as usize].security.is_some())
+                {
+                    return Err("Disable port security before enabling trunk mode".into());
+                }
+                if !matches!(next, PortMode::Trunk { .. }) {
+                    next = PortMode::Trunk {
+                        native: 1,
+                        allowed: (1..=4094).collect(),
+                    };
+                }
+            }
+            _ => return Err("Invalid switchport mode (access|trunk)".into()),
+        },
+        SW_ACCESS_VLAN => {
+            let v = vlan()?;
+            k.vlans.entry(v).or_insert_with(|| format!("VLAN{v:04}"));
+            next = PortMode::Access(v);
+        }
+        SW_TRUNK_NATIVE | SW_TRUNK_ALLOWED => {
+            let PortMode::Trunk { native, allowed } = &mut next else {
+                return Err("Port is not in trunk mode".into());
+            };
+            if h == SW_TRUNK_NATIVE {
+                *native = vlan()?;
+            } else {
+                apply_vlan_list(value, allowed)?;
+            }
+        }
+        _ => return Err("Unsupported switchport operation".into()),
+    }
+    for i in members {
+        let p = &mut k.ports[i as usize];
+        if p.mode != next {
+            p.mode = next.clone();
+            if let Some(sec) = &mut p.security {
+                sec.learned.clear();
+            }
+            k.mac_table.retain(|_, e| e.port != i);
+        }
+    }
+    Ok(())
+}

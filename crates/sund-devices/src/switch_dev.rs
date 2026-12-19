@@ -123,13 +123,6 @@ impl Switch {
                 lines.push("exit".into());
             }
         }
-        for (&i, &(key, mode)) in &self.kernel.channels.config {
-            lines.extend([
-                format!("interface {}", self.kernel.ports[i as usize].name),
-                format!(" channel-group {key} mode {}", mode.name()),
-                "exit".into(),
-            ]);
-        }
         if let Some(s) = &self.kernel.svis {
             s.config(&mut lines);
         }
@@ -153,6 +146,20 @@ impl Switch {
                 lines.extend(plines);
                 lines.push("exit".to_string());
             }
+        }
+        for (&i, &(key, mode)) in &self.kernel.channels.config {
+            lines.extend([
+                format!("interface {}", self.kernel.ports[i as usize].name),
+                format!(" channel-group {key} mode {}", mode.name()),
+                "exit".into(),
+            ]);
+        }
+        for g in &self.kernel.channels.disabled {
+            lines.extend([
+                format!("interface Port-channel{g}"),
+                " shutdown".into(),
+                "exit".into(),
+            ]);
         }
         lines
     }
