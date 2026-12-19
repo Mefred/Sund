@@ -208,3 +208,111 @@ fn tentative_slaac_never_routes_and_manual_override_cancels_dad() {
     assert!(s.net.run_bounded(std::time::Duration::from_secs(200), 5000));
     assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("2001:db8:1::123/64"));
 }
+
+fn dhcp_lab() -> Studio {
+    let mut s = lab();
+    enable(&mut s);
+    for line in [
+        "conf t",
+        "ipv6 dhcp pool LAN",
+        "address prefix 2001:db8:1::/64",
+        "exit",
+        "int gi0/0",
+        "ipv6 dhcp server LAN",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    s
+}
+fn advance(s: &mut Studio, t: u64) {
+    assert!(s.net.run_bounded(std::time::Duration::from_secs(t), 10000));
+}
+#[test]
+fn dhcp6_lease_exchange_routed_ping_renewal_and_replay() {
+    let mut s = dhcp_lab();
+    let status = cmd(&mut s, "PC0", "ipconfig /dhcp6");
+    assert!(
+        status.contains("DHCPv6 assigned 2001:db8:1::100/64"),
+        "{status}"
+    );
+    assert!(cmd(&mut s, "R0", "show ipv6 dhcp binding").contains("2001:db8:1::100"));
+    assert!(cmd(&mut s, "PC0", "show ipv6 dhcp interface").contains("server"));
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:2::10").contains("Received = 4"));
+    let bytes = s.doc.to_sbf().unwrap();
+    let mut s = Studio::open("dhcp6.sbf", &bytes).unwrap().0;
+    advance(&mut s, 250);
+    for kind in ["Solicit", "Advertise", "Request", "Reply", "Renew"] {
+        assert!(
+            s.net
+                .log()
+                .entries()
+                .any(|e| e.text.contains(&format!("DHCPv6 {kind}"))),
+            "{kind}"
+        );
+    }
+    assert!(s.grade().unwrap().contains("Score 10/10"));
+}
+#[test]
+fn dhcp6_server_outage_rebind_expiry_and_recovery() {
+    let mut s = dhcp_lab();
+    cmd(&mut s, "PC0", "ipconfig /dhcp6");
+    for line in ["conf t", "int gi0/0", "no ipv6 dhcp server LAN", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 100);
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("DHCPv6 Rebind"))
+    );
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("::100/64"));
+    advance(&mut s, 25);
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("No IPv6 entries"));
+    for line in ["conf t", "int gi0/0", "ipv6 dhcp server LAN", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 45);
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:2::10").contains("Received = 4"));
+}
+
+#[test]
+fn dhcp6_conflict_declines_address_and_uses_next_available() {
+    let mut s = dhcp_lab();
+    // Place a second host on the same LAN with the first candidate address.
+    let mut doc = s.doc.clone();
+    let mut owner = doc.nodes[0].clone();
+    owner.name = "Owner".into();
+    owner.config = vec!["ipconfig /ipv6 2001:db8:1::100/64".into()];
+    doc.nodes.push(owner);
+    let mut link = doc.links[0].clone();
+    link.a.node = "Owner".into();
+    link.b.port = "Fa0/3".into();
+    doc.links.push(link);
+    s = Studio::open("conflict.sbf", &doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    let status = cmd(&mut s, "PC0", "ipconfig /dhcp6");
+    assert!(status.contains("::101/64"), "{status}");
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("DHCPv6 Decline"))
+    );
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:2::10").contains("Received = 4"));
+}
+#[test]
+fn dhcp6_does_not_supply_a_gateway_or_override_manual_configuration() {
+    let mut s = dhcp_lab();
+    for line in ["conf t", "no ipv6 unicast-routing", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    assert!(cmd(&mut s, "PC0", "ipconfig /dhcp6").contains("::100/64"));
+    assert!(cmd(&mut s, "PC0", "show ipv6 route").contains("C 2001:db8:1::/64"));
+    cmd(&mut s, "PC0", "ipconfig /ipv6 2001:db8:1::7/64");
+    advance(&mut s, 200);
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("::7/64"));
+    assert!(cmd(&mut s, "R0", "show ipv6 dhcp binding").contains("Pool LAN"));
+}

@@ -65,7 +65,7 @@ fn switch_only(handler: u16) -> bool {
 fn router_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::ospf::START..=crate::ospf::DETAIL|crate::ipv6::ADDR..=crate::ipv6::AUTO|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
+        crate::ospf::START..=crate::ospf::DETAIL|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
             | SHOW_ARP
             | SHOW_DHCP_BINDING
             | SHOW_IP_HOST
@@ -161,6 +161,7 @@ pub enum Mode {
     IfConfig(u16),
     Channel(u16),
     /// DHCP pool configuration (IOS-style sub-mode).
+    Dhcp6PoolConfig,
     DhcpPoolConfig,
     OspfConfig,
     RipConfig,
@@ -184,6 +185,7 @@ impl Mode {
             Mode::IfConfig(_) => &device_tables(kind).interface_config,
             Mode::OspfConfig => &device_tables(kind).ospf_config,
             Mode::RipConfig => &device_tables(kind).rip_config,
+            Mode::Dhcp6PoolConfig => &device_tables(kind).dhcp6_pool_config,
             Mode::DhcpPoolConfig => &device_tables(kind).dhcp_pool_config,
             Mode::LineConfig => &device_tables(kind).line_config,
             Mode::SviConfig(_) => &device_tables(kind).svi_config,
@@ -320,6 +322,7 @@ impl CliSession {
             Mode::GlobalConfig => format!("{hostname}(config)#"),
             Mode::IfConfig(_) | Mode::Channel(_) => format!("{hostname}(config-if)#"),
             Mode::OspfConfig | Mode::RipConfig => format!("{hostname}(config-router)#"),
+            Mode::Dhcp6PoolConfig => format!("{hostname}(config-dhcpv6)#"),
             Mode::DhcpPoolConfig => format!("{hostname}(config-dhcp)#"),
             Mode::LineConfig => format!("{hostname}(config-line)#"),
             Mode::SviConfig(_) => format!("{hostname}(config-if)#"),
@@ -526,6 +529,7 @@ impl CliSession {
                     | Mode::Channel(_)
                     | Mode::OspfConfig
                     | Mode::RipConfig
+                    | Mode::Dhcp6PoolConfig
                     | Mode::DhcpPoolConfig
                     | Mode::LineConfig
                     | Mode::SviConfig(_)
@@ -589,6 +593,7 @@ impl CliSession {
             | Mode::Channel(_)
             | Mode::OspfConfig
             | Mode::RipConfig
+            | Mode::Dhcp6PoolConfig
             | Mode::DhcpPoolConfig
             | Mode::LineConfig
             | Mode::SviConfig(_)
@@ -752,9 +757,11 @@ impl CliSession {
             }
         }
         match handler {
-            crate::ipv6::ADDR..=crate::ipv6::AUTO => {
+            crate::ipv6::ADDR..=crate::ipv6::CLIENT => {
                 if let Err(e) = crate::ipv6::execute(host, self.mode, handler, args, apply) {
                     host.write_line(&format!("% {e}"));
+                } else if handler == crate::ipv6::POOL {
+                    self.mode = Mode::Dhcp6PoolConfig;
                 }
             }
             IP_ROUTING | NO_ROUTING => {

@@ -25,6 +25,7 @@ pub struct ModeTables {
     pub interface_config: Node,
     pub ospf_config: Node,
     pub rip_config: Node,
+    pub dhcp6_pool_config: Node,
     pub dhcp_pool_config: Node,
     pub line_config: Node,
     pub svi_config: Node,
@@ -76,6 +77,11 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- Privileged EXEC ----------------
     crate::ipv6::show(&mut user);
+    user.add(
+        &[L("show"), L("ipv6"), L("dhcp"), L("binding")],
+        "Active DHCPv6 bindings",
+        crate::ipv6::BINDINGS,
+    );
     let mut priv_ = user.clone();
     priv_.add(&[L("disable")], "Turn off privileged commands", DISABLE);
     priv_.add(
@@ -597,6 +603,16 @@ pub fn build_tables() -> ModeTables {
     let mut pc = Node::default();
     crate::ipv6::show(&mut pc);
     pc.add(
+        &[L("ipconfig"), L("/dhcp6")],
+        "Acquire a stateful IPv6 lease",
+        crate::ipv6::DHCP,
+    );
+    pc.add(
+        &[L("show"), L("ipv6"), L("dhcp"), L("interface")],
+        "Inspect the DHCPv6 client lease",
+        crate::ipv6::CLIENT,
+    );
+    pc.add(
         &[L("ipconfig"), L("/auto6")],
         "Obtain address via router solicitation",
         crate::ipv6::AUTO,
@@ -707,6 +723,7 @@ pub fn build_tables() -> ModeTables {
         interface_config: iface,
         ospf_config,
         rip_config: rip,
+        dhcp6_pool_config: crate::ipv6::pool_table(),
         dhcp_pool_config: pool,
         line_config: line,
         svi_config: svi,

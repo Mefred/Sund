@@ -128,6 +128,15 @@ impl Router {
             {
                 lines.push(format!(" ipv6 address {p}"));
             }
+            if let Some(pool) = self
+                .stack
+                .v6
+                .as_ref()
+                .and_then(|v| v.pool.as_ref())
+                .filter(|p| p.interface == Some(iface.port))
+            {
+                lines.push(format!(" ipv6 dhcp server {}", pool.name));
+            }
             self.stack.binding_config(&mut lines, iface.port);
             if !iface.description.is_empty() {
                 lines.push(format!(" description {}", iface.description));
