@@ -151,15 +151,15 @@ fn lossy_database_exchange_replays_identically() {
         let events = n
             .log()
             .since(cursor)
-            .map(|e| e.text.clone())
+            .map(|e| (e.time, e.kind, e.node, e.flight, e.text.clone()))
             .collect::<Vec<_>>();
         assert!(
             events
                 .iter()
-                .any(|e| e.contains("media loss") && e.contains("OSPF"))
+                .any(|e| e.4.contains("media loss") && e.4.contains("OSPF"))
         );
-        assert!(events.iter().any(|e| e.contains("LS Request")));
-        assert!(events.iter().any(|e| e.contains("Database Description")));
+        assert!(events.iter().any(|e| e.4.contains("LS Request")));
+        assert!(events.iter().any(|e| e.4.contains("Database Description")));
         assert_eq!(path(&n), Some((1, 2)));
         for i in 0..3 {
             let p = n

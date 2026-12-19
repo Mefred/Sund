@@ -127,13 +127,13 @@ Run `cargo run --release -p sund-app --example gateways`. The example
 configures each solution through the console and reopens SBF 21 times.
 The median includes forking and grading the network from cold caches.
 It excludes file opening and verifies a full score on every run.
-The SLAAC case also advances virtual time for address acquisition.
+The SLAAC case also advances virtual time for address acquisition and duplicate detection.
 
 | Lab | JSON | Raw | SBF | Grade median |
 |---|---:|---:|---:|---:|
-| Campus core | 2439 | 541 | 321 | 74.577 µs |
-| IPv6 branch | 2791 | 693 | 355 | 75.814 µs |
-| IPv6 branch with SLAAC | 2735 | 647 | 354 | 131.845 µs |
+| Campus core | 2439 | 541 | 321 | 159.758 µs |
+| IPv6 branch | 2791 | 693 | 355 | 164.347 µs |
+| IPv6 branch with SLAAC | 2735 | 647 | 354 | 165.275 µs |
 
 | Raw bytes | Header | Devices | Positions | Configuration | Links | Activity |
 |---|---:|---:|---:|---:|---:|---:|
@@ -144,8 +144,8 @@ The SLAAC case also advances virtual time for address acquisition.
 ### Three-router OSPF branch
 
 Run `cargo run --release -p sund-app --example convergence`. In 21 local
-runs the solved OSPF lab reached bidirectional routing after 67 events
-and 4 virtual seconds every time. Median elapsed time was 62.938 µs
+runs the solved OSPF lab reached bidirectional routing after 118 events
+and 5 virtual seconds every time. Median elapsed time was 213.012 µs
 excluding loading and the subsequent four successful ICMP probes.
 JSON used 3322 bytes and SBF used 389. Before compression the 736 bytes
 comprised 17 header, 4 devices, 13 positions, 404 configuration, 15 links
