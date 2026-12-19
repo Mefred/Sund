@@ -11,6 +11,10 @@ fn main() {
             include_bytes!("../../../labs/bundle.sund").as_slice(),
         ),
         ("pagp", include_bytes!("../../../labs/pagp.sund").as_slice()),
+        (
+            "multipoint",
+            include_bytes!("../../../labs/multipoint.sund").as_slice(),
+        ),
         ("ospf", include_bytes!("../../../labs/ospf.sund").as_slice()),
         ("rip", include_bytes!("../../../labs/rip.sund").as_slice()),
     ] {
@@ -34,14 +38,30 @@ fn main() {
                     ]
                     .map(String::from),
                 ),
-                ("ospf", 0..=2) => node.config.extend(
-                    [
-                        "router ospf 1",
-                        "network 0.0.0.0 255.255.255.255 area 0",
-                        "exit",
-                    ]
-                    .map(String::from),
-                ),
+                ("ospf" | "multipoint", 0..=2) => {
+                    node.config.extend(
+                        [
+                            "router ospf 1",
+                            "network 0.0.0.0 255.255.255.255 area 0",
+                            "exit",
+                        ]
+                        .map(String::from),
+                    );
+                    if lab == "multipoint" {
+                        node.config.extend(
+                            [
+                                if i == 0 {
+                                    "interface Gi0/1"
+                                } else {
+                                    "interface Gi0/0"
+                                },
+                                "ip ospf network point-to-multipoint",
+                                "exit",
+                            ]
+                            .map(String::from),
+                        );
+                    }
+                }
                 ("rip", 0..=2) => node.config.extend(
                     [
                         "router rip",

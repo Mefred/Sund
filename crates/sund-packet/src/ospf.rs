@@ -249,7 +249,13 @@ impl Packet {
             {
                 Message::Hello {
                     mask: ip(&b[24..]),
-                    seen: b[44..].chunks_exact(4).map(ip).collect(),
+                    seen: b[44..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(Ip::from)
+                        .collect(),
                 }
             }
             2 if b.len() >= 32

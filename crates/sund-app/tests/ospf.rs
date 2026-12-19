@@ -225,4 +225,31 @@ fn shared_transit_independent_adjacencies_and_recovery() {
         2
     );
     assert!(cmd(&mut s, "R0", "show ip route").contains("via 192.0.2.2"));
+
+    for c in ["enable", "conf t", "int gi0/1", "no ip ospf network", "end"] {
+        cmd(&mut s, "R0", c);
+    }
+    run(&mut s, 20);
+    assert!(
+        cmd(&mut s, "R0", "show ip ospf neighbor")
+            .matches("Full")
+            .count()
+            <= 1
+    );
+    assert!(!cmd(&mut s, "R0", "show ip ospf").contains("point-to-multipoint"));
+    for c in [
+        "conf t",
+        "int gi0/1",
+        "ip ospf network point-to-multipoint",
+        "end",
+    ] {
+        cmd(&mut s, "R0", c);
+    }
+    run(&mut s, 30);
+    assert_eq!(
+        cmd(&mut s, "R0", "show ip ospf neighbor")
+            .matches("Full")
+            .count(),
+        2
+    );
 }

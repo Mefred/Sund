@@ -567,39 +567,61 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
-    await page.setInputFiles("#file", "labs/ospf.sund");
-    await page.waitForFunction(() => view.nodes.length === 5);
-    for (const i of [0, 1, 2]) {
-      await device(i);
-      for (const c of [
-        "enable",
-        "conf t",
-        "router ospf 1",
-        "network 0.0.0.0 255.255.255.255 area 0",
-        "end",
-      ])
-        await command(c);
+    for (const shared of [false, true]) {
+      if (shared) {
+        await click("fresh");
+        await page.waitForFunction(() => !view.nodes.length);
+      }
+      await page.setInputFiles(
+        "#file",
+        shared ? "labs/multipoint.sund" : "labs/ospf.sund",
+      );
+      await page.waitForFunction(
+        (count) => view.nodes.length === count,
+        shared ? 6 : 5,
+      );
+      for (const i of [0, 1, 2]) {
+        await device(i);
+        for (const c of [
+          "enable",
+          "conf t",
+          "router ospf 1",
+          "network 0.0.0.0 255.255.255.255 area 0",
+          ...(shared
+            ? [
+                "exit",
+                i === 0 ? "int gi0/1" : "int gi0/0",
+                "ip ospf network point-to-multipoint",
+              ]
+            : []),
+          "end",
+        ])
+          await command(c);
+      }
+      await click("skip");
+      await device(1);
+      await command("show ip ospf neighbor detail");
+      const adjacencies = await page.innerText("#output");
+      assert.equal(adjacencies.match(/Full/g)?.length, 2);
+      assert.equal(
+        adjacencies.match(/Request list 0  Retransmission queue 0/g)?.length,
+        2,
+      );
+      await device(0);
+      await command("show ip route");
+      assert.match(
+        await page.innerText("#output"),
+        shared ? /110\/2.*192\.0\.2\.3/ : /110\/3.*192\.0\.2\.2/,
+      );
+      await device(3);
+      await command("ping 10.2.0.10");
+      assert.match(await page.innerText("#output"), /Received = 4/);
+      await click("activity");
+      await click("grade");
+      await page.waitForSelector("dialog[open]");
+      assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+      await clickDialog();
     }
-    await click("skip");
-    await device(1);
-    await command("show ip ospf neighbor detail");
-    const adjacencies = await page.innerText("#output");
-    assert.equal(adjacencies.match(/Full/g)?.length, 2);
-    assert.equal(
-      adjacencies.match(/Request list 0  Retransmission queue 0/g)?.length,
-      2,
-    );
-    await device(0);
-    await command("show ip route");
-    assert.match(await page.innerText("#output"), /110\/3.*192\.0\.2\.2/);
-    await device(3);
-    await command("ping 10.2.0.10");
-    assert.match(await page.innerText("#output"), /Received = 4/);
-    await click("activity");
-    await click("grade");
-    await page.waitForSelector("dialog[open]");
-    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
-    await clickDialog();
     assert.deepEqual(errors, []);
     console.log(
       "Native/WASM parity, routed ping, assessment and file round trip passed",
