@@ -4,7 +4,7 @@ jobs:
   native:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev libvulkan-dev clang
       - run: rustup update stable
       - run: cargo fmt --check -p sund-topology -p sund-activity -p sund-app -p sund-gui -p sund-web
@@ -14,7 +14,7 @@ jobs:
   browser:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: rustup update stable && rustup target add wasm32-unknown-unknown
       - run: cargo check --locked --workspace --exclude sund-gui --exclude sund-cli --target wasm32-unknown-unknown
       - run: web/build.sh
