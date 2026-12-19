@@ -724,3 +724,52 @@ fn minimum_links_suspends_data_but_keeps_lacp_alive() {
     run(&mut s, 12);
     assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
 }
+
+#[test]
+fn invalid_member_edits_are_atomic_and_channel_survives_startup_reload() {
+    let mut s = negotiated_pair("active", "passive");
+    for line in [
+        "enable",
+        "conf t",
+        "int Po1",
+        "port-channel min-links 2",
+        "switchport mode trunk",
+        "switchport trunk allowed vlan 1,10",
+    ] {
+        cmd(&mut s, "SW0", line);
+    }
+    let out = s
+        .terminal("SW0", "switchport trunk allowed vlan add 20,4095", false)
+        .unwrap()
+        .output;
+    assert!(out.last().unwrap().starts_with('%'));
+    for line in ["exit", "int fa0/1"] {
+        cmd(&mut s, "SW0", line);
+    }
+    let out = s
+        .terminal("SW0", "switchport access vlan 20", false)
+        .unwrap()
+        .output;
+    assert!(out.last().unwrap().contains("Configure Port-channel1"));
+    for line in ["exit", "int fa0/4"] {
+        cmd(&mut s, "SW0", line);
+    }
+    let out = s
+        .terminal("SW0", "channel-group 1 mode active", false)
+        .unwrap()
+        .output;
+    assert!(out.last().unwrap().contains("Incompatible member"));
+    for line in ["end", "copy run start", "reload", "enable"] {
+        cmd(&mut s, "SW0", line);
+    }
+    run(&mut s, 15);
+    let out = cmd(&mut s, "SW0", "show interfaces Po1");
+    let detail = out.rsplit_once("show interfaces Po1").unwrap().1;
+    assert!(
+        detail.contains("2/2 bundled")
+            && detail.contains("2 allowed VLANs")
+            && detail.contains("minimum links 2"),
+        "{detail}"
+    );
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+}
