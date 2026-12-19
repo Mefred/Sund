@@ -95,7 +95,38 @@ pub struct Channels {
     // Map collecting physical ports to a single STP/FDB representative.
     selected: BTreeMap<u16, u16>,
 }
+/// Most recent advertisement on one physical link.
+#[derive(Clone, Copy, Debug)]
+pub struct Neighbor {
+    pub system: MacAddr,
+    pub port: u16,
+    pub group: u16,
+    pub seen: Duration,
+    pub synchronized: bool,
+}
 impl Channels {
+    pub fn neighbor(&self, i: u16) -> Option<Neighbor> {
+        let &(a, _, seen) = self.received.get(&i)?;
+        Some(Neighbor {
+            system: MacAddr(a.system),
+            port: a.port,
+            group: a.key,
+            seen,
+            synchronized: a.state & 8 != 0,
+        })
+    }
+    /// Emit one row per operational bridge interface.
+    pub fn bridge_name(&self, port: &SwitchPort) -> Option<String> {
+        if self.logical(port.index) != Some(port.index) {
+            return None;
+        }
+        Some(
+            self.config
+                .get(&port.index)
+                .map_or_else(|| port.name.clone(), |(g, _)| format!("Po{g}")),
+        )
+    }
+
     pub fn members(&self, group: u16) -> Vec<u16> {
         self.config
             .iter()
@@ -103,6 +134,9 @@ impl Channels {
             .collect()
     }
     pub fn count(&self, leader: u16) -> usize {
+        if self.selected.get(&leader) != Some(&leader) {
+            return 0;
+        }
         self.selected.values().filter(|&&p| p == leader).count()
     }
     pub fn logical(&self, i: u16) -> Option<u16> {

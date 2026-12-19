@@ -625,3 +625,64 @@ fn channel_grade_requires_operational_members_in_the_requested_mode() {
         }
     }
 }
+
+#[test]
+fn show_channel_neighbor_and_bridge_tables_follow_member_loss() {
+    for (mode, peer, show) in [
+        ("active", "passive", "show lacp neighbor"),
+        ("desirable", "auto", "show pagp neighbor"),
+    ] {
+        let mut s = negotiated_pair(mode, peer);
+        run(&mut s, 12);
+        cmd(&mut s, "SW0", "enable");
+        let neighbors = cmd(&mut s, "SW0", show);
+        assert!(
+            neighbors
+                .lines()
+                .any(|l| l.starts_with("FastEthernet0/1 Po1")
+                    && l.contains(" 2 2 ")
+                    && l.ends_with("consistent")),
+            "{neighbors}"
+        );
+        for line in ["conf t", "int Po1", "switchport mode trunk", "end"] {
+            cmd(&mut s, "SW0", line);
+        }
+        for line in [
+            "enable",
+            "conf t",
+            "int Po2",
+            "switchport mode trunk",
+            "end",
+        ] {
+            cmd(&mut s, "SW1", line);
+        }
+        for n in [2, 1] {
+            run(&mut s, 12);
+            assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+            for show in [
+                "show spanning-tree",
+                "show interfaces trunk",
+                "show mac address-table",
+            ] {
+                let out = cmd(&mut s, "SW0", show);
+                let rows = out.rsplit_once(show).unwrap().1;
+                assert!(
+                    rows.contains("Po1") && !rows.contains("FastEthernet0/1 "),
+                    "{rows}"
+                );
+            }
+            let out = cmd(&mut s, "SW0", show);
+            assert_eq!(
+                out.rsplit_once(show)
+                    .unwrap()
+                    .1
+                    .matches("consistent")
+                    .count(),
+                n
+            );
+            if n == 2 {
+                s.net.disconnect(NodeId(0), 0).unwrap();
+            }
+        }
+    }
+}

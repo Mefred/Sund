@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SW_MODE
+        IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -871,6 +871,44 @@ impl CliSession {
                     host.write_line(&format!("% {err}"));
                 }
             }
+            SHOW_LACP_NEIGHBOR | SHOW_PAGP_NEIGHBOR => {
+                let now = host.network().now().as_duration();
+                let protocol = if handler == SHOW_LACP_NEIGHBOR {
+                    "LACP"
+                } else {
+                    "PAgP"
+                };
+                let rows = with_switch(host, |s| {
+                    let ch = &s.kernel.channels;
+                    ch.config
+                        .iter()
+                        .filter_map(|(&i, &(g, mode))| {
+                            if mode.protocol() != protocol {
+                                return None;
+                            }
+                            let n = ch.neighbor(i)?;
+                            Some(format!(
+                                "{} Po{g} {} {} {} {}s {}",
+                                s.kernel.ports[i as usize].name,
+                                cisco_style(n.system),
+                                n.port,
+                                n.group,
+                                now.saturating_sub(n.seen).as_secs(),
+                                if n.synchronized {
+                                    "consistent"
+                                } else {
+                                    "negotiating"
+                                }
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+                host.write_line(&format!("{protocol} local port / group / partner system / port / key / age / partner state"));
+                for row in rows {
+                    host.write_line(&row);
+                }
+            }
             SHOW_CHANNEL => {
                 let rows = with_switch(host, |s| {
                     let channels = &s.kernel.channels;
@@ -1041,9 +1079,14 @@ impl CliSession {
                             "Interface             Role         State       Cost".into(),
                         ];
                         for (&i, p) in &tree.ports {
+                            let Some(name) =
+                                s.kernel.channels.bridge_name(&s.kernel.ports[i as usize])
+                            else {
+                                continue;
+                            };
                             rows.push(format!(
                                 "{:<21} {:?}  {:?}  {}",
-                                s.kernel.ports[i as usize].name, p.role, p.state, p.cost
+                                name, p.role, p.state, p.cost
                             ));
                         }
                         result.extend(rows);
@@ -1095,7 +1138,7 @@ impl CliSession {
                                 };
                                 Some(format!(
                                     "{} {} native {} allowed {}",
-                                    p.name,
+                                    s.kernel.channels.bridge_name(p)?,
                                     if p.is_forwarding() { "enabled" } else { "down" },
                                     native,
                                     list
@@ -1373,7 +1416,8 @@ impl CliSession {
                                 .kernel
                                 .ports
                                 .get(entry.port as usize)
-                                .map(|p| abbrev_port(&p.name))
+                                .and_then(|p| s.kernel.channels.bridge_name(p))
+                                .map(|name| abbrev_port(&name))
                                 .unwrap_or_default();
                             (
                                 entry.vlan,
@@ -1407,7 +1451,8 @@ impl CliSession {
                                 .ports
                                 .iter()
                                 .filter(|p| p.mode.carries(*id))
-                                .map(|p| abbrev_port(&p.name))
+                                .filter_map(|p| s.kernel.channels.bridge_name(p))
+                                .map(|name| abbrev_port(&name))
                                 .collect();
                             (*id, name.clone(), ports)
                         })

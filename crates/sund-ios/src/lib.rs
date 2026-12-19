@@ -117,6 +117,8 @@ pub mod handlers {
     pub const RIP_NET: u16 = 243;
     pub const NO_RIP_NET: u16 = 244;
     pub const SHOW_RIP: u16 = 245;
+    pub const SHOW_LACP_NEIGHBOR: u16 = 234;
+    pub const SHOW_PAGP_NEIGHBOR: u16 = 235;
     pub const PORT_CHANNEL: u16 = 233;
     pub const CHANNEL: u16 = 230;
     pub const NO_CHANNEL: u16 = 231;

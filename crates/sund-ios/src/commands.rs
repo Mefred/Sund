@@ -705,6 +705,13 @@ pub fn build_tables() -> ModeTables {
 }
 
 fn add_switch_show(t: &mut Node) {
+    for (name, h) in [("lacp", SHOW_LACP_NEIGHBOR), ("pagp", SHOW_PAGP_NEIGHBOR)] {
+        t.add(
+            &[L("show"), L(name), L("neighbor")],
+            "Show received partner identities and age",
+            h,
+        );
+    }
     t.add(
         &[L("show"), L("etherchannel"), L("summary")],
         "Logical channel membership",

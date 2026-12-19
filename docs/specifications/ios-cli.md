@@ -245,3 +245,9 @@ switchport access, trunk, native and allowed VLAN settings or
 the surviving links retain it on failover. Group shutdown is independent
 of individual member shutdown. Removing the last member removes the group.
 Inspect state with `show interfaces Po1` and `show etherchannel summary`.
+
+`show lacp neighbor` and `show pagp neighbor` report the last received
+partner system, physical port number, group key, advertisement age and
+synchronization state. A silent link ages out after three virtual seconds.
+The spanning-tree, trunk, VLAN and MAC tables use the logical Po name
+while the member summary continues to list physical ports.
