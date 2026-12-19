@@ -1,0 +1,140 @@
+use sund_app::Studio;
+fn lab() -> Studio {
+    Studio::open("ipv6.sund", include_bytes!("../../../labs/ipv6.sund"))
+        .unwrap()
+        .0
+}
+fn cmd(s: &mut Studio, d: &str, c: &str) -> String {
+    let lines = s.terminal(d, c, false).unwrap().output;
+    assert!(
+        !lines.last().is_some_and(|l| l.contains('%')),
+        "{c} {:?}",
+        lines.last()
+    );
+    lines.last().unwrap().clone()
+}
+fn enable(s: &mut Studio) {
+    for (r, route) in [
+        ("R0", "ipv6 route 2001:db8:2::/64 2001:db8:12::2"),
+        ("R1", "ipv6 route ::/0 2001:db8:12::1"),
+    ] {
+        for c in ["enable", "conf t", "ipv6 unicast-routing", route, "end"] {
+            cmd(s, r, c);
+        }
+    }
+}
+#[test]
+fn routed_echo_and_replay() {
+    let mut s = lab();
+    assert!(s.grade().unwrap().contains("Score 2/10"));
+    let ping = "ping 2001:db8:2::10";
+    assert!(cmd(&mut s, "PC0", ping).contains("Received = 0"));
+    enable(&mut s);
+    let bytes = s.doc.to_sbf().unwrap();
+    let mut copy = Studio::open("ipv6.sbf", &bytes).unwrap().0;
+    let mut s = Studio::open("ipv6.sbf", &bytes).unwrap().0;
+    for lab in [&mut s, &mut copy] {
+        assert!(lab.grade().unwrap().contains("Score 10/10"));
+        let result = cmd(lab, "PC0", ping);
+        assert!(result.contains("Received = 4"), "{result}");
+        for text in [
+            "NDP solicitation",
+            "NDP advertisement",
+            "ICMPv6 echo request",
+            "ICMPv6 echo reply",
+            "hop limit 62",
+        ] {
+            assert!(
+                lab.net.log().entries().any(|e| e.text.contains(text)),
+                "{text}"
+            );
+        }
+        assert!(cmd(lab, "PC0", "show ipv6 neighbors").contains("2001:db8:1::1"));
+    }
+    assert_eq!(s.view(0)["events"], copy.view(0)["events"]);
+    for line in [
+        "enable",
+        "conf t",
+        "no ipv6 route 2001:db8:2::/64 2001:db8:12::2",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    assert!(cmd(&mut s, "PC0", ping).contains("Received = 0"));
+}
+#[test]
+fn missing_neighbor_times_out() {
+    let mut s = lab();
+    let result = cmd(&mut s, "PC0", "ping 2001:db8:1::99");
+    assert!(result.contains("Received = 0"), "{result}");
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("NDP resolution failed"))
+    );
+    assert!(s.net.stats().events_processed < 500);
+}
+#[test]
+fn slaac_refresh_and_expiry() {
+    let mut s = lab();
+    enable(&mut s);
+    let out = cmd(&mut s, "PC0", "ipconfig /auto6");
+    assert!(out.contains("SLAAC assigned 2001:db8:1:"), "{out}");
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("NDP router advertisement"))
+    );
+    assert!(s.grade().unwrap().contains("Score 10/10"));
+    let mut s = Studio::open("v6.sbf", &s.doc.to_sbf().unwrap()).unwrap().0;
+    assert!(s.net.run_bounded(std::time::Duration::from_secs(250), 5000));
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:2::10").contains("Received = 4"));
+    for line in ["enable", "conf t", "no ipv6 unicast-routing", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    assert!(s.net.run_bounded(std::time::Duration::from_secs(190), 5000));
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("No IPv6 entries"));
+}
+
+#[test]
+fn manual_address_overrides_slaac_and_preserves_ipv4() {
+    let mut s = lab();
+    enable(&mut s);
+    cmd(&mut s, "PC0", "ipconfig /ip 192.0.2.5 255.255.255.0");
+    cmd(&mut s, "PC0", "ipconfig /auto6");
+    cmd(&mut s, "PC0", "ipconfig /ipv6 2001:db8:1::5/64");
+    cmd(&mut s, "PC0", "ipconfig /gw6 2001:db8:1::1");
+    assert!(
+        s.net
+            .run_bounded(std::time::Duration::from_secs(200), 10000)
+    );
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("2001:db8:1::5/64"));
+    let mut restored = Studio::open("dual.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    assert!(
+        restored.doc.nodes[0]
+            .config
+            .iter()
+            .any(|l| l.contains("192.0.2.5"))
+    );
+    assert!(restored.grade().unwrap().contains("Score 10/10"));
+}
+#[test]
+fn router_reload_restores_forwarding_and_rejects_bad_prefix() {
+    let mut s = lab();
+    enable(&mut s);
+    for c in ["copy run start", "reload", "enable"] {
+        cmd(&mut s, "R0", c);
+    }
+    assert!(s.grade().unwrap().contains("Score 10/10"));
+    let before = s.doc.nodes[2].config.clone();
+    cmd(&mut s, "R0", "conf t");
+    let err = s
+        .terminal("R0", "ipv6 route 2001:db8:2::1/64 2001:db8:12::2", false)
+        .unwrap();
+    assert!(err.output.last().unwrap().starts_with('%'));
+    assert_eq!(s.doc.nodes[2].config, before);
+}

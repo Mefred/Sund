@@ -242,6 +242,7 @@ pub enum RouteKind {
     Connected,
     /// Configured with `ip route`.
     Static,
+    Rip,
 }
 
 /// Static routes configured on the device (connected routes are derived
@@ -385,9 +386,12 @@ pub struct DhcpClientRuntime {
 }
 
 /// Cached A record set. Expiry is in virtual time.
-#[derive(Clone,Debug)]
-pub struct DnsCacheEntry{
- pub name:String,pub server:Ipv4Addr,pub addresses:Vec<Ipv4Addr>,pub expires:Duration
+#[derive(Clone, Debug)]
+pub struct DnsCacheEntry {
+    pub name: String,
+    pub server: Ipv4Addr,
+    pub addresses: Vec<Ipv4Addr>,
+    pub expires: Duration,
 }
 
 /// A DNS lookup in progress.
@@ -468,7 +472,11 @@ pub struct Dot1q {
 /// The IPv4 kernel.
 #[derive(Clone, Debug)]
 pub struct IpStack {
- pub filters:Option<Box<crate::acl::Filters>>,
+    pub v6: Option<Box<crate::ipv6::V6>>,
+    pub(crate) bridge_output: Option<Vec<(u16, Frame)>>,
+    pub rip: Option<Box<crate::rip::Rip>>,
+    pub(crate) rip_pending: bool,
+    pub filters: Option<Box<crate::acl::Filters>>,
     /// Device identity.
     pub hostname: String,
     /// `true` for routers (forward datagrams between interfaces).
@@ -490,7 +498,7 @@ pub struct IpStack {
     pub last_ping_outcomes: Vec<(Ipv4Addr, PingOutcome)>,
     /// Active DHCP client acquisitions.
     pub dhcp_sessions: Vec<DhcpClientRuntime>,
-    pub helpers:std::collections::BTreeMap<u16,Ipv4Addr>,
+    pub helpers: std::collections::BTreeMap<u16, Ipv4Addr>,
     /// Finished DHCP attempts (bounded history).
     pub last_dhcp_results: Vec<DhcpAttemptResult>,
     /// DHCP server pool; `None` means this stack offers no addresses.
@@ -557,20 +565,27 @@ impl IpStack {
         IpStack {
             hostname,
             forwarding,
-            filters:None,origin_ttl: if forwarding { DEFAULT_TTL } else { HOST_TTL },
+            filters: None,
+            origin_ttl: if forwarding { DEFAULT_TTL } else { HOST_TTL },
             dot1q: Default::default(),
             interfaces: (0..num_ports).map(|_| None).collect(),
             arp: ArpCache::default(),
+            rip: None,
+            bridge_output: None,
+            v6: None,
+            rip_pending: false,
             static_routes: StaticRouteTable::default(),
             pending: HashMap::new(),
             ping_sessions: Vec::new(),
             last_ping_outcomes: Vec::new(),
-            dhcp_sessions: Vec::new(),helpers:Default::default(),
+            dhcp_sessions: Vec::new(),
+            helpers: Default::default(),
             last_dhcp_results: Vec::new(),
             dhcp_pool: None,
             dhcp_pool_name: None,
             dns_zone: DnsZone::new(),
-            dns_queries: Vec::new(),dns_cache:Vec::new(),
+            dns_queries: Vec::new(),
+            dns_cache: Vec::new(),
             last_dns_results: Vec::new(),
             ident: 0,
             app_xid: 0,
@@ -703,6 +718,7 @@ impl IpStack {
     pub fn lookup_route(&self, ip: Ipv4Addr) -> Option<Route> {
         self.connected_routes()
             .chain(self.reachable_statics())
+            .chain(self.rip.iter().flat_map(|r| r.routes(self)))
             .filter(|r| r.matches(ip))
             .min_by_key(|r| (std::cmp::Reverse(r.prefix_len()), r.distance))
     }
@@ -744,8 +760,14 @@ impl IpStack {
     /// One active route per prefix, using the forwarding lookup tie order.
     pub fn installed_routes(&self) -> Vec<Route> {
         let mut seen = std::collections::BTreeSet::new();
-        self.connected_routes()
+        let mut candidates: Vec<_> = self
+            .connected_routes()
             .chain(self.reachable_statics())
+            .chain(self.rip.iter().flat_map(|r| r.routes(self)))
+            .collect();
+        candidates.sort_by_key(|r| r.distance);
+        candidates
+            .into_iter()
             .filter(|r| seen.insert((r.dst, r.mask)))
             .collect()
     }
@@ -941,7 +963,7 @@ impl IpStack {
     }
 
     /// Counts and transmits a frame out of an interface.
-    fn emit(&mut self, ctx: &mut NetCtx, port: u16, mut frame: Frame) {
+    pub(crate) fn emit(&mut self, ctx: &mut NetCtx, port: u16, mut frame: Frame) {
         if !self.operational(port) {
             return;
         }
@@ -963,7 +985,11 @@ impl IpStack {
             iface.counters.packets_out += 1;
             iface.counters.bytes_out += frame.wire_len() as u64;
         }
-        ctx.transmit(physical, frame);
+        if let Some(q) = &mut self.bridge_output {
+            q.push((physical, frame));
+        } else {
+            ctx.transmit(physical, frame);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1015,7 +1041,16 @@ impl IpStack {
             iface.counters.packets_in += 1;
             iface.counters.bytes_in += frame.wire_len() as u64;
         }
-        if !(frame.dst == my_mac || frame.dst.is_broadcast()) {
+        if frame.ethertype == EtherType::Ipv6 {
+            self.receive_v6(ctx, port, &frame);
+            return;
+        }
+        if !(frame.dst == my_mac
+            || frame.dst.is_broadcast()
+            || (self.rip.is_some()
+                && frame.dst == crate::rip::MAC
+                && frame.payload.get(16..20) == Some(&crate::rip::GROUP.octets())))
+        {
             return; // not for us; hosts/routers do not snoop (v1)
         }
         match frame.ethertype {
@@ -1136,9 +1171,23 @@ impl IpStack {
 
     /// Processes an IPv4 datagram that arrived on `port`.
     pub fn receive_ipv4(&mut self, ctx: &mut NetCtx, port: u16, pkt: Ipv4Packet) {
-        if let Some(filters)=&mut self.filters && !filters.allow(ctx,port,crate::acl::Direction::In,&pkt){return;}
+        if let Some(filters) = &mut self.filters
+            && !filters.allow(ctx, port, crate::acl::Direction::In, &pkt)
+        {
+            return;
+        }
         // Limited broadcast is delivered to local UDP services (DHCP) on
         // every host/router. Helpers originate a separate routed DHCP datagram.
+        if pkt.dst == crate::rip::GROUP {
+            if self.rip.is_some()
+                && pkt.protocol == Ipv4Protocol::Udp
+                && pkt.fragment_offset == 0
+                && !pkt.more_fragments
+            {
+                self.deliver_locally(ctx, port, pkt);
+            }
+            return;
+        }
         if self.owns_ip(pkt.dst) || pkt.dst.is_broadcast() {
             self.deliver_locally(ctx, port, pkt);
         } else if self.forwarding {
@@ -1207,9 +1256,15 @@ impl IpStack {
         udp: UdpDatagram,
         original: &Ipv4Packet,
     ) {
+        if original.dst == crate::rip::GROUP {
+            if udp.src_port == 520 && udp.dst_port == 520 {
+                self.rip_update(ctx, port, src, &udp.payload);
+            }
+            return;
+        }
         match udp.dst_port {
             DHCP_CLIENT_PORT => self.receive_dhcp_client(ctx, port, src, udp),
-            DHCP_SERVER_PORT => self.receive_dhcp_server(ctx, port, src, udp,original.dst),
+            DHCP_SERVER_PORT => self.receive_dhcp_server(ctx, port, src, udp, original.dst),
             DNS_PORT => self.receive_dns(ctx, port, src, udp),
             other => {
                 if self.dns_queries.iter().any(|q| q.src_port == other) {
@@ -1307,7 +1362,7 @@ impl IpStack {
         port: u16,
         src: Ipv4Addr,
         udp: UdpDatagram,
-        dst:Ipv4Addr,
+        dst: Ipv4Addr,
     ) {
         let mut msg = match DhcpMessage::decode(&udp.payload) {
             Ok(msg) => msg,
@@ -1320,32 +1375,78 @@ impl IpStack {
                 return;
             }
         };
-        if msg.op==Op::BootReply{
+        if msg.op == Op::BootReply {
             // A remote server returns a BOOTREPLY to giaddr:67. Only a
             // configured helper can return it to this specific LAN.
-            if udp.src_port!=DHCP_SERVER_PORT || dst!=msg.giaddr || msg.giaddr.is_unspecified(){return}
-            let target=self.helpers.iter().find_map(|(&p,&server)|(src==server && self.operational(p) && self.interface(p)?.ip==Some(msg.giaddr)).then_some(p));
-            if let Some(out)=target{
-                ctx.log(sund_sim::LogKind::App,Some(out),format!("DHCP relay reply from {src} via {}",msg.giaddr));
-                if let Err(e)=self.send_broadcast_udp_from(ctx,out,src,DHCP_SERVER_PORT,DHCP_CLIENT_PORT,msg.encode()){
-                    ctx.log(sund_sim::LogKind::FrameDrop,Some(out),format!("DHCP relay delivery failed {e:?}"));
+            if udp.src_port != DHCP_SERVER_PORT || dst != msg.giaddr || msg.giaddr.is_unspecified()
+            {
+                return;
+            }
+            let target = self.helpers.iter().find_map(|(&p, &server)| {
+                (src == server && self.operational(p) && self.interface(p)?.ip == Some(msg.giaddr))
+                    .then_some(p)
+            });
+            if let Some(out) = target {
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    Some(out),
+                    format!("DHCP relay reply from {src} via {}", msg.giaddr),
+                );
+                if let Err(e) = self.send_broadcast_udp_from(
+                    ctx,
+                    out,
+                    src,
+                    DHCP_SERVER_PORT,
+                    DHCP_CLIENT_PORT,
+                    msg.encode(),
+                ) {
+                    ctx.log(
+                        sund_sim::LogKind::FrameDrop,
+                        Some(out),
+                        format!("DHCP relay delivery failed {e:?}"),
+                    );
                 }
             }
             return;
         }
-        if msg.op!=Op::BootRequest || msg.hops>=16{return}
-        if msg.giaddr.is_unspecified(){
-            if udp.src_port!=DHCP_CLIENT_PORT{return}
-            if dst.is_broadcast() && let Some(&server)=self.helpers.get(&port){
-                let Some(ip)=self.interface(port).and_then(|p|p.ip) else{return};
-                msg.giaddr=ip;msg.hops+=1;
-                ctx.log(sund_sim::LogKind::App,Some(port),format!("DHCP relay request giaddr {ip} to {server}"));
-                if let Err(e)=self.send_udp(ctx,server,DHCP_SERVER_PORT,DHCP_SERVER_PORT,msg.encode()){
-                    ctx.log(sund_sim::LogKind::FrameDrop,Some(port),format!("DHCP relay failed {e:?}"));
+        if msg.op != Op::BootRequest || msg.hops >= 16 {
+            return;
+        }
+        if msg.giaddr.is_unspecified() {
+            if udp.src_port != DHCP_CLIENT_PORT {
+                return;
+            }
+            if dst.is_broadcast()
+                && let Some(&server) = self.helpers.get(&port)
+            {
+                let Some(ip) = self.interface(port).and_then(|p| p.ip) else {
+                    return;
+                };
+                msg.giaddr = ip;
+                msg.hops += 1;
+                ctx.log(
+                    sund_sim::LogKind::App,
+                    Some(port),
+                    format!("DHCP relay request giaddr {ip} to {server}"),
+                );
+                if let Err(e) = self.send_udp(
+                    ctx,
+                    server,
+                    DHCP_SERVER_PORT,
+                    DHCP_SERVER_PORT,
+                    msg.encode(),
+                ) {
+                    ctx.log(
+                        sund_sim::LogKind::FrameDrop,
+                        Some(port),
+                        format!("DHCP relay failed {e:?}"),
+                    );
                 }
                 return;
             }
-        }else if udp.src_port!=DHCP_SERVER_PORT || dst.is_broadcast(){return}
+        } else if udp.src_port != DHCP_SERVER_PORT || dst.is_broadcast() {
+            return;
+        }
         let Some(kind) = msg.message_type() else {
             return;
         };
@@ -1361,9 +1462,15 @@ impl IpStack {
         let now_ticks = ctx.now().as_duration().as_secs();
         let xid = msg.xid;
 
-        if msg.server_identifier().is_some_and(|ip|!self.owns_ip(ip)){return;}
-        let link_ip=if msg.giaddr.is_unspecified(){server_ip}else{msg.giaddr};
-        let mut reserved:Vec<_>=self.configured_interfaces().filter_map(|p|p.ip).collect();
+        if msg.server_identifier().is_some_and(|ip| !self.owns_ip(ip)) {
+            return;
+        }
+        let link_ip = if msg.giaddr.is_unspecified() {
+            server_ip
+        } else {
+            msg.giaddr
+        };
+        let mut reserved: Vec<_> = self.configured_interfaces().filter_map(|p| p.ip).collect();
         reserved.push(link_ip);
         let mut reply = {
             let Some(pool) = self.dhcp_pool.as_mut() else {
@@ -1374,13 +1481,19 @@ impl IpStack {
                 );
                 return;
             };
-            if let Some(mask)=pool.mask() && (u32::from(link_ip)^u32::from(pool.start())) & u32::from(mask)!=0{
-                ctx.log(sund_sim::LogKind::FrameDrop,Some(port),format!("DHCP pool does not cover {link_ip}"));
+            if let Some(mask) = pool.mask()
+                && (u32::from(link_ip) ^ u32::from(pool.start())) & u32::from(mask) != 0
+            {
+                ctx.log(
+                    sund_sim::LogKind::FrameDrop,
+                    Some(port),
+                    format!("DHCP pool does not cover {link_ip}"),
+                );
                 return;
             }
             match kind {
                 MessageType::Discover => {
-                    let Some(offer) = pool.offer_excluding(mac, now_ticks,&reserved) else {
+                    let Some(offer) = pool.offer_excluding(mac, now_ticks, &reserved) else {
                         ctx.log(
                             sund_sim::LogKind::App,
                             Some(port),
@@ -1435,13 +1548,14 @@ impl IpStack {
             }
         };
 
-        reply.giaddr=msg.giaddr;
+        reply.giaddr = msg.giaddr;
         let bytes = reply.encode();
-        let result=if msg.giaddr.is_unspecified(){
+        let result = if msg.giaddr.is_unspecified() {
             self.send_broadcast_udp(ctx, port, DHCP_SERVER_PORT, DHCP_CLIENT_PORT, bytes)
-        }else{self.send_udp(ctx,msg.giaddr,DHCP_SERVER_PORT,DHCP_SERVER_PORT,bytes)};
-        if let Err(e)=result
-        {
+        } else {
+            self.send_udp(ctx, msg.giaddr, DHCP_SERVER_PORT, DHCP_SERVER_PORT, bytes)
+        };
+        if let Err(e) = result {
             ctx.log(
                 sund_sim::LogKind::Info,
                 Some(port),
@@ -1467,18 +1581,30 @@ impl IpStack {
             let Some(question) = msg.questions.first() else {
                 return;
             };
-            let Some(idx) = self
-                .dns_queries
-                .iter()
-                .position(|q| q.session.id() == msg.id && q.src_port == udp.dst_port && q.server==src && udp.src_port==DNS_PORT && question.is_a() && msg.questions.len()==1)
-            else {
+            let Some(idx) = self.dns_queries.iter().position(|q| {
+                q.session.id() == msg.id
+                    && q.src_port == udp.dst_port
+                    && q.server == src
+                    && udp.src_port == DNS_PORT
+                    && question.is_a()
+                    && msg.questions.len() == 1
+            }) else {
                 return; // response for a query we did not send
             };
-            if !matches!(msg.rcode(),0|3){return;}
-            let mut ttl=u32::MAX;
-            let addresses:Vec<_>=msg.answers.iter().filter(|a|a.name==question.name).filter_map(|a|{
-                let ip=a.a_ip()?;ttl=ttl.min(a.ttl);Some(ip)
-            }).collect();
+            if !matches!(msg.rcode(), 0 | 3) {
+                return;
+            }
+            let mut ttl = u32::MAX;
+            let addresses: Vec<_> = msg
+                .answers
+                .iter()
+                .filter(|a| a.name == question.name)
+                .filter_map(|a| {
+                    let ip = a.a_ip()?;
+                    ttl = ttl.min(a.ttl);
+                    Some(ip)
+                })
+                .collect();
             let accepted = self.dns_queries[idx].session.on_response(
                 msg.id,
                 question.name.as_str(),
@@ -1491,11 +1617,19 @@ impl IpStack {
                     _ => None,
                 };
                 let name = self.dns_queries[idx].session.name().to_string();
-                let now=ctx.now().as_duration();
-                self.dns_cache.retain(|e|e.expires>now && !(e.name==name && e.server==src));
-                if error.is_none() && !msg.is_nxdomain() && !addresses.is_empty() && ttl>0{
-                    if self.dns_cache.len()>=128{self.dns_cache.remove(0);}
-                    self.dns_cache.push(DnsCacheEntry{name:name.clone(),server:src,addresses:addresses.clone(),expires:now.saturating_add(Duration::from_secs(ttl.into()))});
+                let now = ctx.now().as_duration();
+                self.dns_cache
+                    .retain(|e| e.expires > now && !(e.name == name && e.server == src));
+                if error.is_none() && !msg.is_nxdomain() && !addresses.is_empty() && ttl > 0 {
+                    if self.dns_cache.len() >= 128 {
+                        self.dns_cache.remove(0);
+                    }
+                    self.dns_cache.push(DnsCacheEntry {
+                        name: name.clone(),
+                        server: src,
+                        addresses: addresses.clone(),
+                        expires: now.saturating_add(Duration::from_secs(ttl.into())),
+                    });
                 }
                 self.finish_dns(ctx, idx, addresses, msg.is_nxdomain(), error);
                 ctx.log(
@@ -1728,7 +1862,11 @@ impl IpStack {
             return;
         };
         let out_iface_idx = route.out_iface;
-        if let Some(filters)=&mut self.filters && !filters.allow(ctx,out_iface_idx,crate::acl::Direction::Out,&pkt){return;}
+        if let Some(filters) = &mut self.filters
+            && !filters.allow(ctx, out_iface_idx, crate::acl::Direction::Out, &pkt)
+        {
+            return;
+        }
         let Some(out_iface) = self
             .interface(out_iface_idx)
             .filter(|i| i.is_usable())
@@ -2206,6 +2344,11 @@ impl IpStack {
     /// Handles an [`IpStack`] device timer.
     pub fn handle_timer(&mut self, ctx: &mut NetCtx, timer: sund_sim::device::DeviceTimerId) {
         match timer.kind {
+            crate::rip::TIMER => self.rip_tick(ctx),
+            crate::ipv6::DISCOVER
+            | crate::ipv6::EXPIRE
+            | crate::ipv6::RESOLVE
+            | crate::ipv6::TIMEOUT => self.timer_v6(ctx, timer),
             timers::ARP_RETRANSMIT => {
                 let dst = timers::ip_from_aux(timer.aux);
                 self.arp_retransmit_tick(ctx, dst);

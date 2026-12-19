@@ -1,0 +1,14 @@
+{
+ "format":"sund","format_version":1,"name":"Campus core",
+ "positions":{"SW0":[400,180],"PC0":[100,180],"PC1":[700,180]},
+ "nodes":[
+ {"name":"SW0","kind":"switch","model":{"type":"profile","id":16},"config":["vlan 10","exit","vlan 20","exit","interface Fa0/1","switchport access vlan 10","exit","interface Fa0/2","switchport access vlan 20","exit"]},
+ {"name":"PC0","kind":"pc","config":["ipconfig /ip 10.1.0.10 255.255.255.0","ipconfig /dg 10.1.0.1"]},
+ {"name":"PC1","kind":"pc","config":["ipconfig /ip 10.2.0.10 255.255.255.0","ipconfig /dg 10.2.0.1"]}
+ ],
+ "links":[
+ {"a":{"node":"PC0","port":"Fa0"},"b":{"node":"SW0","port":"Fa0/1"}},
+ {"a":{"node":"PC1","port":"Fa0"},"b":{"node":"SW0","port":"Fa0/2"}}
+ ],
+ "activity":{"instructions":"Configure Vlan10 and Vlan20 on SW0 as gateways 10.1.0.1/24 and 10.2.0.1/24. Enable both interfaces and IP routing. Check show ip route.","objectives":[{"title":"Reach local gateway","points":3,"check":{"type":"connectivity","from":"PC0","to":"10.1.0.1","min_success_pct":100}},{"title":"Reach VLAN 20","points":7,"check":{"type":"connectivity","from":"PC0","to":"10.2.0.10","min_success_pct":100}}]}
+}

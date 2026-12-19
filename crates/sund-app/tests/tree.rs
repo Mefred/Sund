@@ -193,3 +193,210 @@ fn parallel_links_and_silent_peer() {
             .contains("Root · Forwarding")
     );
 }
+
+fn protocol(mode: &str) -> Studio {
+    let mut s = lab();
+    for (i, name) in ["SW0", "SW1", "SW2"].iter().enumerate() {
+        for line in [
+            "enable",
+            "conf t",
+            &format!("spanning-tree mode {mode}"),
+            "spanning-tree priority 32768",
+        ] {
+            cmd(&mut s, name, line);
+        }
+        if mode.ends_with("pvst") {
+            for line in [
+                "vlan 10",
+                "exit",
+                "vlan 20",
+                "exit",
+                "int fa0/1",
+                "switchport mode trunk",
+                "exit",
+                "int fa0/2",
+                "switchport mode trunk",
+                "exit",
+                "int fa0/3",
+                "switchport access vlan 10",
+                "exit",
+            ] {
+                cmd(&mut s, name, line);
+            }
+            if i == 0 {
+                cmd(&mut s, name, "span vlan 10 pri 4096");
+            }
+            if i == 1 {
+                cmd(&mut s, name, "span vlan 20 pri 4096");
+            }
+        } else if i == 0 {
+            cmd(&mut s, name, "span pri 4096");
+        }
+        cmd(&mut s, name, "end");
+    }
+    s
+}
+#[test]
+fn rapid_proposal_and_failover() {
+    let mut s = protocol("rstp");
+    run(&mut s, 6);
+    assert!(state(&s, 0).contains("Alternate"));
+    assert!(state(&s, 1).contains("Forwarding"));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    s.net.disconnect(NodeId(2), 1).unwrap();
+    run(&mut s, 6);
+    assert!(
+        state(&s, 0).contains("Root · Forwarding"),
+        "{}",
+        cmd(&mut s, "SW2", "show spanning-tree")
+    );
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+}
+#[test]
+fn independent_vlan_elections() {
+    for (mode, time) in [("pvst", 40), ("rapid-pvst", 7)] {
+        let mut s = protocol(mode);
+        run(&mut s, time);
+        let bytes = s.doc.to_sbf().unwrap();
+        let mut copy = Studio::open("campus.sbf", &bytes).unwrap().0;
+        run(&mut copy, time);
+        for lab in [&mut s, &mut copy] {
+            for (vlan, root) in [(10, 0), (20, 1)] {
+                let sw = lab.net.device_as::<Switch>(NodeId(root)).unwrap();
+                let expected = sw.kernel.tree.instances[&vlan].id(sw.kernel.ports[0].mac);
+                let mut forwarding = 0;
+                for id in 0..3 {
+                    let t = &lab
+                        .net
+                        .device_as::<Switch>(NodeId(id))
+                        .unwrap()
+                        .kernel
+                        .tree
+                        .instances[&vlan];
+                    assert_eq!(t.root, Some(expected));
+                    forwarding += t
+                        .ports
+                        .values()
+                        .filter(|p| p.state == sund_devices::stp::State::Forwarding)
+                        .count();
+                }
+                assert_eq!(forwarding, 5, "{mode} vlan {vlan}");
+            }
+            assert!(
+                cmd(lab, "SW0", "show spanning-tree vlan 10").contains("This bridge is the root")
+            );
+            assert!(cmd(lab, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+        }
+    }
+}
+#[test]
+fn lacp_crossed_members() {
+    let mut s = Studio::open("bundle.sund", include_bytes!("../../../labs/bundle.sund"))
+        .unwrap()
+        .0;
+    for line in [
+        "enable",
+        "conf t",
+        "int fa0/1",
+        "channel-group 1 mode passive",
+        "exit",
+        "int fa0/2",
+        "channel-group 1 mode passive",
+        "end",
+    ] {
+        cmd(&mut s, "SW0", line);
+    }
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(100% loss)"));
+    for line in [
+        "conf t",
+        "int fa0/1",
+        "channel-group 1 mode active",
+        "exit",
+        "int fa0/2",
+        "channel-group 1 mode active",
+        "end",
+    ] {
+        cmd(&mut s, "SW0", line);
+    }
+    let mut s = Studio::open("bundle.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    run(&mut s, 12);
+    for id in [0, 1] {
+        let k = &s.net.device_as::<Switch>(NodeId(id)).unwrap().kernel;
+        assert_eq!(k.channels.logical(0), Some(0));
+        assert_eq!(k.channels.logical(1), Some(0));
+        assert_eq!(k.flood_ports(1, 2).iter().filter(|&&p| p < 2).count(), 1);
+    }
+    assert_eq!(
+        cmd(&mut s, "SW0", "show etherchannel summary")
+            .matches("bundled")
+            .count(),
+        2
+    );
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    s.net.disconnect(NodeId(0), 0).unwrap();
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+}
+#[test]
+fn rapid_remote_administrative_failure_and_repair() {
+    let mut s = protocol("rstp");
+    run(&mut s, 8);
+    for (action, root) in [("shut", 0), ("no shut", 1)] {
+        for line in ["conf t", "int fa0/2", action, "end"] {
+            cmd(&mut s, "SW0", line);
+        }
+        run(&mut s, 5);
+        assert!(
+            state(&s, root).contains("Root · Forwarding"),
+            "{}",
+            cmd(&mut s, "SW2", "show spanning-tree")
+        );
+        assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    }
+}
+
+#[test]
+fn rapid_pvst_pruning_changes_only_one_tree() {
+    let mut s = protocol("rapid-pvst");
+    run(&mut s, 9);
+    let root_port = |s: &Studio, v: u16| {
+        s.net
+            .device_as::<Switch>(NodeId(2))
+            .unwrap()
+            .kernel
+            .tree
+            .instances[&v]
+            .ports
+            .iter()
+            .find_map(|(&i, p)| (p.role == sund_devices::stp::Role::Root).then_some(i))
+    };
+    assert_eq!(root_port(&s, 10), Some(1));
+    assert_eq!(root_port(&s, 20), Some(0));
+    for line in [
+        "conf t",
+        "int fa0/2",
+        "switchport trunk allowed vlan 1,20",
+        "end",
+    ] {
+        cmd(&mut s, "SW2", line);
+    }
+    run(&mut s, 10);
+    assert_eq!(root_port(&s, 10), Some(0));
+    assert_eq!(root_port(&s, 20), Some(0));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    for line in [
+        "conf t",
+        "int fa0/2",
+        "switchport trunk allowed vlan 1,10,20",
+        "end",
+    ] {
+        cmd(&mut s, "SW2", line);
+    }
+    run(&mut s, 10);
+    assert_eq!(root_port(&s, 10), Some(1));
+    assert_eq!(root_port(&s, 20), Some(0));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+}

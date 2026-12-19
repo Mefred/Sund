@@ -279,7 +279,11 @@ impl TopologySpec {
                 (DeviceKind::Pc, DeviceModel::Pc) => 1,
                 (
                     DeviceKind::Switch,
-                    DeviceModel::Switch2960 {
+                    DeviceModel::Multilayer {
+                        fast_ports,
+                        gig_uplinks,
+                    }
+                    | DeviceModel::Switch2960 {
                         fast_ports,
                         gig_uplinks,
                     },

@@ -25,8 +25,8 @@ impl Worker {
             "catalog" => return Ok(json!({"profiles":sund_app::PROFILES})),
             "init" => {}
             "new" => self.studio = Studio::new(sund_app::empty())?,
-            "access"=>self.studio=Studio::access_lab()?,
-            "relay"=>self.studio=Studio::relay_lab()?,
+            "access" => self.studio = Studio::access_lab()?,
+            "relay" => self.studio = Studio::relay_lab()?,
             "triangle" => self.studio = Studio::triangle()?,
             "demo" => self.studio = Studio::new(demo_spec())?,
             "open" => {

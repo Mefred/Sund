@@ -122,8 +122,12 @@ impl Studio {
             sessions: HashMap::new(),
         })
     }
-    pub fn access_lab()->Result<Self,String>{Self::open("access.sund",include_bytes!("../../../labs/access.sund")).map(|pair|pair.0)}
-    pub fn relay_lab()->Result<Self,String>{Self::open("relay.sund",include_bytes!("../../../labs/relay.sund")).map(|pair|pair.0)}
+    pub fn access_lab() -> Result<Self, String> {
+        Self::open("access.sund", include_bytes!("../../../labs/access.sund")).map(|pair| pair.0)
+    }
+    pub fn relay_lab() -> Result<Self, String> {
+        Self::open("relay.sund", include_bytes!("../../../labs/relay.sund")).map(|pair| pair.0)
+    }
     pub fn triangle() -> Result<Self, String> {
         Self::open(
             "triangle.sund",
@@ -326,6 +330,8 @@ impl Studio {
                     pc.ping(ctx, dst)
                 } else if let Some(router) = dev.as_any_mut().downcast_mut::<Router>() {
                     router.ping(ctx, dst)
+                } else if let Some(sw) = dev.as_any_mut().downcast_mut::<sund_devices::Switch>() {
+                    sw.ping(ctx, dst)
                 } else {
                     return Err("Ping requires a PC or router".to_string());
                 };
@@ -395,7 +401,12 @@ impl Studio {
                     .unwrap_or_default();
                 t.context = None;
             }
-            if !host.out.iter().any(|s| s.starts_with('%')) && !line.contains('?') {
+            if !host
+                .out
+                .iter()
+                .any(|s| s.lines().any(|l| l.trim_start().starts_with('%')))
+                && !line.contains('?')
+            {
                 let cmd = line.trim().to_lowercase();
                 let after = cli.mode();
                 // Store accepted configuration in independently replayable blocks.
@@ -413,9 +424,19 @@ impl Studio {
                         if let Some(d) = pc.dns_server {
                             lines.push(format!("ipconfig /dns {d}"))
                         }
+                        if let Some(v) = &pc.stack.v6 {
+                            lines.extend(v.config(true));
+                        }
                         *cfg = lines;
                     }
-                } else if !cmd.starts_with("do ") && !cmd.split_whitespace().next().is_some_and(|v|"show".starts_with(v) && (v.len()>=3 || cmd.contains("|") || matches!(before,Mode::GlobalConfig))) {
+                } else if !cmd.starts_with("do ")
+                    && !cmd.split_whitespace().next().is_some_and(|v| {
+                        "show".starts_with(v)
+                            && (v.len() >= 3
+                                || cmd.contains("|")
+                                || matches!(before, Mode::GlobalConfig))
+                    })
+                {
                     if after == Mode::GlobalConfig {
                         if before == Mode::GlobalConfig {
                             cfg.push(line.into())

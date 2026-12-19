@@ -1,0 +1,141 @@
+//! Point-to-point LACP with short timeout and one logical bridge port per bundle.
+use crate::SwitchPort;
+use std::{collections::BTreeMap, time::Duration};
+use sund_packet::{EtherType, Frame, MacAddr};
+use sund_sim::NetCtx;
+pub const GROUP: MacAddr = MacAddr([1, 128, 194, 0, 0, 2]);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Actor {
+    system: [u8; 6],
+    key: u16,
+    port: u16,
+    state: u8,
+}
+impl Actor {
+    fn write(self, b: &mut [u8], kind: u8) {
+        b[..4].copy_from_slice(&[kind, 20, 128, 0]);
+        b[4..10].copy_from_slice(&self.system);
+        b[10..12].copy_from_slice(&self.key.to_be_bytes());
+        b[12..14].copy_from_slice(&32768u16.to_be_bytes());
+        b[14..16].copy_from_slice(&self.port.to_be_bytes());
+        b[16] = self.state;
+    }
+    fn parse(b: &[u8], kind: u8) -> Option<Self> {
+        if b.get(..2)? != [kind, 20] {
+            return None;
+        }
+        Some(Self {
+            system: b.get(4..10)?.try_into().ok()?,
+            key: u16::from_be_bytes(b.get(10..12)?.try_into().ok()?),
+            port: u16::from_be_bytes(b.get(14..16)?.try_into().ok()?),
+            state: *b.get(16)?,
+        })
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct Channels {
+    pub config: BTreeMap<u16, (u16, bool)>,
+    received: BTreeMap<u16, (Actor, Actor, Duration)>,
+    // Map collecting physical ports to a single STP/FDB representative.
+    selected: BTreeMap<u16, u16>,
+}
+impl Channels {
+    pub fn logical(&self, i: u16) -> Option<u16> {
+        if self.config.contains_key(&i) {
+            self.selected.get(&i).copied()
+        } else {
+            Some(i)
+        }
+    }
+    pub fn physical(&self, i: u16, frame: &Frame) -> u16 {
+        if !self.config.contains_key(&i) {
+            return i;
+        }
+        let hash = frame
+            .src
+            .0
+            .iter()
+            .chain(&frame.dst.0)
+            .fold(0usize, |h, b| h.wrapping_mul(31) ^ usize::from(*b));
+        let members = self.selected.iter().filter(|(_, leader)| **leader == i);
+        let n = members.clone().count();
+        members.map(|(&j, _)| j).nth(hash % n.max(1)).unwrap_or(i)
+    }
+    pub fn invalidate(&mut self, i: u16) {
+        self.received.remove(&i);
+        self.selected.retain(|&k, l| k != i && *l != i);
+    }
+    pub fn receive(&mut self, i: u16, f: &Frame, now: Duration) {
+        let b = &f.payload;
+        if !self.config.contains_key(&i)
+            || f.ethertype != EtherType::Other(0x8809)
+            || !f.vlans.is_empty()
+            || b.len() != 110
+            || b[..2] != [1, 1]
+            || b[42..44] != [3, 16]
+        {
+            return;
+        }
+        if let (Some(a), Some(p)) = (Actor::parse(&b[2..], 1), Actor::parse(&b[22..], 2)) {
+            self.received.insert(i, (a, p, now));
+        }
+    }
+    pub fn tick(&mut self, ctx: &mut NetCtx, ports: &[SwitchPort]) -> bool {
+        let now = ctx.now().as_duration();
+        self.received.retain(|&i, (_, _, at)| {
+            now.saturating_sub(*at) < Duration::from_secs(3) && ports[i as usize].is_forwarding()
+        });
+        let mut groups = BTreeMap::new();
+        let mut next = BTreeMap::new();
+        for (&i, &(key, active)) in &self.config {
+            let p = &ports[i as usize];
+            if !p.is_forwarding() || ctx.link_on_port(i).is_none() {
+                continue;
+            }
+            let system = ports[0].mac.0;
+            let (peer, echo, _) = self.received.get(&i).copied().unwrap_or_default();
+            if !active && peer.state & 1 == 0 {
+                continue;
+            }
+            let mut actor = Actor {
+                system,
+                key,
+                port: i + 1,
+                state: 6 | u8::from(active),
+            };
+            if peer.state & 4 != 0
+                && peer.system != system
+                && peer.port != 0
+                && peer.key != 0
+                && echo.system == system
+                && echo.port == i + 1
+                && echo.key == key
+            {
+                let (leader, remote, remote_key) =
+                    *groups.entry(key).or_insert((i, peer.system, peer.key));
+                let first = &ports[leader as usize];
+                if peer.system == remote
+                    && peer.key == remote_key
+                    && first.mode == p.mode
+                    && first.bandwidth_bps == p.bandwidth_bps
+                    && ctx.link_bandwidth(i) == ctx.link_bandwidth(leader)
+                {
+                    actor.state |= 8;
+                    if peer.state & 8 != 0 {
+                        actor.state |= 48;
+                        next.insert(i, leader);
+                    }
+                }
+            }
+            let mut data = vec![0; 110];
+            data[..2].copy_from_slice(&[1, 1]);
+            actor.write(&mut data[2..], 1);
+            peer.write(&mut data[22..], 2);
+            data[42..44].copy_from_slice(&[3, 16]);
+            ctx.transmit(i, Frame::new(GROUP, p.mac, EtherType::Other(0x8809), data));
+        }
+        let changed = next != self.selected;
+        self.selected = next;
+        changed
+    }
+}

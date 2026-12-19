@@ -1,8 +1,7 @@
 //! Layer-2 switch device model (Catalyst-style).
 //!
 //! Provides FastEthernet access ports plus optional GigabitEthernet
-//! uplinks, VLAN database, MAC learning, and trunking. Management IP
-//! (SVI) is not yet implemented.
+//! uplinks, VLAN database, MAC learning, and trunking. Multilayer profiles attach an IPv4 stack to VLAN interfaces.
 
 use std::any::Any;
 
@@ -76,6 +75,25 @@ impl Switch {
         }
     }
 
+    pub fn ping(
+        &mut self,
+        ctx: &mut NetCtx,
+        dst: std::net::Ipv4Addr,
+    ) -> Result<u32, crate::ip_stack::SendError> {
+        self.kernel.sync_svis(ctx);
+        self.kernel
+            .svis
+            .as_mut()
+            .ok_or(crate::ip_stack::SendError::NoRoute)?
+            .stack
+            .ios_ping(ctx, dst)
+    }
+    pub fn enable_multilayer(&mut self) {
+        self.kernel.svis = Some(Box::new(crate::svi::Svis::new(
+            self.name.clone(),
+            crate::interface_mac(self.node, 0),
+        )));
+    }
     /// Generates the running configuration as IOS lines.
     pub fn running_config(&self) -> Vec<String> {
         let mut lines = Vec::new();
@@ -84,6 +102,13 @@ impl Switch {
             lines.push(format!("enable secret {secret}"));
         } else if let Some(pw) = &self.enable_password {
             lines.push(format!("enable password {pw}"));
+        }
+        let tree = &self.kernel.tree;
+        if tree.mode() != "stp" {
+            lines.push(format!("spanning-tree mode {}", tree.mode()));
+        }
+        for (v, p) in &tree.priorities {
+            lines.push(format!("spanning-tree vlan {v} priority {p}"));
         }
         if self.kernel.tree.priority != 32768 {
             lines.push(format!(
@@ -98,7 +123,34 @@ impl Switch {
                 lines.push("exit".into());
             }
         }
+        for (&i, &(key, active)) in &self.kernel.channels.config {
+            lines.extend([
+                format!("interface {}", self.kernel.ports[i as usize].name),
+                format!(
+                    " channel-group {key} mode {}",
+                    if active { "active" } else { "passive" }
+                ),
+                "exit".into(),
+            ]);
+        }
+        if let Some(s) = &self.kernel.svis {
+            s.config(&mut lines);
+        }
+        let policy = &self.kernel.snooping;
+        if policy.enabled {
+            lines.push("ip dhcp snooping".into());
+        }
+        for v in &policy.vlans {
+            lines.push(format!("ip dhcp snooping vlan {v}"));
+        }
         for p in &self.kernel.ports {
+            if policy.trusted.contains(&p.index) {
+                lines.extend([
+                    format!("interface {}", p.name),
+                    " ip dhcp snooping trust".into(),
+                    "exit".into(),
+                ]);
+            }
             let plines = p.config_lines();
             if !plines.is_empty() {
                 lines.extend(plines);
@@ -126,7 +178,12 @@ impl Switch {
         let fresh = Switch::new(self.node, name, fast, gigs);
         let mut tree = std::mem::take(&mut self.kernel.tree);
         tree.reset();
+        let pending = self.kernel.svis.as_ref().map(|s| s.stack.rip_pending);
         self.kernel = fresh.kernel;
+        if let Some(pending) = pending {
+            self.enable_multilayer();
+            self.kernel.svis.as_mut().unwrap().stack.rip_pending = pending;
+        }
         self.kernel.tree = tree;
         self.enable_secret = None;
         self.enable_password = None;
@@ -138,6 +195,7 @@ impl Device for Switch {
         true
     }
     fn bridge_link(&mut self, ctx: &mut NetCtx, port: u16, connected: bool) {
+        self.kernel.channels.invalidate(port);
         self.kernel.tree.change(ctx, port, connected);
         self.kernel.topology_change();
     }
@@ -173,13 +231,26 @@ impl Device for Switch {
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
         match timer.kind {
             crate::stp::TICK => {
-                if self.kernel.tree.tick(ctx, &self.kernel.ports) {
+                if self.kernel.channels.tick(ctx, &self.kernel.ports) {
+                    self.kernel.topology_change();
+                    for &i in self.kernel.channels.config.keys() {
+                        if self.kernel.channels.logical(i) != Some(i) {
+                            self.kernel.tree.invalidate(i);
+                        }
+                    }
+                }
+                if self.kernel.tree.tick(
+                    ctx,
+                    &self.kernel.ports,
+                    &self.kernel.vlans,
+                    &self.kernel.channels,
+                ) {
                     self.kernel.topology_change()
                 }
             }
             TIMER_SWITCH_FORWARD => self.kernel.forward_tick(ctx),
             TIMER_MAC_AGING => self.kernel.aging_tick(ctx),
-            _ => {}
+            _ => self.kernel.svi_timer(ctx, timer),
         }
     }
 

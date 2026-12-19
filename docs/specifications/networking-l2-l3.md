@@ -30,9 +30,9 @@ are noted where known.
 * Egress tagging: trunks tag (unless native), access ports strip tags.
 * Store-and-forward switching latency ~3 µs (configurable), modeled with
   device timers so ordering stays deterministic.
-* A single common spanning tree covers all VLANs. Both endpoints on a
+* The default common spanning tree covers all VLANs. Both endpoints on a
   switch-to-switch cable begin blocked. Non-bridge endpoints are immediate
-  edge ports. EtherChannel, shared media and rapid transitions remain open.
+  edge ports. Shared media remain unsupported.
 
 ### Common spanning tree subset
 
@@ -53,12 +53,36 @@ enters listening at 1 s, learning at 16 s and forwarding at 31 s.
 Sund uses two-way configuration traffic every two seconds plus triggered
 updates. A silent peer is held blocked. Message age advances with elapsed
 virtual seconds plus a hop, with a 20-second limit. Physical removal drops
-the adjacency immediately. A remote shutdown can require peer expiry.
+the adjacency immediately. Administrative transitions reset both bridge endpoints.
 Topology changes flush dynamic entries locally and send notifications
 toward the root. The root relays the TC bit down designated paths. This
 subset omits TCN acknowledgment and retransmission, configurable timers,
-shared LANs, rapid handshakes and PVST. A VLAN pruned from the active
-tree can lose connectivity even when an alternate cable permits it.
+and shared LANs. A VLAN pruned from the common tree can lose connectivity.
+
+### Rapid and per-VLAN modes
+
+Rapid mode uses version 2 BPDUs, role bits, proposal and agreement,
+downstream synchronization on root changes and a six-second silence limit.
+Classic peers use the delayed transition. Per-VLAN modes carry an originating
+VLAN in SNAP control frames and tag non-native traffic. Each active VLAN
+has a separate priority vector and forwarding gate. Mixed common/PVST
+boundaries, shared segments and full standards interoperability are untested.
+Topology changes currently flush dynamic learning across all VLANs.
+
+### LACP and DHCP snooping
+
+Active ports initiate one-second LACP exchanges. Passive ports answer an
+active peer. Selection checks echoed actor identity, peer system and key,
+local VLAN mode and speed. Missing information expires after three seconds.
+One representative per group participates in spanning tree and flooding.
+MAC-pair hashing chooses a physical member. The representative retains its
+individual path cost. PAgP and standalone port-channel configuration are open.
+
+On selected VLANs, snooping rejects server replies on untrusted ports and
+checks client Ethernet identity. Requests correlate to trusted ACKs by
+VLAN, client MAC and transaction ID. Pending requests expire after 30
+seconds and bindings expire with the advertised lease. Both tables have a
+4096 entry limit. Option 82, IP source guard and ARP inspection are open.
 
 ## 3. ARP (RFC 826)
 
@@ -109,7 +133,14 @@ tree can lose connectivity even when an alternate cable permits it.
 * Static routes via `ip route` (distance 1), including default routes
   (0.0.0.0/0).
 * Lookup: longest prefix match, then lowest administrative distance.
-  Verified with mixed connected+static tables.
+  Verified with connected, static and RIP routes. RIPv2 sends up to 25
+  entries per UDP/520 response to 224.0.0.9 with TTL 1. The process uses
+  one-second ticks, 30-second periodic updates, triggered changes, poison
+  reverse, a 180-second invalid timer and 120 seconds of withdrawal
+  advertisements. A stable next-hop and port tie break chooses one route
+  per prefix at distance 120. Up to 4096 learned prefixes are retained.
+  Only version 2 multicast responses with zero next-hop fields are supported.
+  Requests, authentication, automatic summarization and ECMP remain open.
 * PCs use a default gateway (static default route).
 
 ## 7. DHCPv4 and DNS applications
@@ -135,6 +166,10 @@ model yet.
   lease time. DISCOVER reserves idempotently, REQUEST commits the binding,
   and RELEASE/DECLINE remove it. Pool generation skips the server's own
   interface addresses in the subnet.
+
+A configured ingress helper sets giaddr and forwards client requests to
+one server by unicast. The server needs a matching pool and a route back.
+The relay checks the server and broadcasts the response on the client LAN.
 
 ### DNS (UDP/53, `A` records)
 
@@ -174,3 +209,42 @@ model yet.
 | Wire formats & checksums | `sund-packet` unit tests |
 | Scheduler ordering/cancel/snapshot | `sund-core` unit tests |
 | Fabric timing/queueing/snapshot/disconnect | `sund-sim` unit tests |
+
+## Multilayer forwarding
+
+The 3560, 3650 and generic L3 switch profiles allocate an IPv4 stack. An SVI
+is operational when administratively enabled, its VLAN exists and at least
+one connected, enabled member forwards that VLAN. State is recomputed on
+local delivery, stack timers and verification. The check uses cable presence
+and local forwarding state. It cannot detect every remote carrier fault.
+
+Ingress VLAN classification, port security, spanning tree and MAC learning
+precede SVI delivery. The stack consumes frames addressed to its local MAC
+and receives a copy of broadcasts and RIP multicast. Locally emitted frames
+return to the VLAN forwarding database, trunk policy and deferred egress
+queue. This supports IPv4 echo, connected and static routes, RIPv2, DHCP
+relay and numbered ACLs. Routed physical ports and IPv6 SVIs remain open.
+
+## IPv6 subset
+
+PC and router stacks support one manual IPv6 address per interface and
+longest-prefix selection among connected networks and static routes via
+on-link next hops. IPv6 forwarding requires its own enable command.
+ICMPv6 uses the IPv6 pseudo-header checksum. Routers decrement hop limits
+and can return time exceeded and destination unreachable messages.
+
+Neighbor solicitation uses solicited-node multicast and Ethernet address
+options. The cache is keyed by interface and IPv6 address. Resolution
+retries at one-second intervals for three attempts. Pending resolution
+holds at most eight packets per neighbor and 128 neighbors. Up to 1024
+learned entries are usable for 30 virtual seconds. Echo probes correlate
+addresses, identifier, sequence and payload and time out after four seconds.
+
+Automatic PC addressing uses router solicitations and solicited advertisements
+on /64 Ethernet LANs. The PC forms a modified EUI-64 address, learns the
+link-local router and refreshes by solicitation. The simulated router sends
+180-second router and valid lifetimes and a 120-second preferred lifetime.
+The client renews after 60 seconds. This subset expects the simulator's
+source link-layer and prefix option layout and one router. It omits DAD,
+full neighbor unreachability detection, unsolicited periodic advertisements,
+extension headers, fragmentation, DHCPv6 and dynamic IPv6 routing.

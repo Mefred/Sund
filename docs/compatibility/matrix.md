@@ -27,19 +27,21 @@ differences are validated by controlled observation where possible (see
 | MAC learning, aging, flooding | ✅ | per-VLAN |
 | VLANs (access + trunk, native) | ✅ | tagged/untagged classification |
 | Common spanning tree | 🔶 | Point-to-point switch links, BPDU exchange, priority and cost, alternate blocking and timed recovery. [Exercise](../../labs/README.md) |
-| RSTP, PVST+, Rapid PVST+ | 📋 | No rapid negotiation or independent per-VLAN elections |
-| EtherChannel | 📋 | |
+| RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. No mixed PVST/common boundary simulation |
+| EtherChannel | 🔶 | LACP active/passive, logical MAC learning, flow distribution and member loss. No PAgP, static bundles or separate interface Port-channel CLI |
 | ARP | ✅ | RFC 826 processing order, hold queue, retransmit |
 | IPv4 forwarding, longest-prefix | ✅ | Connected and static, distance breaks ties |
 | Floating static routes | 🔶 | Directly reachable next hops, administrative failover. No recursive resolution or tracking |
-| Router-on-a-stick | 🔶 | IPv4, ARP, tagged and native Ethernet subinterfaces. No QinQ or switch SVI routing |
+| Router-on-a-stick | 🔶 | IPv4, ARP, tagged and native Ethernet subinterfaces. No QinQ |
 | Port security | 🔶 | Dynamic access port MAC limit, restrict and shutdown, administrative recovery. No sticky MACs |
 | ICMP echo/unreachable/TTL-exceeded | ✅ | correct quoting |
-| IPv6 / ND | 📋 | header format support planned in sund-packet first |
+| IPv6 / ND | 🔶 | PC and router echo, NDP, manual addresses, static routes and solicited SLAAC. No DHCPv6, DAD, OSPFv3 or IPv6 SVIs |
 | TCP/UDP stacks | 🔶 | TCP unimplemented; UDP decode/checksum and service dispatch done |
-| DHCP / DNS | 🔶 | DHCPv4 DORA + server pool, DNS `A`/NXDOMAIN on routers/hosts; no relay, renewal timers, or separate server device |
-| OSPF / EIGRP / RIP / BGP | 📋 | after static-routing maturity |
-| NAT/PAT, ACLs | 📋 | |
+| DHCP / DNS | 🔶 | DHCPv4 DORA + server pool, DNS `A`/NXDOMAIN on routers/hosts; one DHCP helper per ingress, VLAN snooping with trusted ports, positive DNS cache. No automatic renewal |
+| RIPv2 | 🔶 | Multicast responses, poison reverse, timeout and triggered updates. No ECMP or authentication |
+| OSPF / EIGRP / BGP | 📋 | No dynamic adjacencies |
+| IPv4 ACLs | 🔶 | Numbered standard and extended lists, inbound and transit outbound, counters |
+| NAT/PAT | 📋 | No translation |
 | Wireless | 📋 | |
 
 ## Devices
@@ -49,7 +51,7 @@ differences are validated by controlled observation where possible (see
 | PC (end host) | ✅ | console with ipconfig/ping/arp |
 | Switch (2960-style L2) | ✅ | 8 FE + 1 GE default, 24 FE + 2 GE available |
 | Router (2911-style) | ✅ | GE + serial ports, static routing |
-| L3 switch | 📋 | |
+| L3 switch | 🔶 | 3560, 3650 and generic profiles with IPv4 SVIs, static routes, RIPv2, ACLs and DHCP relay |
 | Server (HTTP/DHCP/DNS) | 📋 | DHCP/DNS server capability is currently on router IPv4 stacks |
 | Access point / wireless | 📋 | |
 | IoT devices | 📋 | |
@@ -86,7 +88,7 @@ differences are validated by controlled observation where possible (see
 | Feature | Status |
 |---|---|
 | Ping (IOS + Windows presentations) | ✅ |
-| DHCPv4 client/server | ✅ | bounded DORA, lazy lease expiry, no relay/renewal timers |
+| DHCPv4 client/server | ✅ | bounded DORA, lazy lease expiry, relay, no renewal timers |
 | DNS client/server (`A`, NXDOMAIN) | ✅ | UDP/53, static authoritative zone; no recursion |
 | HTTP/FTP/SSH/Telnet | 📋 |
 
@@ -108,7 +110,7 @@ differences are validated by controlled observation where possible (see
 | Validation | Rust tests, build and startup smoke check | [Chromium integration test](../../web/test.cjs) for static and standalone editions |
 
 Both editions support Ethernet rates limited by the selected hardware.
-Serial cabling, cable pinouts, rapid spanning tree and PT activity grading remain unsupported.
+Serial cabling, cable pinouts, PAgP and PT activity grading remain unsupported.
 
 
 ## Hardware scope
@@ -117,5 +119,6 @@ The shared catalog provides wired PCs and laptops, three 2960 layouts, a
 two-port bridge, 24- and 48-port gigabit L2 switches and 1841, 1941, 2811, 2911, 4321 and
 4331 router profiles. Profiles select port layouts and share kernels.
 Router naming uses two-part Ethernet indices even for newer models.
-Wireless, removable modules, multilayer switching and chassis-specific
+Multilayer profiles 16, 17 and 18 provide 24 FastEthernet plus two gigabit ports, 24 gigabit ports and eight gigabit ports respectively.
+Wireless, removable modules, routed physical switch ports and chassis-specific
 operating systems are outside this implementation.

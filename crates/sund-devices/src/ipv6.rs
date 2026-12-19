@@ -1,0 +1,518 @@
+//! IPv6 forwarding, static routes, ICMPv6 and Ethernet neighbor resolution.
+use crate::IpStack;
+use std::{collections::BTreeMap, net::Ipv6Addr as Ip, time::Duration};
+use sund_packet::{
+    EtherType, Frame, MacAddr,
+    ipv6::{Packet, solicited},
+};
+use sund_sim::{LogKind, NetCtx, device::DeviceTimerId};
+
+pub const RESOLVE: u16 = 11;
+pub const TIMEOUT: u16 = 12;
+type Key = (u16, Ip);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Prefix(pub Ip, pub u8);
+impl Prefix {
+    pub fn parse(s: &str) -> Option<Self> {
+        let (addr, len) = s.split_once('/')?;
+        let len = len.parse().ok()?;
+        (len <= 128).then_some(Self(addr.parse().ok()?, len))
+    }
+    pub fn network(self) -> Self {
+        Self(
+            Ip::from(
+                u128::from(self.0) & u128::MAX.checked_shl(128 - u32::from(self.1)).unwrap_or(0),
+            ),
+            self.1,
+        )
+    }
+    pub fn contains(self, ip: Ip) -> bool {
+        self.network() == Self(ip, self.1).network()
+    }
+}
+impl std::fmt::Display for Prefix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.0, self.1)
+    }
+}
+#[derive(Clone, Debug)]
+struct Pending {
+    id: u32,
+    attempt: u8,
+    frames: Vec<Packet>,
+}
+#[derive(Clone, Debug, Default)]
+pub struct V6 {
+    pub auto: bool,
+    discovery: u32,
+    lease: u32,
+    attempts: u8,
+    pub routing: bool,
+    pub addresses: BTreeMap<u16, Prefix>,
+    pub routes: BTreeMap<Prefix, Ip>,
+    pub neighbors: BTreeMap<Key, (MacAddr, Duration)>,
+    pending: BTreeMap<Key, Pending>,
+    serial: u32,
+    probe: Option<(u32, Ip, Ip)>,
+    pub result: Option<bool>,
+}
+impl V6 {
+    fn next_id(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1);
+        self.serial
+    }
+    pub fn set(&mut self, i: u16, prefix: Option<Prefix>) {
+        self.addresses.remove(&i);
+        if let Some(p) = prefix {
+            self.addresses.insert(i, p);
+        }
+        self.neighbors.retain(|&(port, _), _| port != i);
+        self.pending.retain(|&(port, _), _| port != i);
+    }
+    pub fn config(&self, pc: bool) -> Vec<String> {
+        let mut lines = vec![];
+        if pc && self.auto {
+            return vec!["ipconfig /auto6".into()];
+        }
+        if self.routing {
+            lines.push("ipv6 unicast-routing".into());
+        }
+        if pc && let Some(a) = self.addresses.get(&0) {
+            lines.push(format!("ipconfig /ipv6 {a}"));
+        }
+        for (net, via) in &self.routes {
+            lines.push(if pc {
+                format!("ipconfig /gw6 {via}")
+            } else {
+                format!("ipv6 route {net} {via}")
+            });
+        }
+        lines
+    }
+    pub fn connected(&self, s: &IpStack, ip: Ip) -> Option<u16> {
+        if self.auto
+            && ip.is_unicast_link_local()
+            && s.operational(0)
+            && self.addresses.contains_key(&0)
+        {
+            return Some(0);
+        }
+        self.addresses
+            .iter()
+            .filter(|(p, a)| s.operational(**p) && a.contains(ip))
+            .max_by_key(|(_, a)| a.1)
+            .map(|(&p, _)| p)
+    }
+    pub fn lookup(&self, s: &IpStack, dst: Ip) -> Option<Key> {
+        let direct = self.connected(s, dst);
+        let best = self
+            .routes
+            .iter()
+            .filter(|(a, _)| a.contains(dst))
+            .filter_map(|(a, &gw)| Some((a.1, self.connected(s, gw)?, gw)))
+            .max();
+        if let Some((len, i, gw)) = best
+            && direct.is_none_or(|p| self.addresses[&p].1 < len)
+        {
+            return Some((i, gw));
+        }
+        direct.map(|p| (p, dst))
+    }
+    fn emit(s: &mut IpStack, c: &mut NetCtx, i: u16, mac: MacAddr, p: Packet) {
+        if let Ok(data) = p.encode() {
+            let src = s.interface(i).unwrap().mac;
+            s.emit(c, i, Frame::new(mac, src, EtherType::Ipv6, data));
+        }
+    }
+    fn send(&mut self, s: &mut IpStack, c: &mut NetCtx, p: Packet) {
+        let Some(key) = self.lookup(s, p.dst) else {
+            c.log(
+                LogKind::FrameDrop,
+                None,
+                format!("IPv6 no route to {}", p.dst),
+            );
+            return;
+        };
+        let now = c.now().as_duration();
+        if let Some(&(mac, until)) = self.neighbors.get(&key)
+            && until > now
+        {
+            Self::emit(s, c, key.0, mac, p);
+            return;
+        }
+        if let Some(q) = self.pending.get_mut(&key) {
+            if q.frames.len() < 8 {
+                q.frames.push(p);
+            }
+            return;
+        }
+        if self.pending.len() >= 128 {
+            c.log(LogKind::FrameDrop, None, "NDP pending limit");
+            return;
+        }
+        let id = self.next_id();
+        self.pending.insert(
+            key,
+            Pending {
+                id,
+                attempt: 0,
+                frames: vec![p],
+            },
+        );
+        self.solicit(s, c, key);
+    }
+    fn solicit(&mut self, s: &mut IpStack, c: &mut NetCtx, key: Key) {
+        let (port, target) = key;
+        if !s.operational(port) || self.pending[&key].attempt >= 3 {
+            self.pending.remove(&key);
+            c.log(
+                LogKind::FrameDrop,
+                Some(port),
+                format!("NDP resolution failed for {target}"),
+            );
+            return;
+        }
+        let q = self.pending.get_mut(&key).unwrap();
+        q.attempt += 1;
+        let mut body = vec![0; 4];
+        body.extend(target.octets());
+        body.extend([1, 1]);
+        body.extend(s.interface(port).unwrap().mac.0);
+        let (dst, mac) = solicited(target);
+        Self::emit(
+            s,
+            c,
+            port,
+            mac,
+            Packet::icmp(self.addresses[&port].0, dst, 255, 135, &body),
+        );
+        c.schedule_timer(Duration::from_secs(1), DeviceTimerId::new(RESOLVE, q.id));
+    }
+    fn learn(&mut self, s: &mut IpStack, c: &mut NetCtx, key: Key, mac: MacAddr) {
+        let now = c.now().as_duration();
+        self.neighbors.retain(|_, (_, until)| *until > now);
+        if self.neighbors.len() >= 1024 {
+            self.neighbors.pop_first();
+        }
+        self.neighbors
+            .insert(key, (mac, now + Duration::from_secs(30)));
+        if let Some(q) = self.pending.remove(&key) {
+            for p in q.frames {
+                Self::emit(s, c, key.0, mac, p);
+            }
+        }
+    }
+    fn receive(&mut self, s: &mut IpStack, c: &mut NetCtx, i: u16, f: &Frame) {
+        let Ok(mut p) = Packet::decode(&f.payload) else {
+            return;
+        };
+        let mac = s.interface(i).unwrap().mac;
+        if p.src.is_multicast() || p.src.is_unspecified() || p.hops == 0 || !f.src.is_unicast() {
+            return;
+        }
+        if p.next == 58 && !p.valid_icmp() {
+            c.log(LogKind::FrameDrop, Some(i), "Invalid ICMPv6 checksum");
+            return;
+        }
+        if p.next == 58 && matches!(p.data[0], 133 | 134) {
+            self.discovery_message(s, c, i, f, &p);
+            return;
+        }
+        let Some(&Prefix(local, _)) = self.addresses.get(&i) else {
+            return;
+        };
+        if p.next == 58 && matches!(p.data[0], 135 | 136) {
+            if p.hops != 255
+                || p.data[1] != 0
+                || p.data.len() != 32
+                || p.data[25] != 1
+                || p.data[26..32] != f.src.0
+            {
+                return;
+            }
+            let target = Ip::from(<[u8; 16]>::try_from(&p.data[8..24]).unwrap());
+            if p.data[0] == 135
+                && (target == local || target == link_local(mac))
+                && p.data[24] == 1
+                && (p.dst, f.dst) == solicited(target)
+            {
+                self.learn(s, c, (i, p.src), f.src);
+                let mut body = vec![if self.routing { 224 } else { 96 }, 0, 0, 0];
+                body.extend(target.octets());
+                body.extend([2, 1]);
+                body.extend(mac.0);
+                Self::emit(s, c, i, f.src, Packet::icmp(target, p.src, 255, 136, &body));
+            } else if p.data[0] == 136
+                && p.data[24] == 2
+                && p.data[4] & 64 != 0
+                && target == p.src
+                && p.dst == local
+                && f.dst == mac
+                && self.pending.contains_key(&(i, target))
+            {
+                self.learn(s, c, (i, target), f.src);
+            }
+            return;
+        }
+        if f.dst != mac || p.dst.is_multicast() {
+            return;
+        }
+        let ours = self
+            .addresses
+            .iter()
+            .any(|(&port, a)| a.0 == p.dst && s.operational(port));
+        if ours {
+            if p.next != 58 || p.data[1] != 0 {
+                return;
+            }
+            match p.data[0] {
+                128 => self.send(s, c, Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..])),
+                129 => {
+                    let id = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
+                    if self.probe == Some((id, p.dst, p.src)) && &p.data[8..] == b"Sund" {
+                        self.result = Some(true);
+                        self.probe = None;
+                    }
+                }
+                _ => {}
+            }
+        } else if self.routing && !p.dst.is_unicast_link_local() && !p.src.is_unicast_link_local() {
+            if p.hops <= 1 || self.lookup(s, p.dst).is_none() {
+                if p.next != 58 || p.data[0] >= 128 {
+                    let mut quote = vec![0; 4];
+                    quote.extend(f.payload.iter().take(1232));
+                    self.send(
+                        s,
+                        c,
+                        Packet::icmp(local, p.src, 64, if p.hops <= 1 { 3 } else { 1 }, &quote),
+                    );
+                }
+                return;
+            }
+            p.hops -= 1;
+            self.send(s, c, p);
+        }
+    }
+    pub fn start(&mut self, s: &mut IpStack, c: &mut NetCtx, dst: Ip) -> Result<(), &'static str> {
+        if dst.is_multicast() || dst.is_unspecified() {
+            return Err("Expected a unicast address");
+        }
+        let (i, _) = self.lookup(s, dst).ok_or("No IPv6 route")?;
+        let src = self.addresses[&i].0;
+        let id = self.next_id();
+        self.result = None;
+        self.probe = Some((id, src, dst));
+        let mut body = id.to_be_bytes().to_vec();
+        body.extend(b"Sund");
+        self.send(s, c, Packet::icmp(src, dst, 64, 128, &body));
+        c.schedule_timer(Duration::from_secs(4), DeviceTimerId::new(TIMEOUT, id));
+        Ok(())
+    }
+}
+impl IpStack {
+    pub fn with_v6<T>(&mut self, f: impl FnOnce(&mut V6, &mut IpStack) -> T) -> T {
+        let mut state = self.v6.take().unwrap_or_default();
+        let out = f(&mut state, self);
+        self.v6 = Some(state);
+        out
+    }
+    pub(crate) fn receive_v6(&mut self, c: &mut NetCtx, i: u16, f: &Frame) {
+        if self.v6.is_some() {
+            self.with_v6(|v, s| v.receive(s, c, i, f));
+        }
+    }
+    pub(crate) fn timer_v6(&mut self, c: &mut NetCtx, t: DeviceTimerId) {
+        if self.v6.is_none() {
+            return;
+        }
+        self.with_v6(|v, s| match t.kind {
+            DISCOVER if v.auto && v.discovery == t.aux => v.discover(s, c),
+            EXPIRE if v.auto && v.lease == t.aux => {
+                v.set(0, None);
+                v.routes.clear();
+                v.restart(c, 0);
+                c.log(LogKind::Info, Some(0), "SLAAC lifetime expired");
+            }
+            RESOLVE => {
+                if let Some((&key, _)) = v.pending.iter().find(|(_, q)| q.id == t.aux) {
+                    v.solicit(s, c, key);
+                }
+            }
+            TIMEOUT if v.probe.is_some_and(|p| p.0 == t.aux) => {
+                v.probe = None;
+                v.result = Some(false);
+            }
+            _ => {}
+        })
+    }
+}
+
+/// Synchronous probe driver shared by CLI and grading. The virtual timers and
+/// packets are the same as in a manually stepped network.
+pub fn ping(
+    net: &mut sund_sim::Network,
+    node: sund_core::NodeId,
+    ip: Ip,
+    count: u8,
+) -> Result<u8, &'static str> {
+    fn endpoint(d: &mut dyn sund_sim::device::Device) -> Option<&mut IpStack> {
+        if d.as_any().is::<crate::Pc>() {
+            return Some(&mut d.as_any_mut().downcast_mut::<crate::Pc>()?.stack);
+        }
+        Some(&mut d.as_any_mut().downcast_mut::<crate::Router>()?.stack)
+    }
+    let mut received = 0;
+    for _ in 0..count {
+        net.act_on_device(node, |d, c| {
+            endpoint(d)
+                .ok_or("IPv6 unavailable")?
+                .with_v6(|v, s| v.start(s, c, ip))
+        })
+        .ok_or("Missing node")??;
+        if !net.run_until_done(100_000, |n| {
+            n.device_as::<crate::Pc>(node)
+                .map(|p| &p.stack)
+                .or_else(|| n.device_as::<crate::Router>(node).map(|r| &r.stack))
+                .and_then(|s| s.v6.as_ref()?.result)
+                .is_some()
+        }) {
+            return Err("IPv6 probe budget exceeded");
+        }
+        if net.act_on_device(node, |d, _| endpoint(d)?.v6.as_ref()?.result) == Some(Some(true)) {
+            received += 1;
+        }
+    }
+    Ok(received)
+}
+pub const DISCOVER: u16 = 13;
+pub const EXPIRE: u16 = 14;
+const ALL_ROUTERS: Ip = Ip::new(0xff02, 0, 0, 0, 0, 0, 0, 2);
+const ROUTER_MAC: MacAddr = MacAddr([51, 51, 0, 0, 0, 2]);
+fn eui64(mac: MacAddr) -> u128 {
+    let [a, b, c, d, e, f] = mac.0;
+    u64::from_be_bytes([a ^ 2, b, c, 255, 254, d, e, f]).into()
+}
+fn link_local(mac: MacAddr) -> Ip {
+    Ip::from((0xfe80u128 << 112) | eui64(mac))
+}
+impl V6 {
+    pub fn autoconfigure(&mut self, c: &mut NetCtx) {
+        self.set(0, None);
+        self.routes.clear();
+        self.auto = true;
+        self.restart(c, 0);
+    }
+    fn restart(&mut self, c: &mut NetCtx, delay: u64) {
+        self.discovery = self.next_id();
+        self.attempts = 0;
+        c.schedule_timer(
+            Duration::from_secs(delay),
+            DeviceTimerId::new(DISCOVER, self.discovery),
+        );
+    }
+    fn discover(&mut self, s: &mut IpStack, c: &mut NetCtx) {
+        let Some(iface) = s.interface(0) else { return };
+        let mut body = vec![0, 0, 0, 0, 1, 1];
+        body.extend(iface.mac.0);
+        Self::emit(
+            s,
+            c,
+            0,
+            ROUTER_MAC,
+            Packet::icmp(link_local(iface.mac), ALL_ROUTERS, 255, 133, &body),
+        );
+        self.attempts += 1;
+        if self.attempts < 3 {
+            c.schedule_timer(
+                Duration::from_secs(4),
+                DeviceTimerId::new(DISCOVER, self.discovery),
+            );
+        }
+    }
+    fn discovery_message(
+        &mut self,
+        s: &mut IpStack,
+        c: &mut NetCtx,
+        i: u16,
+        f: &Frame,
+        p: &Packet,
+    ) {
+        let mac = s.interface(i).unwrap().mac;
+        if p.hops != 255 || p.data[1] != 0 || !p.src.is_unicast_link_local() {
+            return;
+        }
+        if p.data[0] == 133
+            && self.routing
+            && p.dst == ALL_ROUTERS
+            && f.dst == ROUTER_MAC
+            && p.data.len() == 16
+            && p.data[8..10] == [1, 1]
+            && p.data[10..] == f.src.0
+        {
+            let Some(a) = self
+                .addresses
+                .get(&i)
+                .filter(|a| a.1 == 64 && !a.0.is_unicast_link_local())
+            else {
+                return;
+            };
+            // RA fixed fields, source link-layer address, autonomous on-link prefix.
+            let mut body = vec![64, 0, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+            body.extend(mac.0);
+            body.extend([3, 4, 64, 192]);
+            body.extend(180u32.to_be_bytes());
+            body.extend(120u32.to_be_bytes());
+            body.extend([0; 4]);
+            body.extend(a.network().0.octets());
+            Self::emit(
+                s,
+                c,
+                i,
+                f.src,
+                Packet::icmp(link_local(mac), p.src, 255, 134, &body),
+            );
+        } else if self.auto
+            && p.data[0] == 134
+            && i == 0
+            && p.dst == link_local(mac)
+            && f.dst == mac
+            && p.data.len() == 56
+            && p.data[16..18] == [1, 1]
+            && p.data[18..24] == f.src.0
+            && p.data[24..27] == [3, 4, 64]
+            && p.data[27] & 192 == 192
+        {
+            let prefix = Ip::from(<[u8; 16]>::try_from(&p.data[40..56]).unwrap());
+            let router = u16::from_be_bytes([p.data[6], p.data[7]]);
+            let valid = u32::from_be_bytes(p.data[28..32].try_into().unwrap());
+            let preferred = u32::from_be_bytes(p.data[32..36].try_into().unwrap());
+            if prefix.is_multicast()
+                || prefix.is_unicast_link_local()
+                || prefix.is_unspecified()
+                || preferred > valid
+                || preferred == 0
+                || router == 0
+            {
+                return;
+            }
+            let addr = Ip::from(u128::from(Prefix(prefix, 64).network().0) | eui64(mac));
+            if self.addresses.get(&0) != Some(&Prefix(addr, 64)) {
+                self.set(0, Some(Prefix(addr, 64)));
+            }
+            self.routes.insert(Prefix(Ip::UNSPECIFIED, 0), p.src);
+            self.learn(s, c, (0, p.src), f.src);
+            let lifetime = u64::from(valid.min(router.into()));
+            self.lease = self.next_id();
+            c.schedule_timer(
+                Duration::from_secs(lifetime),
+                DeviceTimerId::new(EXPIRE, self.lease),
+            );
+            self.restart(c, (lifetime.min(preferred.into()) / 2).max(1));
+            c.log(
+                LogKind::Info,
+                Some(i),
+                format!("SLAAC assigned {addr}/64 via {}", p.src),
+            );
+        }
+    }
+}

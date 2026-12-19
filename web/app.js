@@ -137,6 +137,7 @@ worker.onmessage = ({ data: r }) => {
     "demo",
     "triangle",
     "access",
+    "relay",
   ].includes(q.op);
   if (loading) {
     panel("terminal");
@@ -865,8 +866,8 @@ function trace() {
     .map((e, i) =>
       f === "All events" ||
       e.kind === f ||
-      (["STP", "ACL"].includes(f) && e.text.startsWith(f)) ||
-      (e.flight && e.text.toUpperCase().includes(f))
+      (["STP", "ACL", "RIP"].includes(f) && e.text.startsWith(f)) ||
+      (e.flight && e.text.toUpperCase().includes(f.toUpperCase()))
         ? '<button class="row" data-event="' +
           i +
           '"><span>' +

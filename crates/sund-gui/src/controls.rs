@@ -268,12 +268,18 @@ impl SundApp {
                 }),
             );
         if self.studio.doc.nodes.is_empty() {
-            col=col.child(self.tool_button(cx,"ACL lab",|a,c|{
-                match Studio::access_lab(){Ok(s)=>a.replace(s),Err(e)=>a.notice(e)}
+            col = col.child(self.tool_button(cx, "ACL lab", |a, c| {
+                match Studio::access_lab() {
+                    Ok(s) => a.replace(s),
+                    Err(e) => a.notice(e),
+                }
                 c.notify()
             }));
-            col=col.child(self.tool_button(cx,"DHCP lab",|a,c|{
-                match Studio::relay_lab(){Ok(s)=>a.replace(s),Err(e)=>a.notice(e)}
+            col = col.child(self.tool_button(cx, "DHCP lab", |a, c| {
+                match Studio::relay_lab() {
+                    Ok(s) => a.replace(s),
+                    Err(e) => a.notice(e),
+                }
                 c.notify()
             }));
             col = col.child(self.tool_button(cx, "STP lab", |a, c| {
@@ -393,7 +399,8 @@ impl SundApp {
                             .unwrap();
                         let label = self
                             .studio
-                            .tree_label(id, i as u16).or_else(||self.studio.acl_label(id,i as u16))
+                            .tree_label(id, i as u16)
+                            .or_else(|| self.studio.acl_label(id, i as u16))
                             .unwrap_or_else(|| format!("{:?}", device.port_state(i as u16)));
                         panel = panel.child(self.tool_button(
                             cx,

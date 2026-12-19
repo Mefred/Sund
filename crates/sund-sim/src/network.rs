@@ -236,6 +236,23 @@ impl Network {
         Ok(id)
     }
 
+    /// Reinitialize both bridge endpoints after a carrier transition. Keep
+    /// the cable present so the disabled peer cannot become an edge port.
+    pub fn reset_bridge_link(&mut self, node: NodeId, port: u16) {
+        let Some(id) = self.link_on_port(node, port) else {
+            return;
+        };
+        let Some(index) = crate::link::locate(&self.links, id) else {
+            return;
+        };
+        let link = &self.links[index];
+        self.bridge_change(
+            (NodeId(link.a.0), link.a.1),
+            (NodeId(link.b.0), link.b.1),
+            true,
+        );
+    }
+
     fn bridge_change(&mut self, a: (NodeId, u16), b: (NodeId, u16), connected: bool) {
         if self.nodes[a.0.0 as usize].is_bridge() && self.nodes[b.0.0 as usize].is_bridge() {
             for (id, p) in [a, b] {
@@ -551,6 +568,27 @@ impl Network {
             return;
         }
 
+        // A BPDU queued just before shutdown must not restore a lost adjacency.
+        if let Some(index) = crate::link::locate(&self.links, link) {
+            let cable = &self.links[index];
+            if let Some(end) = cable.end_index(port.node(), port.port()) {
+                let (source, tx) = cable.far_end(end);
+                if self.nodes[source as usize].port_state(tx) == PortState::AdminDown
+                    || self.nodes[node_idx].port_state(port.port()) == PortState::AdminDown
+                {
+                    self.stats.frames_dropped += 1;
+                    self.log.push(LogEntry {
+                        flight: None,
+                        time: self.scheduler.now(),
+                        kind: LogKind::FrameDrop,
+                        node: Some(NodeId(port.node())),
+                        port: Some(port.port()),
+                        text: "carrier down during delivery".into(),
+                    });
+                    return;
+                }
+            }
+        }
         self.stats.frames_rx += 1;
         self.stats.bytes_rx += frame.wire_len() as u64;
         self.log.push(LogEntry {
@@ -819,7 +857,8 @@ pub(crate) fn start_tx(
                     if let Ok(udp) = sund_packet::udp::UdpDatagram::decode(&ip.payload) {
                         let service = match (udp.src_port, udp.dst_port) {
                             (53, _) | (_, 53) => "DNS",
-                            (67, 68) | (68, 67) => "DHCP",
+                            (67, 68) | (68, 67) | (67, 67) => "DHCP",
+                            (520, 520) => "RIP",
                             _ => "",
                         };
                         summary

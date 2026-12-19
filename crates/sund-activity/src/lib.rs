@@ -10,9 +10,26 @@ mod services;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Task {
- DhcpLease{device:String,server:Ipv4Addr,gateway:Ipv4Addr},
- DnsAnswer{device:String,name:String,address:Ipv4Addr},
- AclDeny{device:String,list:u16,from:String,to:Ipv4Addr},
+    Ipv6Echo {
+        device: String,
+        to: std::net::Ipv6Addr,
+    },
+    DhcpLease {
+        device: String,
+        server: Ipv4Addr,
+        gateway: Ipv4Addr,
+    },
+    DnsAnswer {
+        device: String,
+        name: String,
+        address: Ipv4Addr,
+    },
+    AclDeny {
+        device: String,
+        list: u16,
+        from: String,
+        to: Ipv4Addr,
+    },
     StpRoot {
         device: String,
     },
@@ -76,9 +93,35 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
     let mut results = Vec::new();
     for task in tasks {
         let result = match task {
-            Task::DhcpLease{device,server,gateway}=>services::lease(net,device,*server,*gateway),
-            Task::DnsAnswer{device,name,address}=>services::dns(net,device,name,*address),
-            Task::AclDeny{device,list,from,to}=>acl_probe(net,device,*list,from,*to),
+            Task::Ipv6Echo { device, to } => {
+                let result = net
+                    .node_by_name(device)
+                    .ok_or("Unknown device")
+                    .and_then(|n| sund_devices::ipv6::ping(net, n, *to, 4));
+                TaskResult {
+                    passed: result == Ok(4),
+                    detail: match result {
+                        Ok(n) => format!("{device} reached {to} on {n}/4 ICMPv6 probes"),
+                        Err(e) => e.to_owned(),
+                    },
+                }
+            }
+            Task::DhcpLease {
+                device,
+                server,
+                gateway,
+            } => services::lease(net, device, *server, *gateway),
+            Task::DnsAnswer {
+                device,
+                name,
+                address,
+            } => services::dns(net, device, name, *address),
+            Task::AclDeny {
+                device,
+                list,
+                from,
+                to,
+            } => acl_probe(net, device, *list, from, *to),
             Task::StpRoot { device } => {
                 let tree = net
                     .node_by_name(device)
@@ -365,7 +408,9 @@ impl Activity {
                 return Err("A prerequisite must be an earlier objective");
             }
             match &o.check {
-                Task::AclDeny{list,..}=>{sund_devices::acl::extended(*list)?;}
+                Task::AclDeny { list, .. } => {
+                    sund_devices::acl::extended(*list)?;
+                }
                 Task::Connectivity {
                     min_success_pct, ..
                 } if !(1..=100).contains(min_success_pct) => {
@@ -395,8 +440,20 @@ impl Activity {
         let mut trial = net.fork();
         if trial.devices().any(|(_, d)| {
             d.as_any()
-                .downcast_ref::<sund_devices::Switch>()
-                .is_some_and(|s| !s.kernel.tree.ports.is_empty())
+                .downcast_ref::<Pc>()
+                .is_some_and(|p| p.stack.v6.as_ref().is_some_and(|v| v.auto))
+                || d.as_any()
+                    .downcast_ref::<sund_devices::Switch>()
+                    .is_some_and(|s| {
+                        !s.kernel.tree.ports.is_empty()
+                            || s.kernel
+                                .svis
+                                .as_ref()
+                                .is_some_and(|s| s.stack.rip.is_some())
+                    })
+                || d.as_any()
+                    .downcast_ref::<sund_devices::Router>()
+                    .is_some_and(|r| r.stack.rip.is_some())
         }) && !trial.run_bounded(std::time::Duration::from_secs(60), 100_000)
         {
             return Err("Activity exceeded the convergence event budget");
@@ -440,23 +497,62 @@ impl Activity {
     }
 }
 
-fn acl_probe(net:&mut Network,device:&str,list:u16,from:&str,to:Ipv4Addr)->TaskResult{
- use sund_devices::{acl::DenyProbe,Router};
- let mut probe=||->Option<(u32,u32,u32)>{
- let router=net.node_by_name(device)?;
- let node=net.node_by_name(from)?;
- let src=net.device_as::<Pc>(node)?.stack.interface(0)?.ip?;
- net.device_as::<Router>(router)?.stack.filters.as_ref()?.lists.get(&list)?;
- let session=net.act_on_device(node,|d,ctx|d.as_any_mut().downcast_mut::<Pc>()?.ping(ctx,to).ok())??;
- net.device_as_mut::<Router>(router)?.stack.filters.as_mut()?.probe=Some(DenyProbe{src,dst:to,session:session as u16,list,hits:0});
- let done=net.run_until_done(100_000,|n|n.device_as::<Pc>(node).is_some_and(|p|!p.stack.ping_sessions.iter().any(|s|s.id==session)));
- let hits=net.device_as_mut::<Router>(router)?.stack.filters.as_mut()?.probe.take()?.hits;
- if !done{return None}
- let outcome=net.device_as::<Pc>(node)?.stack.last_outcome_for(to)?;
- Some((hits,outcome.sent,outcome.received))
- };
- match probe(){
- Some((hits,sent,received))=>TaskResult{passed:sent>0 && hits==sent && received==0,detail:format!("{device} ACL {list} explicitly denied {hits}/{sent} echo requests from {from} to {to}, {received} replies")},
- None=>TaskResult{passed:false,detail:format!("Cannot verify {device} ACL {list} for {from} to {to}. Check the list, source IP and probe budget.")}
- }
+fn acl_probe(net: &mut Network, device: &str, list: u16, from: &str, to: Ipv4Addr) -> TaskResult {
+    use sund_devices::{Router, acl::DenyProbe};
+    let mut probe = || -> Option<(u32, u32, u32)> {
+        let router = net.node_by_name(device)?;
+        let node = net.node_by_name(from)?;
+        let src = net.device_as::<Pc>(node)?.stack.interface(0)?.ip?;
+        net.device_as::<Router>(router)?
+            .stack
+            .filters
+            .as_ref()?
+            .lists
+            .get(&list)?;
+        let session = net.act_on_device(node, |d, ctx| {
+            d.as_any_mut().downcast_mut::<Pc>()?.ping(ctx, to).ok()
+        })??;
+        net.device_as_mut::<Router>(router)?
+            .stack
+            .filters
+            .as_mut()?
+            .probe = Some(DenyProbe {
+            src,
+            dst: to,
+            session: session as u16,
+            list,
+            hits: 0,
+        });
+        let done = net.run_until_done(100_000, |n| {
+            n.device_as::<Pc>(node)
+                .is_some_and(|p| !p.stack.ping_sessions.iter().any(|s| s.id == session))
+        });
+        let hits = net
+            .device_as_mut::<Router>(router)?
+            .stack
+            .filters
+            .as_mut()?
+            .probe
+            .take()?
+            .hits;
+        if !done {
+            return None;
+        }
+        let outcome = net.device_as::<Pc>(node)?.stack.last_outcome_for(to)?;
+        Some((hits, outcome.sent, outcome.received))
+    };
+    match probe() {
+        Some((hits, sent, received)) => TaskResult {
+            passed: sent > 0 && hits == sent && received == 0,
+            detail: format!(
+                "{device} ACL {list} explicitly denied {hits}/{sent} echo requests from {from} to {to}, {received} replies"
+            ),
+        },
+        None => TaskResult {
+            passed: false,
+            detail: format!(
+                "Cannot verify {device} ACL {list} for {from} to {to}. Check the list, source IP and probe budget."
+            ),
+        },
+    }
 }

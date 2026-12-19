@@ -197,6 +197,47 @@ impl Frame {
 
     /// Human-readable summary for event logs.
     pub fn summary(&self) -> String {
+        if self.ethertype == EtherType::Ipv6
+            && let Ok(ip) = crate::ipv6::Packet::decode(&self.payload)
+        {
+            return ip.summary();
+        }
+        let b = &self.payload;
+        if self.dst.0 == [1, 128, 194, 0, 0, 2]
+            && self.ethertype == EtherType::Other(0x8809)
+            && b.len() == 110
+            && b.starts_with(&[1, 1, 1, 20])
+        {
+            return format!(
+                "LACP actor key {} port {} state {:02x}",
+                u16::from_be_bytes([b[12], b[13]]),
+                u16::from_be_bytes([b[16], b[17]]),
+                b[18]
+            );
+        }
+        if self.dst.0 == [1, 0, 12, 204, 204, 205]
+            && matches!(b.len(), 50 | 51)
+            && b.starts_with(&[170, 170, 3, 0, 0, 12, 1, 11])
+        {
+            let v = u16::from_be_bytes([b[b.len() - 2], b[b.len() - 1]]);
+            return format!(
+                "STP BPDU VLAN {v} version {} root {:016x} flags {:02x}",
+                b[10],
+                u64::from_be_bytes(b[13..21].try_into().unwrap()),
+                b[12]
+            );
+        }
+        if self.dst.0 == [1, 128, 194, 0, 0, 0]
+            && b.len() >= 39
+            && b.starts_with(&[66, 66, 3, 0, 0, 2, 2])
+        {
+            return format!(
+                "RSTP BPDU root {:016x} proposal {} agreement {}",
+                u64::from_be_bytes(b[8..16].try_into().unwrap()),
+                b[7] & 2 != 0,
+                b[7] & 64 != 0
+            );
+        }
         if self.dst.0 == [1, 128, 194, 0, 0, 0]
             && self.payload.starts_with(&[66, 66, 3, 0, 0, 0, 128])
         {

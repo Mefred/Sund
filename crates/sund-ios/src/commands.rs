@@ -22,8 +22,10 @@ pub struct ModeTables {
     pub priv_exec: Node,
     pub global_config: Node,
     pub interface_config: Node,
+    pub rip_config: Node,
     pub dhcp_pool_config: Node,
     pub line_config: Node,
+    pub svi_config: Node,
     pub vlan_config: Node,
     pub pc_console: Node,
 }
@@ -71,6 +73,7 @@ pub fn build_tables() -> ModeTables {
     add_router_show(&mut user);
 
     // ---------------- Privileged EXEC ----------------
+    crate::ipv6::show(&mut user);
     let mut priv_ = user.clone();
     priv_.add(&[L("disable")], "Turn off privileged commands", DISABLE);
     priv_.add(
@@ -126,6 +129,48 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- Global configuration ----------------
     let mut global = Node::default();
+    global.add(
+        &[L("router"), L("rip")],
+        "Configure RIP (requires version 2)",
+        RIP,
+    );
+    global.add(&[L("no"), L("router"), L("rip")], "Stop RIP", NO_RIP);
+    let mut rip = Node::default();
+    rip.add(
+        &[L("version"), L("2")],
+        "Enable RIPv2 multicast",
+        RIP_VERSION,
+    );
+    rip.add(
+        &[L("network"), P(ParamKind::Ipv4)],
+        "Enable RIP on a major network",
+        RIP_NET,
+    );
+    rip.add(
+        &[L("no"), L("network"), P(ParamKind::Ipv4)],
+        "Withdraw a major network",
+        NO_RIP_NET,
+    );
+    rip.add(&[L("exit")], "Return to global configuration", EXIT);
+    rip.add(&[L("end")], "Return to privileged EXEC", END);
+    for mode in ["stp", "rstp", "pvst", "rapid-pvst"] {
+        global.add(
+            &[L("spanning-tree"), L("mode"), L(mode)],
+            "Select bridge protocol",
+            TREE_MODE,
+        );
+    }
+    global.add(
+        &[
+            L("spanning-tree"),
+            L("vlan"),
+            P(ParamKind::Number),
+            L("priority"),
+            P(ParamKind::Number),
+        ],
+        "Set PVST bridge priority",
+        TREE_VLAN,
+    );
     global.add(
         &[L("spanning-tree"), L("priority"), P(ParamKind::Number)],
         "Common tree priority (0-61440 in increments of 4096)",
@@ -244,9 +289,43 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- Interface configuration ----------------
     let mut iface = Node::default();
-    iface.add(&[L("ip"),L("helper-address"),P(ParamKind::Ipv4)],"Relay DHCP broadcasts to one server",HELPER);
-    iface.add(&[L("no"),L("ip"),L("helper-address"),P(ParamKind::Ipv4)],"Remove DHCP relay",NO_HELPER);
-    crate::acl::register(&mut global,&mut iface,&mut priv_);
+    crate::ipv6::configure(&mut global, &mut iface);
+    for mode in ["active", "passive"] {
+        iface.add(
+            &[L("channel-group"), P(ParamKind::Number), L("mode"), L(mode)],
+            "Negotiate LACP membership",
+            CHANNEL,
+        );
+    }
+    iface.add(
+        &[L("no"), L("channel-group")],
+        "Remove from aggregate",
+        NO_CHANNEL,
+    );
+    for no in [false, true] {
+        let mut path = vec![];
+        if no {
+            path.push(L("no"));
+        }
+        path.extend([L("ip"), L("dhcp"), L("snooping")]);
+        global.add(&path, "Filter DHCP on selected VLANs", SNOOP);
+        let mut trusted = path.clone();
+        trusted.push(L("trust"));
+        iface.add(&trusted, "Permit DHCP server replies", TRUST);
+        path.extend([L("vlan"), P(ParamKind::Number)]);
+        global.add(&path, "Select snooping VLAN", SNOOP_VLAN);
+    }
+    iface.add(
+        &[L("ip"), L("helper-address"), P(ParamKind::Ipv4)],
+        "Relay DHCP broadcasts to one server",
+        HELPER,
+    );
+    iface.add(
+        &[L("no"), L("ip"), L("helper-address"), P(ParamKind::Ipv4)],
+        "Remove DHCP relay",
+        NO_HELPER,
+    );
+    crate::acl::register(&mut global, &mut iface, &mut priv_);
     iface.add(
         &[L("spanning-tree"), L("cost"), P(ParamKind::Number)],
         "Override STP path cost (1-200000000)",
@@ -452,6 +531,52 @@ pub fn build_tables() -> ModeTables {
     line.add(&[L("exit")], "Return to global configuration", EXIT);
 
     // ---------------- VLAN configuration ----------------
+    global.add(
+        &[L("ip"), L("routing")],
+        "Enable inter-VLAN routing",
+        IP_ROUTING,
+    );
+    global.add(
+        &[L("no"), L("ip"), L("routing")],
+        "Disable inter-VLAN routing",
+        NO_ROUTING,
+    );
+    global.add(
+        &[L("interface"), L("vlan"), P(ParamKind::Number)],
+        "Configure VLAN interface",
+        SVI,
+    );
+    let mut svi = Node::default();
+    crate::acl::bindings(&mut svi);
+    svi.add(
+        &[L("ip"), L("helper-address"), P(ParamKind::Ipv4)],
+        "Relay DHCP to server",
+        HELPER,
+    );
+    svi.add(
+        &[L("no"), L("ip"), L("helper-address"), P(ParamKind::Ipv4)],
+        "Remove DHCP relay",
+        NO_HELPER,
+    );
+    svi.add(
+        &[
+            L("ip"),
+            L("address"),
+            P(ParamKind::Ipv4),
+            P(ParamKind::Mask),
+        ],
+        "Assign IPv4 address",
+        IF_IP_ADDRESS,
+    );
+    svi.add(
+        &[L("no"), L("ip"), L("address")],
+        "Remove IPv4 address",
+        IF_NO_IP_ADDRESS,
+    );
+    svi.add(&[L("shutdown")], "Disable SVI", IF_SHUTDOWN);
+    svi.add(&[L("no"), L("shutdown")], "Enable SVI", IF_NO_SHUTDOWN);
+    svi.add(&[L("exit")], "Global configuration", EXIT);
+    svi.add(&[L("end")], "Privileged EXEC", END);
     let mut vlan = Node::default();
     vlan.add(&[L("name"), P(ParamKind::Word)], "Name the VLAN", VLAN_NAME);
     vlan.add(&[L("end")], "Return to privileged EXEC", END);
@@ -459,8 +584,32 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- PC console ----------------
     let mut pc = Node::default();
-    pc.add(&[L("ipconfig"),L("/displaydns")],"Show live DNS cache and remaining TTL",DISPLAY_DNS);
-    pc.add(&[L("ipconfig"),L("/flushdns")],"Empty the DNS resolver cache",FLUSH_DNS);
+    crate::ipv6::show(&mut pc);
+    pc.add(
+        &[L("ipconfig"), L("/auto6")],
+        "Obtain address via router solicitation",
+        crate::ipv6::AUTO,
+    );
+    pc.add(
+        &[L("ipconfig"), L("/ipv6"), P(ParamKind::Word)],
+        "Configure IPv6 address/prefix",
+        crate::ipv6::ADDR,
+    );
+    pc.add(
+        &[L("ipconfig"), L("/gw6"), P(ParamKind::Ipv6)],
+        "Configure IPv6 gateway",
+        crate::ipv6::GATEWAY,
+    );
+    pc.add(
+        &[L("ipconfig"), L("/displaydns")],
+        "Show live DNS cache and remaining TTL",
+        DISPLAY_DNS,
+    );
+    pc.add(
+        &[L("ipconfig"), L("/flushdns")],
+        "Empty the DNS resolver cache",
+        FLUSH_DNS,
+    );
     pc.add(&[L("ipconfig")], "Show network configuration", IPCONFIG);
     pc.add(
         &[L("ipconfig"), L("/all")],
@@ -533,14 +682,41 @@ pub fn build_tables() -> ModeTables {
         priv_exec: priv_,
         global_config: global,
         interface_config: iface,
+        rip_config: rip,
         dhcp_pool_config: pool,
         line_config: line,
+        svi_config: svi,
         vlan_config: vlan,
         pc_console: pc,
     }
 }
 
 fn add_switch_show(t: &mut Node) {
+    t.add(
+        &[L("show"), L("etherchannel"), L("summary")],
+        "Logical channel membership",
+        SHOW_CHANNEL,
+    );
+    t.add(
+        &[L("show"), L("ip"), L("dhcp"), L("snooping")],
+        "DHCP trust policy and leases",
+        SHOW_SNOOP,
+    );
+    t.add(
+        &[L("show"), L("ip"), L("dhcp"), L("snooping"), L("binding")],
+        "Observed DHCP leases",
+        SHOW_SNOOP,
+    );
+    t.add(
+        &[
+            L("show"),
+            L("spanning-tree"),
+            L("vlan"),
+            Token::Param(ParamKind::Number),
+        ],
+        "Inspect one VLAN instance",
+        SHOW_TREE_VLAN,
+    );
     t.add(
         &[L("show"), L("spanning-tree")],
         "Common tree root, path cost and port roles",
@@ -575,8 +751,17 @@ fn add_switch_show(t: &mut Node) {
 }
 
 fn add_router_show(t: &mut Node) {
+    t.add(
+        &[L("show"), L("ip"), L("protocols")],
+        "RIP timers and configured networks",
+        SHOW_RIP,
+    );
     crate::acl::show(t);
-    t.add(&[L("show"),L("ip"),L("dhcp"),L("relay")],"Show DHCP helper addresses",SHOW_HELPERS);
+    t.add(
+        &[L("show"), L("ip"), L("dhcp"), L("relay")],
+        "Show DHCP helper addresses",
+        SHOW_HELPERS,
+    );
     use Token::{Lit as L, Param as P};
     t.add(
         &[L("show"), L("ip"), L("route")],
@@ -675,6 +860,8 @@ pub fn run_ping(host: &mut dyn CliHost, dst: Ipv4Addr) -> Result<OutcomeView, St
         .act_on_device(node, |dev, ctx| {
             if let Some(pc) = dev.as_any_mut().downcast_mut::<Pc>() {
                 pc.ping(ctx, dst).ok()
+            } else if let Some(sw) = dev.as_any_mut().downcast_mut::<Switch>() {
+                sw.ping(ctx, dst).ok()
             } else {
                 dev.as_any_mut()
                     .downcast_mut::<Router>()?
@@ -688,6 +875,13 @@ pub fn run_ping(host: &mut dyn CliHost, dst: Ipv4Addr) -> Result<OutcomeView, St
         n.device_as::<Pc>(node)
             .map(|p| &p.stack)
             .or_else(|| n.device_as::<Router>(node).map(|r| &r.stack))
+            .or_else(|| {
+                n.device_as::<Switch>(node)?
+                    .kernel
+                    .svis
+                    .as_ref()
+                    .map(|s| &s.stack)
+            })
             .is_some_and(|s| !s.ping_sessions.iter().any(|p| p.id == id))
     }) {
         return Err("Ping exceeded the event budget".into());
@@ -700,6 +894,13 @@ pub fn run_ping(host: &mut dyn CliHost, dst: Ipv4Addr) -> Result<OutcomeView, St
                 pc.stack.last_outcome_for(dst).cloned()
             } else if let Some(r) = dev.as_any().downcast_ref::<Router>() {
                 r.stack.last_outcome_for(dst).cloned()
+            } else if let Some(sw) = dev.as_any().downcast_ref::<Switch>() {
+                sw.kernel
+                    .svis
+                    .as_ref()?
+                    .stack
+                    .last_outcome_for(dst)
+                    .cloned()
             } else {
                 None
             }
@@ -902,15 +1103,28 @@ pub fn ip_interface_brief_rows(host: &mut dyn CliHost) -> Vec<(String, String, S
             });
         }
         DeviceKind::Switch => {
-            // No SVI yet: nothing has an IP.
-            with_switch(host, |s| {
-                let _ = s;
-                rows.push((
-                    "Vlan1".to_string(),
-                    "unassigned".to_string(),
-                    "down".to_string(),
-                    "down".to_string(),
-                ));
+            let node = host.node();
+            host.network().act_on_device(node, |dev, ctx| {
+                let k = &mut dev.as_any_mut().downcast_mut::<Switch>().unwrap().kernel;
+                k.sync_svis(ctx);
+                if let Some(s) = &k.svis {
+                    for (&v, &idx) in &s.vlans {
+                        let i = s.stack.interface(idx).unwrap();
+                        let status = if i.admin_up {
+                            "up"
+                        } else if s.enabled.contains(&v) {
+                            "down"
+                        } else {
+                            "administratively down"
+                        };
+                        rows.push((
+                            i.name.clone(),
+                            i.ip.map_or_else(|| "unassigned".into(), |ip| ip.to_string()),
+                            status.into(),
+                            if i.admin_up { "up" } else { "down" }.into(),
+                        ));
+                    }
+                }
             });
         }
         _ => {
@@ -937,6 +1151,9 @@ pub fn ip_interface_brief_rows(host: &mut dyn CliHost) -> Vec<(String, String, S
 
 /// The routing table rendered IOS-style.
 pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
+    if with_routing_stack(host, |stack| !stack.forwarding) == Some(true) {
+        return vec!["IP routing disabled".into()];
+    }
     // Gather table data first (device borrows), then render.
     struct Row {
         kind: sund_devices::ip_stack::RouteKind,
@@ -944,19 +1161,24 @@ pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
         mask: Ipv4Addr,
         gateway: Option<Ipv4Addr>,
         distance: u8,
+        metric: u8,
         iface_name: String,
     }
-    let rows: Vec<Row> = with_router(host, |r| {
+    let rows: Vec<Row> = with_routing_stack(host, |stack| {
         let mut rows = Vec::new();
-        for rt in r.stack.installed_routes() {
+        for rt in stack.installed_routes() {
             rows.push(Row {
+                metric: stack
+                    .rip
+                    .as_ref()
+                    .and_then(|rip| rip.metric(rt.dst, rt.mask))
+                    .unwrap_or_default(),
                 kind: rt.kind,
                 dst: rt.dst,
                 mask: rt.mask,
                 gateway: rt.gateway,
                 distance: rt.distance,
-                iface_name: r
-                    .stack
+                iface_name: stack
                     .interface(rt.out_iface)
                     .map(|i| i.name.clone())
                     .unwrap_or_default(),
@@ -965,14 +1187,12 @@ pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
         rows
     })
     .unwrap_or_default();
-    let has_default = rows.iter().any(|rt| {
-        rt.kind == sund_devices::ip_stack::RouteKind::Static
-            && rt.dst == Ipv4Addr::UNSPECIFIED
-            && rt.mask == Ipv4Addr::UNSPECIFIED
-    });
+    let has_default = rows
+        .iter()
+        .any(|rt| rt.dst == Ipv4Addr::UNSPECIFIED && rt.mask == Ipv4Addr::UNSPECIFIED);
 
     let mut lines = vec![
-        "Codes: C - connected, S - static".to_string(),
+        "Codes: C - connected, S - static, R - RIP".to_string(),
         if has_default {
             "Gateway of last resort is set".to_string()
         } else {
@@ -987,6 +1207,19 @@ pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
             "C    {}/{} is directly connected, {}",
             rt.dst,
             prefix_len(rt.mask),
+            rt.iface_name
+        ));
+    }
+    for rt in rows
+        .iter()
+        .filter(|rt| rt.kind == sund_devices::RouteKind::Rip)
+    {
+        lines.push(format!(
+            "R    {}/{} [120/{}] via {}, {}",
+            rt.dst,
+            prefix_len(rt.mask),
+            rt.metric,
+            rt.gateway.unwrap(),
             rt.iface_name
         ));
     }
@@ -1034,12 +1267,11 @@ pub fn arp_rows(host: &mut dyn CliHost) -> Vec<(String, String, String, String, 
     let kind = device_kind(host);
     let mut rows: Vec<(String, String, String, String, String)> = Vec::new();
     match kind {
-        DeviceKind::Router => {
-            with_router(host, |r| {
-                for (ip, e) in r.stack.arp.iter() {
+        DeviceKind::Router | DeviceKind::Switch => {
+            with_routing_stack(host, |stack| {
+                for (ip, e) in stack.arp.iter() {
                     let age = now.as_duration().saturating_sub(e.learned_at);
-                    let iface = r
-                        .stack
+                    let iface = stack
                         .interface(e.port)
                         .map(|i| i.name.clone())
                         .unwrap_or_default();
@@ -1217,4 +1449,22 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// Share verification and configuration across routed ports and VLAN interfaces.
+pub fn with_routing_stack<T>(
+    host: &mut dyn CliHost,
+    f: impl FnOnce(&mut sund_devices::IpStack) -> T,
+) -> Option<T> {
+    let node = host.node();
+    host.network()
+        .act_on_device(node, |d, c| {
+            if let Some(r) = d.as_any_mut().downcast_mut::<Router>() {
+                return Some(f(&mut r.stack));
+            }
+            let k = &mut d.as_any_mut().downcast_mut::<Switch>()?.kernel;
+            k.sync_svis(c);
+            Some(f(&mut k.svis.as_mut()?.stack))
+        })
+        .flatten()
 }

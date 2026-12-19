@@ -1,0 +1,101 @@
+//! Time to first bidirectional data path, measured before any ICMP probes.
+use std::time::Instant;
+use sund_app::Studio;
+use sund_core::NodeId;
+use sund_devices::{Router, Switch};
+
+fn main() {
+    for (lab, bytes) in [
+        (
+            "bundle",
+            include_bytes!("../../../labs/bundle.sund").as_slice(),
+        ),
+        ("rip", include_bytes!("../../../labs/rip.sund").as_slice()),
+    ] {
+        let mut studio = Studio::open("lab.sund", bytes).unwrap().0;
+        for (i, node) in studio.doc.nodes.iter_mut().enumerate() {
+            match (lab, i) {
+                ("bundle", 0) => node.config.extend(
+                    [
+                        "interface Fa0/1",
+                        "channel-group 1 mode active",
+                        "exit",
+                        "interface Fa0/2",
+                        "channel-group 1 mode active",
+                        "exit",
+                    ]
+                    .map(String::from),
+                ),
+                ("rip", 0..=2) => node.config.extend(
+                    [
+                        "router rip",
+                        "version 2",
+                        "network 10.0.0.0",
+                        "network 192.0.2.0",
+                        "exit",
+                    ]
+                    .map(String::from),
+                ),
+                _ => {}
+            }
+        }
+        let raw = sund_topology::sbf::uncompressed(&studio.doc).unwrap();
+        let sbf = studio.doc.to_sbf().unwrap();
+        let mut samples = vec![];
+        let mut reference = None;
+        for _ in 0..21 {
+            let mut s = Studio::open("lab.sbf", &sbf).unwrap().0;
+            let start = Instant::now();
+            loop {
+                let ready = if lab == "bundle" {
+                    (0..2).all(|i| {
+                        let k = &s.net.device_as::<Switch>(NodeId(i)).unwrap().kernel;
+                        (0..2).all(|j| k.channels.logical(j) == Some(0)) && k.tree.forwarding(0)
+                    })
+                } else {
+                    [(0, "10.2.0.10"), (2, "10.1.0.10")]
+                        .iter()
+                        .all(|&(i, dst)| {
+                            s.net
+                                .device_as::<Router>(NodeId(i))
+                                .unwrap()
+                                .stack
+                                .lookup_route(dst.parse().unwrap())
+                                .is_some()
+                        })
+                };
+                if ready {
+                    break;
+                }
+                assert!(s.net.stats().events_processed < 5000);
+                s.net.step().unwrap();
+            }
+            samples.push(start.elapsed());
+            let sample = (s.net.now().as_duration(), s.net.stats().events_processed);
+            assert_eq!(*reference.get_or_insert(sample), sample);
+            let ping = if lab == "bundle" {
+                "ping 192.0.2.2"
+            } else {
+                "ping 10.2.0.10"
+            };
+            assert!(
+                s.terminal("PC0", ping, false)
+                    .unwrap()
+                    .output
+                    .last()
+                    .unwrap()
+                    .contains("(0% loss)")
+            );
+        }
+        samples.sort();
+        println!(
+            "{lab} JSON {} raw {} {:?} SBF {} ready {:?} median {:?}",
+            studio.doc.to_json().len(),
+            raw.0.len(),
+            raw.1,
+            sbf.len(),
+            reference.unwrap(),
+            samples[10]
+        );
+    }
+}

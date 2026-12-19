@@ -14,10 +14,15 @@
 
 pub mod acl;
 pub mod ip_stack;
+pub mod ipv6;
+pub mod lacp;
 pub mod naming;
 pub mod pc;
+pub mod rip;
 pub mod router_dev;
+pub mod snooping;
 pub mod stp;
+pub mod svi;
 pub mod switch_dev;
 pub mod switch_kernel;
 
@@ -39,7 +44,7 @@ pub enum DeviceKind {
     Switch,
     /// Router.
     Router,
-    /// Layer 3 switch (not yet modeled; reserved).
+    /// Multilayer switch with IPv4 VLAN interfaces.
     L3Switch,
     /// Server (not yet modeled; reserved).
     Server,
@@ -79,10 +84,20 @@ impl DeviceKind {
 pub enum DeviceModel {
     /// Generic PC with one FastEthernet port.
     Pc,
+    Multilayer {
+        fast_ports: u16,
+        gig_uplinks: u16,
+    },
     /// Catalyst-style access switch.
-    Switch2960 { fast_ports: u16, gig_uplinks: u16 },
+    Switch2960 {
+        fast_ports: u16,
+        gig_uplinks: u16,
+    },
     /// ISR-style router.
-    Router2911 { gig_ports: u16, serial_ports: u16 },
+    Router2911 {
+        gig_ports: u16,
+        serial_ports: u16,
+    },
     /// Router with an explicit FastEthernet / GigabitEthernet / Serial
     /// port layout (used when importing models such as the 1841 or 2811).
     RouterPorts {
@@ -112,6 +127,17 @@ pub fn create_device(
 ) -> Box<dyn Device> {
     match (kind, model) {
         (DeviceKind::Pc, _) => Box::new(Pc::new(node, name)),
+        (
+            DeviceKind::Switch | DeviceKind::L3Switch,
+            DeviceModel::Multilayer {
+                fast_ports,
+                gig_uplinks,
+            },
+        ) => {
+            let mut sw = Switch::new(node, name, *fast_ports, *gig_uplinks);
+            sw.enable_multilayer();
+            Box::new(sw)
+        }
         (
             DeviceKind::Switch,
             DeviceModel::Switch2960 {
@@ -144,9 +170,12 @@ pub fn create_device(
             // Reserved kinds fall back to their closest implemented model
             // rather than failing the build.
             match kind {
-                DeviceKind::L3Switch | DeviceKind::Router => {
-                    Box::new(Router::new(node, name, 2, 2))
+                DeviceKind::L3Switch => {
+                    let mut sw = Switch::new(node, name, 0, 8);
+                    sw.enable_multilayer();
+                    Box::new(sw)
                 }
+                DeviceKind::Router => Box::new(Router::new(node, name, 2, 2)),
                 DeviceKind::Server => Box::new(Pc::new(node, name)),
                 _ => Box::new(Pc::new(node, name)),
             }

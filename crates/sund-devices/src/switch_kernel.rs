@@ -193,6 +193,9 @@ struct PendingForward {
 /// The Layer-2 kernel.
 #[derive(Clone, Debug)]
 pub struct SwitchKernel {
+    pub svis: Option<Box<crate::svi::Svis>>,
+    pub channels: crate::lacp::Channels,
+    pub snooping: crate::snooping::Snooping,
     pub tree: crate::stp::Tree,
     /// Ports in index order.
     pub ports: Vec<SwitchPort>,
@@ -216,6 +219,9 @@ impl SwitchKernel {
         let mut vlans = BTreeMap::new();
         vlans.insert(1, "default".to_string());
         SwitchKernel {
+            svis: None,
+            channels: Default::default(),
+            snooping: Default::default(),
             tree: Default::default(),
             ports,
             vlans,
@@ -270,15 +276,23 @@ impl SwitchKernel {
             return;
         }
 
-        if frame.dst == crate::stp::GROUP {
-            if self.tree.receive(ctx, port, &frame) {
+        if frame.dst == crate::lacp::GROUP {
+            self.channels.receive(port, &frame, now.as_duration());
+            return;
+        }
+        let Some(logical) = self.channels.logical(port) else {
+            return;
+        };
+        if matches!(frame.dst, crate::stp::GROUP | crate::stp::PV_GROUP) {
+            if self
+                .tree
+                .dispatch(ctx, &self.ports[logical as usize], frame)
+            {
                 self.mac_table.retain(|_, v| v.entry_type == "STATIC");
             }
             return;
         }
-        if !self.tree.learning(port) {
-            return;
-        }
+
         // --- Ingress VLAN classification ---
         let ingress_vlan = match frame.outer_vlan() {
             Some(tagged) => match &ingress.mode {
@@ -308,6 +322,9 @@ impl SwitchKernel {
             },
         };
 
+        if !self.tree.allows(logical, ingress_vlan, true) {
+            return;
+        }
         if !ingress.mode.carries(ingress_vlan)
             || !self.vlans.contains_key(&ingress_vlan)
             || frame.vlans.len() > 1
@@ -349,25 +366,52 @@ impl SwitchKernel {
         }
         ingress.counters.packets_in += 1;
         ingress.counters.bytes_in += frame.wire_len() as u64;
-        self.learn(ctx, ingress_vlan, frame.src, port, now);
-        if !self.tree.forwarding(port) {
+        if self.tree.allows(logical, ingress_vlan, false)
+            && let Err(reason) =
+                self.snooping
+                    .inspect(&frame, port, ingress_vlan, now.as_duration())
+        {
+            self.snooping.drops += 1;
+            ctx.log(
+                LogKind::FrameDrop,
+                Some(port),
+                format!("DHCP snooping VLAN {ingress_vlan}: {reason}"),
+            );
             return;
         }
+        self.learn(ctx, ingress_vlan, frame.src, logical, now);
+        if !self.tree.allows(logical, ingress_vlan, false) {
+            return;
+        }
+        if self.route_frame(ctx, ingress_vlan, &frame) {
+            return;
+        }
+        self.bridge_forward(ctx, ingress_vlan, logical, frame);
+    }
+    pub(crate) fn bridge_forward(
+        &mut self,
+        ctx: &mut NetCtx,
+        ingress_vlan: u16,
+        logical: u16,
+        frame: Frame,
+    ) {
+        let now = ctx.now();
         let key = (ingress_vlan, frame.dst);
         let known = self.mac_table.get(&key).copied().filter(|entry| {
             let p = &self.ports[entry.port as usize];
-            p.is_forwarding()
-                && self.tree.forwarding(entry.port)
+            self.channels.logical(entry.port) == Some(entry.port)
+                && p.is_forwarding()
+                && self.tree.allows(entry.port, ingress_vlan, false)
                 && p.mode.carries(ingress_vlan)
                 && (entry.entry_type == "STATIC"
                     || now.as_duration().saturating_sub(entry.last_seen) < self.aging_time)
         });
         let ports = match known {
-            Some(entry) if entry.port == port => return,
+            Some(entry) if entry.port == logical => return,
             Some(entry) => vec![entry.port],
             None => {
                 self.mac_table.remove(&key);
-                self.flood_ports(ingress_vlan, port)
+                self.flood_ports(ingress_vlan, logical)
             }
         };
         for out in ports {
@@ -449,8 +493,12 @@ impl SwitchKernel {
         let now = ctx.now().as_duration();
         while self.pending.front().is_some_and(|pf| pf.due <= now) {
             let mut pf = self.pending.pop_front().unwrap();
-            let p = &mut self.ports[pf.port as usize];
-            if self.tree.forwarding(pf.port)
+            if self.channels.logical(pf.port) != Some(pf.port) {
+                continue;
+            }
+            let physical = self.channels.physical(pf.port, &pf.frame);
+            let p = &mut self.ports[physical as usize];
+            if self.tree.allows(pf.port, pf.vlan, false)
                 && p.is_forwarding()
                 && p.mode.carries(pf.vlan)
                 && self.vlans.contains_key(&pf.vlan)
@@ -462,7 +510,7 @@ impl SwitchKernel {
                 }
                 p.counters.packets_out += 1;
                 p.counters.bytes_out += pf.frame.wire_len() as u64;
-                ctx.transmit(pf.port, pf.frame);
+                ctx.transmit(physical, pf.frame);
             } else {
                 ctx.log(
                     LogKind::FrameDrop,
@@ -506,7 +554,8 @@ impl SwitchKernel {
             .iter()
             .filter(|p| {
                 p.index != except
-                    && self.tree.forwarding(p.index)
+                    && self.channels.logical(p.index) == Some(p.index)
+                    && self.tree.allows(p.index, vlan, false)
                     && p.is_forwarding()
                     && p.mode.carries(vlan)
             })

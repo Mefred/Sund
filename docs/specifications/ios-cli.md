@@ -119,8 +119,7 @@ configured DNS server, or `SERVER` can override it.
   the topology (auto-negotiation modeling is future work).
 * Interface name abbreviation accepts the common forms (`fa0/1`, `gi0/1`,
   `g0/0`, `s0/0/0`); exotic forms are not resolved.
-* Switch management IP (SVI) is not yet implemented; `show ip interface
-  brief` on a switch lists VLAN 1 as unassigned.
+* Layer 2 profiles omit SVI configuration. Multilayer profiles list configured VLAN interfaces.
 * Console password prompt is echoed (no terminal raw mode in the headless
   console yet); the logic (Password: → Bad secrets) is implemented.
 
@@ -177,7 +176,41 @@ Switch EXEC accepts `show spanning-tree`. Global configuration accepts
 `no spanning-tree priority` restores 32768. Interface configuration accepts
 `spanning-tree cost N` from 1 through 200000000 and `no spanning-tree cost`
 restores automatic cost. The next virtual tick applies the election.
-Priority syntax is Sund's common-tree extension. IOS per-VLAN variants
-are unsupported. Interactive switch and router sessions derive separate
+Global priority syntax is Sund's common-tree extension. Interactive switch and router sessions derive separate
 command tries from registered handler capabilities for matching, help and
 completion. See [the lab](../../labs/README.md).
+
+## Switching and dynamic routing labs
+
+The parser resolves abbreviated literal tokens before dispatch. Parameter
+values keep their entered spelling. The following commands operate on live
+protocol state and replay through the existing configuration loader.
+
+| Context | Commands |
+|---|---|
+| Switch global | `spanning-tree mode stp\|rstp\|pvst\|rapid-pvst`, `spanning-tree vlan N priority P` in a per-VLAN mode |
+| Switch interface | `channel-group N mode active\|passive`, `no channel-group`, `[no] ip dhcp snooping trust` |
+| Switch global | `[no] ip dhcp snooping`, `[no] ip dhcp snooping vlan N` |
+| Switch verification | `show spanning-tree [vlan N]`, `show etherchannel summary`, `show ip dhcp snooping [binding]` |
+| Router global | `router rip` enters config-router mode. `no router rip` removes learned paths |
+| Router RIP | `version 2` enables updates, `[no] network A.B.C.D` selects interfaces by major network |
+| Router verification | `show ip protocols`, `show ip route` including R entries and distance/metric |
+
+Use [the labs](../../labs/README.md) to reproduce failure and recovery.
+The `stp` and `rstp` common mode names are Sund extensions. Changing
+between common and per-VLAN operation clears VLAN priority overrides.
+
+## Multilayer switches and IPv6
+
+On profiles 16, 17 and 18, `interface vlan N` and `interface VlanN` select
+an IPv4 SVI. Apply `ip address`, `ip helper-address`, `ip access-group` and
+`no shutdown` in this mode. `ip routing` enables forwarding. Static routes
+and RIPv2 use the same commands as routers. Verify with `show ip interface
+brief`, `show ip route`, `show ip arp` and `ping`.
+
+Routers accept `ipv6 unicast-routing`, interface `ipv6 address ADDRESS/LEN`
+and global `ipv6 route NETWORK/LEN NEXT_HOP`. Use the corresponding
+`no` forms, including `no ipv6 address` to remove the interface address.
+PCs accept `ipconfig /ipv6 ADDRESS/LEN`, `ipconfig /gw6 ADDRESS` and
+`ipconfig /auto6`. Both support `ping ADDRESS`, `show ipv6 interface brief`,
+`show ipv6 route` and `show ipv6 neighbors`.

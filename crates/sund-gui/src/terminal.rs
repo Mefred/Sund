@@ -15,7 +15,10 @@ impl SundApp {
                     .into_any_element()
             })
             .collect();
-        let filters = ["All", "ARP", "ICMP", "UDP", "DNS", "DHCP", "STP","ACL", "DROP"];
+        let filters = [
+            "All", "ARP", "ICMP", "UDP", "DNS", "DHCP", "STP", "ACL", "DROP", "NDP", "ICMPv6",
+            "LACP", "RIP",
+        ];
         let filter = filters[self.filter];
         let log = self.studio.net.log();
         let start = log.total().saturating_sub(300);

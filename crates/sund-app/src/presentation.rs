@@ -11,31 +11,64 @@ impl Studio {
     pub fn blocked(&self, id: NodeId, port: u16) -> bool {
         self.net
             .device_as::<sund_devices::Switch>(id)
-            .is_some_and(|s| !s.kernel.tree.forwarding(port))
+            .is_some_and(|s| {
+                let k = &s.kernel;
+                let Some(i) = k.channels.logical(port) else {
+                    return true;
+                };
+                let mode = &k.ports[i as usize].mode;
+                !k.vlans
+                    .keys()
+                    .any(|&v| mode.carries(v) && k.tree.allows(i, v, false))
+            })
     }
     pub fn tree_label(&self, id: NodeId, port: u16) -> Option<String> {
-        let p = self
-            .net
-            .device_as::<sund_devices::Switch>(id)?
-            .kernel
-            .tree
-            .ports
-            .get(&port)?;
-        Some(format!(
-            "STP {:?} · {:?} · cost {}",
-            p.role, p.state, p.cost
-        ))
-    }
-    pub fn acl_label(&self,id:NodeId,port:u16)->Option<String>{
-        let filters=self.net.device_as::<Router>(id)?.stack.filters.as_ref()?;
-        let mut labels=vec![];
-        for dir in [sund_devices::acl::Direction::In,sund_devices::acl::Direction::Out]{
-            if let Some(n)=filters.bindings.get(&(port,dir)){
-                let status=filters.lists.get(n).map_or_else(||"undefined".to_string(),|l|format!("{} rules",l.entries.len()));
-                labels.push(format!("ACL {n} {} · {status}",dir.name()));
+        let k = &self.net.device_as::<sund_devices::Switch>(id)?.kernel;
+        let group = k.channels.config.get(&port).map(|(g, _)| format!("Po{g} "));
+        let Some(i) = k.channels.logical(port) else {
+            return Some(format!("{}LACP suspended", group?));
+        };
+        let mut parts = vec![];
+        for tree in std::iter::once(&k.tree).chain(k.tree.instances.values()) {
+            if tree.vlan != 0 && !k.ports[i as usize].mode.carries(tree.vlan) {
+                continue;
+            }
+            let p = tree.ports.get(&i)?;
+            let label = if tree.vlan == 0 {
+                tree.mode().to_uppercase()
+            } else {
+                format!("VLAN {}", tree.vlan)
+            };
+            parts.push(format!(
+                "{label} {:?} · {:?} · cost {}",
+                p.role, p.state, p.cost
+            ));
+            if parts.len() == 4 {
+                break;
             }
         }
-        (!labels.is_empty()).then(||labels.join(" / "))
+        Some(format!(
+            "{}{}",
+            group.unwrap_or_default(),
+            parts.join(" / ")
+        ))
+    }
+    pub fn acl_label(&self, id: NodeId, port: u16) -> Option<String> {
+        let filters = self.net.device_as::<Router>(id)?.stack.filters.as_ref()?;
+        let mut labels = vec![];
+        for dir in [
+            sund_devices::acl::Direction::In,
+            sund_devices::acl::Direction::Out,
+        ] {
+            if let Some(n) = filters.bindings.get(&(port, dir)) {
+                let status = filters.lists.get(n).map_or_else(
+                    || "undefined".to_string(),
+                    |l| format!("{} rules", l.entries.len()),
+                );
+                labels.push(format!("ACL {n} {} · {status}", dir.name()));
+            }
+        }
+        (!labels.is_empty()).then(|| labels.join(" / "))
     }
     fn device_view(&self, id: NodeId) -> Value {
         let n = &self.doc.nodes[id.0 as usize];

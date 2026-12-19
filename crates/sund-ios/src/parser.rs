@@ -76,6 +76,7 @@ pub enum ParamKind {
     Interface,
     /// IPv4 address.
     Ipv4,
+    Ipv6,
     /// Subnet mask (dotted).
     Mask,
     /// A single word.
@@ -95,6 +96,7 @@ impl ParamKind {
     pub fn placeholder(self) -> &'static str {
         match self {
             ParamKind::Interface => "<interface>",
+            ParamKind::Ipv6 => "<ipv6-address>",
             ParamKind::Ipv4 => "<ip-address>",
             ParamKind::Mask => "<mask>",
             ParamKind::Word => "<word>",
@@ -240,10 +242,10 @@ pub fn match_command(root: &Node, words: &[String]) -> Match {
             .filter(|(k, _)| k.starts_with(&lw))
             .collect();
         let exact = literal_hits.iter().any(|(k, _)| *k == lw);
-        let literal_hit: Option<&Node> = if exact {
-            Some(&literal_hits.iter().find(|(k, _)| *k == lw).unwrap().1)
+        let literal_hit = if exact {
+            literal_hits.iter().find(|(k, _)| *k == lw).copied()
         } else if literal_hits.len() == 1 {
-            Some(&literal_hits[0].1)
+            Some(literal_hits[0])
         } else if literal_hits.len() > 1 {
             return Match::Ambiguous { bad_word: i };
         } else {
@@ -262,8 +264,8 @@ pub fn match_command(root: &Node, words: &[String]) -> Match {
         match (literal_hit, param_hit) {
             // Prefer a literal keyword over a parameter (e.g. "all" is a
             // keyword in vlan lists, not a free word).
-            (Some(l), _) => {
-                args.push(Arg::Literal(lw));
+            (Some((keyword, l)), _) => {
+                args.push(Arg::Literal(keyword.to_string()));
                 node = l;
             }
             (None, Some((kind, p))) => {
@@ -298,6 +300,7 @@ pub fn valid_for(kind: ParamKind, word: &str) -> bool {
         ParamKind::Interface => {
             word.contains('/') || word.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         }
+        ParamKind::Ipv6 => word.parse::<std::net::Ipv6Addr>().is_ok(),
         ParamKind::Ipv4 => parse_ipv4(word).is_some(),
         ParamKind::Mask => parse_ipv4(word).is_some(),
         ParamKind::Word => !word.is_empty() && !word.contains(char::is_whitespace),
@@ -408,7 +411,7 @@ mod tests {
         assert_eq!(
             m,
             Match::Full {
-                args: vec![Arg::Literal("sh".into()), Arg::Literal("ver".into())],
+                args: vec![Arg::Literal("show".into()), Arg::Literal("version".into())],
                 handler: 1
             }
         );

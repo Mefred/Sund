@@ -11,7 +11,10 @@ performant, extensible, and maintainable.
 Build a lab in the browser or on the desktop, configure the devices through
 their consoles, then inspect traffic as it crosses the links. Sund implements
 Ethernet switching, ARP, IPv4 routing, ICMP, UDP service dispatch, DHCPv4
-and DNS. The [campus labs](crates/sund-app/tests/campus.rs) exercise access and
+and DNS. Try [Campus core](labs/svi.sund) for IPv4 inter-VLAN routing
+or [IPv6 branch](labs/ipv6.sund) for neighbor discovery, static routing
+and SLAAC. Both include graded objectives and [lab instructions](labs/README.md).
+The [campus labs](crates/sund-app/tests/campus.rs) exercise access and
 trunk VLANs, router-on-a-stick, floating static routes and dynamic port security.
 See the [compatibility matrix](docs/compatibility/matrix.md) for limits.
 
@@ -22,8 +25,11 @@ See the [compatibility matrix](docs/compatibility/matrix.md) for limits.
 The [Redundant campus exercise](labs/README.md) includes a three-switch
 triangle and two PCs. Elect a root bridge, inspect configuration BPDUs,
 take down an uplink and verify recovery. Use **+60s** to fast-forward
-periodic protocol events, or step through the trace. The current common
-tree shares one forwarding topology across VLANs.
+periodic protocol events, or step through the trace. The default common
+tree shares one forwarding topology across VLANs. Switches also support
+point-to-point rapid and per-VLAN modes. Try the [network labs](labs/README.md)
+for LACP member failure, DHCP snooping and RIPv2 route withdrawal. Each
+runs locally in the desktop and browser terminals.
 
 ## Build and grade a lab
 
@@ -84,10 +90,10 @@ connectivity checks.
 | Crate | Purpose |
 |---|---|
 | `sund-core` | Deterministic discrete-event scheduler, virtual time, IDs, RNG |
-| `sund-packet` | Wire-accurate Ethernet/802.1Q, ARP, IPv4, ICMP, UDP, TCP headers |
+| `sund-packet` | Wire-accurate Ethernet/802.1Q, ARP, IPv4, IPv6, ICMP, ICMPv6, UDP, TCP headers |
 | `sund-sim` | Simulation fabric: links, queues, dispatch, device trait, event log |
 | `sund-protocols` | Device-agnostic protocol machinery (ping, DHCP, DNS sessions) |
-| `sund-devices` | Device kernels (IPv4 host/router, L2 switch) and device models |
+| `sund-devices` | Device kernels (dual-stack host/router, L2 and multilayer switches) and device models |
 | `sund-ios` | Independent Cisco IOS-compatible command interpreter |
 | `sund-topology` | Hardware profiles, topology builder, JSON and SBF codecs |
 | `sund-compat` | Packet Tracer container decoding and partial XML topology import (honest diagnostics) |

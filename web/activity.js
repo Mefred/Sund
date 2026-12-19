@@ -28,8 +28,19 @@ function activityPanel() {
       ["interface", "Interface"],
       ["vlan", "VLAN", 1],
     ],
-    "dhcp-lease":["Acquire DHCP lease","pc",["server","Server IPv4"],["gateway","Gateway IPv4"]],
-    "dns-answer":["Resolve DNS A record","pc",["name","Domain name"],["address","Expected IPv4"]],
+    "ipv6-echo": ["IPv6 echo (4/4)", "pc", ["to", "Destination IPv6"]],
+    "dhcp-lease": [
+      "Acquire DHCP lease",
+      "pc",
+      ["server", "Server IPv4"],
+      ["gateway", "Gateway IPv4"],
+    ],
+    "dns-answer": [
+      "Resolve DNS A record",
+      "pc",
+      ["name", "Domain name"],
+      ["address", "Expected IPv4"],
+    ],
     "acl-deny": [
       "Explicit ACL denial",
       "router",

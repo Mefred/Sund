@@ -15,9 +15,43 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
         put(b, o.points.into());
         put(b, o.requires.map_or(0, |i| i as u64 + 1));
         match &o.check {
-        Task::DhcpLease{device,server,gateway}=>{b.push(9);string(b,device);b.extend(server.octets());b.extend(gateway.octets());}
-        Task::DnsAnswer{device,name,address}=>{b.push(10);string(b,device);string(b,name);b.extend(address.octets());}
-            Task::AclDeny{device,list,from,to}=>{b.push(8);string(b,device);put(b,(*list).into());string(b,from);b.extend(to.octets());}
+            Task::Ipv6Echo { device, to } => {
+                b.push(11);
+                string(b, device);
+                b.extend(to.octets());
+            }
+            Task::DhcpLease {
+                device,
+                server,
+                gateway,
+            } => {
+                b.push(9);
+                string(b, device);
+                b.extend(server.octets());
+                b.extend(gateway.octets());
+            }
+            Task::DnsAnswer {
+                device,
+                name,
+                address,
+            } => {
+                b.push(10);
+                string(b, device);
+                string(b, name);
+                b.extend(address.octets());
+            }
+            Task::AclDeny {
+                device,
+                list,
+                from,
+                to,
+            } => {
+                b.push(8);
+                string(b, device);
+                put(b, (*list).into());
+                string(b, from);
+                b.extend(to.octets());
+            }
             Task::StpRoot { device } => {
                 b.push(7);
                 string(b, device);
@@ -104,8 +138,20 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
-        9=>Task::DhcpLease{device,server:r.ip()?,gateway:r.ip()?},
-        10=>Task::DnsAnswer{device,name:r.text()?,address:r.ip()?},
+            11 => Task::Ipv6Echo {
+                device,
+                to: std::net::Ipv6Addr::from(<[u8; 16]>::try_from(r.take(16)?).unwrap()),
+            },
+            9 => Task::DhcpLease {
+                device,
+                server: r.ip()?,
+                gateway: r.ip()?,
+            },
+            10 => Task::DnsAnswer {
+                device,
+                name: r.text()?,
+                address: r.ip()?,
+            },
             0 => Task::Connectivity {
                 from: device,
                 to: r.ip()?,
@@ -138,7 +184,12 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
                     },
                 }
             }
-            8=>Task::AclDeny{device,list:r.count(2699)? as u16,from:r.text()?,to:r.ip()?},
+            8 => Task::AclDeny {
+                device,
+                list: r.count(2699)? as u16,
+                from: r.text()?,
+                to: r.ip()?,
+            },
             7 => Task::StpRoot { device },
             6 => Task::StpAlternate {
                 device,

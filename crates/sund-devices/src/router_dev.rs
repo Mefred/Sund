@@ -105,13 +105,11 @@ impl Router {
         } else if let Some(pw) = &self.enable_password {
             lines.push(format!("enable password {pw}"));
         }
-        if let Some(filters)=&self.stack.filters{
-            for (&id,list) in &filters.lists{
-                for (rule,_) in &list.entries{lines.push(format!("access-list {id} {}",rule.description(crate::acl::extended(id).unwrap_or(false))))}
-            }
+        if let Some(v) = &self.stack.v6 {
+            lines.extend(v.config(false));
         }
+        self.stack.acl_config(&mut lines);
         for iface in self.stack.configured_interfaces() {
-            
             lines.push(format!("interface {}", iface.name));
             if let Some(sub) = self.stack.dot1q.get(&iface.port) {
                 if let Some(v) = sub.vlan {
@@ -121,12 +119,15 @@ impl Router {
                     ));
                 }
             }
-            if let Some(filters)=&self.stack.filters{
-                for dir in [crate::acl::Direction::In,crate::acl::Direction::Out]{
-                    if let Some(id)=filters.bindings.get(&(iface.port,dir)){lines.push(format!(" ip access-group {id} {}",dir.name()));}
-                }
+            if let Some(p) = self
+                .stack
+                .v6
+                .as_ref()
+                .and_then(|v| v.addresses.get(&iface.port))
+            {
+                lines.push(format!(" ipv6 address {p}"));
             }
-            if let Some(server)=self.stack.helpers.get(&iface.port){lines.push(format!(" ip helper-address {server}"));}
+            self.stack.binding_config(&mut lines, iface.port);
             if !iface.description.is_empty() {
                 lines.push(format!(" description {}", iface.description));
             }
@@ -143,22 +144,8 @@ impl Router {
             );
             lines.push("exit".to_string());
         }
-        for r in self.stack.static_routes.routes() {
-            let gw = match r.gateway {
-                Some(g) => g.to_string(),
-                None => self
-                    .stack
-                    .interface(r.out_iface)
-                    .map(|i| i.name.clone())
-                    .unwrap_or_default(),
-            };
-            let suffix = if r.distance == 1 {
-                String::new()
-            } else {
-                format!(" {}", r.distance)
-            };
-            lines.push(format!("ip route {} {} {}{}", r.dst, r.mask, gw, suffix));
-        }
+        self.stack.rip_config(&mut lines);
+        self.stack.static_config(&mut lines);
         if let Some(pool) = self.stack.dhcp_pool.as_ref() {
             let name = self
                 .stack
@@ -213,6 +200,8 @@ impl Router {
                 counters: Default::default(),
             });
         }
+        // The scheduler retains the outstanding tick across a device reload.
+        stack.rip_pending = self.stack.rip_pending;
         self.stack = stack;
         self.enable_secret = None;
         self.enable_password = None;
@@ -237,32 +226,24 @@ impl Router {
         out_iface: Option<u16>,
         distance: u8,
     ) {
-        let out = out_iface.unwrap_or_else(|| {
-            gateway
-                .and_then(|g| self.stack.interface_for_subnet(g))
-                .map(|i| i.port)
-                .unwrap_or(0)
-        });
-        self.stack.static_routes.add(Route {
-            dst,
-            mask,
-            gateway,
-            out_iface: out,
-            kind: RouteKind::Static,
-            distance,
-        });
+        self.stack
+            .add_route_with_distance(dst, mask, gateway, out_iface, distance);
     }
 
     /// Pings a destination (source address = egress interface).
     pub fn ping(&mut self, ctx: &mut NetCtx, dst: std::net::Ipv4Addr) -> Result<u32, SendError> {
+        self.stack.ios_ping(ctx, dst)
+    }
+}
+impl IpStack {
+    pub fn ios_ping(&mut self, ctx: &mut NetCtx, dst: Ipv4Addr) -> Result<u32, SendError> {
         let source = self
-            .stack
             .lookup_route(dst)
-            .and_then(|r| self.stack.interface(r.out_iface))
+            .and_then(|r| self.interface(r.out_iface))
             .and_then(|i| i.ip)
             .ok_or(SendError::NoRoute)?;
         let config = PingConfig::ios_default(dst, source);
-        let id = self.stack.ping_start(ctx, config);
+        let id = self.ping_start(ctx, config);
         ctx.schedule_timer(Duration::ZERO, timers::id(timers::PING_SEND, id));
         Ok(id)
     }
@@ -316,3 +297,91 @@ impl Device for Router {
 
 // DEFAULT_TTL is used by the stack; silence unused-import in some builds.
 const _: u8 = DEFAULT_TTL;
+
+impl IpStack {
+    pub(crate) fn acl_config(&self, lines: &mut Vec<String>) {
+        if let Some(filters) = &self.filters {
+            for (&id, list) in &filters.lists {
+                for (rule, _) in &list.entries {
+                    lines.push(format!(
+                        "access-list {id} {}",
+                        rule.description(crate::acl::extended(id).unwrap_or(false))
+                    ))
+                }
+            }
+        }
+    }
+}
+
+impl IpStack {
+    pub(crate) fn binding_config(&self, lines: &mut Vec<String>, port: u16) {
+        if let Some(filters) = &self.filters {
+            for dir in [crate::acl::Direction::In, crate::acl::Direction::Out] {
+                if let Some(id) = filters.bindings.get(&(port, dir)) {
+                    lines.push(format!(" ip access-group {id} {}", dir.name()));
+                }
+            }
+        }
+        if let Some(server) = self.helpers.get(&port) {
+            lines.push(format!(" ip helper-address {server}"));
+        }
+    }
+}
+
+impl IpStack {
+    pub(crate) fn rip_config(&self, lines: &mut Vec<String>) {
+        if let Some(rip) = &self.rip {
+            lines.push("router rip".into());
+            if rip.v2 {
+                lines.push(" version 2".into());
+            }
+            for n in &rip.networks {
+                lines.push(format!(" network {n}"));
+            }
+            lines.push("exit".into());
+        }
+    }
+}
+
+impl IpStack {
+    pub(crate) fn static_config(&self, lines: &mut Vec<String>) {
+        for r in self.static_routes.routes() {
+            let gw = match r.gateway {
+                Some(g) => g.to_string(),
+                None => self
+                    .interface(r.out_iface)
+                    .map(|i| i.name.clone())
+                    .unwrap_or_default(),
+            };
+            let suffix = if r.distance == 1 {
+                String::new()
+            } else {
+                format!(" {}", r.distance)
+            };
+            lines.push(format!("ip route {} {} {}{}", r.dst, r.mask, gw, suffix));
+        }
+    }
+    pub fn add_route_with_distance(
+        &mut self,
+        dst: std::net::Ipv4Addr,
+        mask: std::net::Ipv4Addr,
+        gateway: Option<std::net::Ipv4Addr>,
+        out_iface: Option<u16>,
+        distance: u8,
+    ) {
+        let out = out_iface.unwrap_or_else(|| {
+            gateway
+                .and_then(|g| self.interface_for_subnet(g))
+                .map(|i| i.port)
+                .unwrap_or(0)
+        });
+        self.static_routes.add(Route {
+            dst,
+            mask,
+            gateway,
+            out_iface: out,
+            kind: RouteKind::Static,
+            distance,
+        });
+    }
+}

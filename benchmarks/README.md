@@ -94,3 +94,47 @@ uses identical events before and after replacing linear link lookup.
 A repeat after the remaining changes measured 183.79 ms at 1,000 rings.
 These independent rings measure dispatch load at fixed diameter. They do
 not measure propagation across a single large spanning tree.
+
+## Control-plane labs
+
+Run `cargo run --release -p sund-app --example convergence`. The example
+adds the solution commands to each lab and reopens the resulting SBF 21
+times. It steps the scheduler until both bundle ends have selected both
+members and entered forwarding, or both branch routers have a route to the
+remote host. The timed interval includes checking these conditions after
+each event. It excludes opening the file and the subsequent four-probe ping.
+Every run asserts identical event counts and virtual time, then zero ping loss.
+
+| Solved lab | Virtual time | Events | Median wall time | JSON bytes | Raw | SBF |
+|---|---:|---:|---:|---:|---:|---:|
+| Dual uplink | 8 s | 92 | 27.02 µs | 2270 | 403 | 297 |
+| Three-hop branch | 1.000003008 s | 26 | 26.15 µs | 3094 | 692 | 363 |
+
+| Raw bytes | Header | Devices | Positions | Configuration | Links | Activity |
+|---|---:|---:|---:|---:|---:|---:|
+| Dual uplink | 17 | 4 | 13 | 147 | 16 | 206 |
+| Three-hop branch | 22 | 4 | 13 | 417 | 15 | 221 |
+
+In this checkout the trees example measured 222.999 ms for 382,000 events
+across 1,000 independent classic STP triangles. Wall times are single-machine
+observations and vary with system load.
+
+## Graded gateway labs
+
+Run `cargo run --release -p sund-app --example gateways`. The example
+configures each solution through the console and reopens SBF 21 times.
+The median includes forking and grading the network from cold caches.
+It excludes file opening and verifies a full score on every run.
+The SLAAC case also advances virtual time for address acquisition.
+
+| Lab | JSON | Raw | SBF | Grade median |
+|---|---:|---:|---:|---:|
+| Campus core | 2439 | 541 | 321 | 74.577 µs |
+| IPv6 branch | 2791 | 693 | 355 | 75.814 µs |
+| IPv6 branch with SLAAC | 2735 | 647 | 354 | 131.845 µs |
+
+| Raw bytes | Header | Devices | Positions | Configuration | Links | Activity |
+|---|---:|---:|---:|---:|---:|---:|
+| Campus core | 17 | 5 | 12 | 294 | 12 | 201 |
+| IPv6 branch | 17 | 8 | 12 | 391 | 20 | 245 |
+| IPv6 branch with SLAAC | 17 | 8 | 12 | 345 | 20 | 245 |

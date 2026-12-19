@@ -2,10 +2,10 @@
 
 ## Next lab priorities
 
-1. Extend the common tree with rapid proposal and agreement, explicit
-   carrier notifications for administrative failures and per-VLAN instances.
-2. Build on the shared VLAN and routing tests with LACP, OSPFv2, IPv6
-   neighbor discovery and dual-stack checks. Exercise faults and recovery.
+1. Test mixed spanning-tree boundaries and add explicit port-channel interfaces,
+   aggregate path cost, PAgP and member compatibility diagnostics.
+2. Build on the shared VLAN and routing tests with OSPFv2, duplicate address
+   detection, DHCPv6 and dual-stack SVIs. Exercise faults and recovery.
 3. Extend activity authoring to desktop, add revisioned initial states and
    student restrictions, and design an optional independent grader.
 4. Grow the clean-room import corpus and measure heterogeneous SBF projects,
@@ -30,7 +30,7 @@
 3. **CLI corpus comparison** 📋: harvest PT's IOS responses (controlled
    observation) and align our error/help text.
 4. **Common spanning tree** 🔶 supports point-to-point elections and timed
-   failover. Full 802.1D interoperability and rapid transitions remain open.
+   failover. Full 802.1D interoperability and mixed PVST boundaries remain open.
 5. **TCP/UDP stacks + DHCP + DNS** 🔶: UDP service dispatch and DHCPv4/DNS
    applications are implemented on the shared IP stack; full TCP, relays,
    renewal timers, and a dedicated server device remain.
@@ -39,8 +39,8 @@
 
 ## Phase 3 — Depth
 
-* OSPF (single area first), RSTP, EtherChannel, IPv6/ND, ACLs.
-* L3 switch, dedicated server devices (HTTP/FTP/SSH plus richer DHCP/DNS),
+* OSPF (single area first), OSPFv3, DHCPv6, NAT/PAT.
+* Routed switch ports, dedicated server devices (HTTP/FTP/SSH plus richer DHCP/DNS),
   activity evaluation v2 against real state.
 * Broaden PT topology import (additional devices/features) only where the
   native simulation can represent them; compatibility regression suite

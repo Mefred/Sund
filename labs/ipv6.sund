@@ -1,0 +1,18 @@
+{
+ "format":"sund","format_version":1,"name":"IPv6 branch",
+ "positions":{"PC0":[40,180],"SW0":[210,180],"R0":[390,180],"R1":[570,180],"PC1":[740,180]},
+ "nodes":[
+ {"name":"PC0","kind":"pc","config":["ipconfig /ipv6 2001:db8:1::10/64","ipconfig /gw6 2001:db8:1::1"]},
+ {"name":"SW0","kind":"switch"},
+ {"name":"R0","kind":"router","config":["int Gi0/0","ipv6 address 2001:db8:1::1/64","no shutdown","exit","int Gi0/1","ipv6 address 2001:db8:12::1/64","no shutdown","exit"]},
+ {"name":"R1","kind":"router","config":["int Gi0/0","ipv6 address 2001:db8:12::2/64","no shutdown","exit","int Gi0/1","ipv6 address 2001:db8:2::1/64","no shutdown","exit"]},
+ {"name":"PC1","kind":"pc","config":["ipconfig /ipv6 2001:db8:2::10/64","ipconfig /gw6 2001:db8:2::1"]}
+ ],
+ "links":[
+ {"a":{"node":"PC0","port":"Fa0"},"b":{"node":"SW0","port":"Fa0/1"}},
+ {"a":{"node":"SW0","port":"Fa0/2"},"b":{"node":"R0","port":"Gi0/0"}},
+ {"a":{"node":"R0","port":"Gi0/1"},"b":{"node":"R1","port":"Gi0/0"}},
+ {"a":{"node":"R1","port":"Gi0/1"},"b":{"node":"PC1","port":"Fa0"}}
+ ],
+ "activity":{"instructions":"Enable IPv6 unicast routing on R0 and R1. Add a static route from R0 to 2001:db8:2::/64 and a return route from R1. Inspect show ipv6 neighbors and ping PC1.","objectives":[{"title":"Reach the local gateway","points":2,"check":{"type":"ipv6-echo","device":"PC0","to":"2001:db8:1::1"}},{"title":"Reach PC1","points":8,"check":{"type":"ipv6-echo","device":"PC0","to":"2001:db8:2::10"}}]}
+}

@@ -24,27 +24,17 @@ pub fn checksum_ok(data: &[u8]) -> bool {
 /// `src`/`dst` are network-order address octets (4 for IPv4, 16 for IPv6),
 /// `protocol` is the IP protocol number, and `payload` is the UDP/TCP
 /// segment *including* its own header with the checksum field zeroed.
-pub fn pseudo_header_checksum(
-    src: &[u8],
-    dst: &[u8],
-    protocol: u8,
-    payload: &[u8],
-) -> u16 {
+pub fn pseudo_header_checksum(src: &[u8], dst: &[u8], protocol: u8, payload: &[u8]) -> u16 {
     debug_assert_eq!(src.len(), dst.len());
     let mut sum = sum_words(src);
     sum = (sum & 0xFFFF) + (sum >> 16);
     let mut total = sum + sum_words(dst);
     total = (total & 0xFFFF) + (total >> 16);
     // Protocol (padded) and payload length.
-    total += ((protocol as u32) << 8) + (payload.len() as u32 & 0xFFFF);
+    total += (protocol as u32) + (payload.len() as u32 & 0xFFFF);
     total = (total & 0xFFFF) + (total >> 16);
 
-    let mut full = Vec::with_capacity(payload.len());
-    full.extend_from_slice(payload);
-    if full.len() % 2 == 1 {
-        full.push(0);
-    }
-    total += sum_words(&full);
+    total += sum_words(payload);
     while total >> 16 != 0 {
         total = (total & 0xFFFF) + (total >> 16);
     }
@@ -76,8 +66,10 @@ mod tests {
 
     #[test]
     fn checksum_roundtrip() {
-        let mut hdr = [0x45, 0x00, 0x00, 0x1c, 0x12, 0x34, 0x00, 0x00, 0x40, 0x01, 0, 0,
-                       10, 0, 0, 1, 10, 0, 0, 2];
+        let mut hdr = [
+            0x45, 0x00, 0x00, 0x1c, 0x12, 0x34, 0x00, 0x00, 0x40, 0x01, 0, 0, 10, 0, 0, 1, 10, 0,
+            0, 2,
+        ];
         let cks = internet_checksum(&hdr);
         hdr[10..12].copy_from_slice(&cks.to_be_bytes());
         assert!(checksum_ok(&hdr));
@@ -94,10 +86,10 @@ mod tests {
     fn pseudo_header_matches_known_value() {
         // UDP over IPv4: src 10.0.0.1 dst 10.0.0.2, protocol 17,
         // 8-byte UDP header (len 8, checksum zero).
-        // Pseudo sum 0x1403 + proto/len 0x1108 + header 0x0072 = 0x257d,
-        // complement 0xda82.
+        // Pseudo sum 0x1403 + proto/len 0x0019 + header 0x0072 = 0x148e,
+        // complement 0xeb71.
         let udp = [0x00, 0x35, 0x00, 0x35, 0x00, 0x08, 0x00, 0x00];
         let cks = pseudo_header_checksum(&[10, 0, 0, 1], &[10, 0, 0, 2], 17, &udp);
-        assert_eq!(cks, 0xda82);
+        assert_eq!(cks, 0xeb71);
     }
 }

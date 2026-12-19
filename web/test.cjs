@@ -316,6 +316,112 @@ const fs = require("node:fs");
     await device(1);
     await command("ping 10.2.0.10");
     assert.match(await page.innerText("#output"), /Received = 4/);
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/bundle.sund");
+    await page.waitForFunction(() => view.nodes.length === 4);
+    await device(0);
+    for (const c of [
+      "enable",
+      "conf t",
+      "int fa0/1",
+      "channel-group 1 mode active",
+      "exit",
+      "int fa0/2",
+      "channel-group 1 mode act",
+      "end",
+    ])
+      await command(c);
+    await click("skip");
+    await page.waitForFunction(() =>
+      view.nodes[0].ports
+        .slice(0, 2)
+        .every((p) => p.tree?.includes("Po1") && p.tree.includes("Forwarding")),
+    );
+    await command("show etherchannel summary");
+    assert.match(
+      await page.innerText("#output"),
+      /FastEthernet0.2 active bundled/,
+    );
+    await device(2);
+    await command("ping 192.0.2.2");
+    assert.match(await page.innerText("#output"), /Received = 4/);
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/rip.sund");
+    await page.waitForFunction(() => view.nodes.length === 5);
+    for (const i of [0, 1, 2]) {
+      await device(i);
+      for (const c of [
+        "enable",
+        "conf t",
+        "router rip",
+        "version 2",
+        "network 192.0.2.0",
+        "network 10.0.0.0",
+        "end",
+      ])
+        await command(c);
+    }
+    await click("skip");
+    await device(0);
+    await command("show ip route");
+    assert.match(await page.innerText("#output"), /120\/2.*192\.0\.2\.2/);
+    await device(3);
+    await command("ping 10.2.0.10");
+    assert.match(await page.innerText("#output"), /Received = 4/);
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/svi.sund");
+    await page.waitForFunction(() => view.nodes.length === 3);
+    await device(0);
+    for (const c of [
+      "enable",
+      "conf t",
+      "ip routing",
+      "int vlan 10",
+      "ip address 10.1.0.1 255.255.255.0",
+      "no shut",
+      "exit",
+      "int vlan 20",
+      "ip address 10.2.0.1 255.255.255.0",
+      "no shutdown",
+      "end",
+      "show ip route",
+    ])
+      await command(c);
+    assert.match(await page.innerText("#output"), /10\.2\.0\.0.*Vlan20/);
+    await device(1);
+    await command("ping 10.2.0.10");
+    assert.match(await page.innerText("#output"), /Received = 4/);
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/ipv6.sund");
+    await page.waitForFunction(() => view.nodes.length === 5);
+    for (const [i, route] of [
+      [2, "ipv6 route 2001:db8:2::/64 2001:db8:12::2"],
+      [3, "ipv6 route ::/0 2001:db8:12::1"],
+    ]) {
+      await device(i);
+      for (const c of [
+        "enable",
+        "conf t",
+        "ipv6 unicast-routing",
+        route,
+        "end",
+      ])
+        await command(c);
+    }
+    await device(0);
+    await command("ipconfig /auto6");
+    assert.match(await page.innerText("#output"), /SLAAC assigned/);
+    await command("ping 2001:db8:2::10");
+    assert.match(await page.innerText("#output"), /ICMPv6.*Received = 4/);
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
     assert.deepEqual(errors, []);
     console.log(
       "Native/WASM parity, routed ping, assessment and file round trip passed",

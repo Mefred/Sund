@@ -48,3 +48,106 @@ cargo run -p sund-cli -- ping /tmp/triangle.sbf --from PC0 --to 192.0.2.2
 ```
 
 The CLI grade command prints an evaluation and leaves the file unchanged.
+
+## Dual uplink
+
+Open [bundle.sund](bundle.sund). SW1 has two passive members and the
+cables cross. On SW0 enter the following commands.
+
+```
+enable
+configure terminal
+interface Fa0/1
+channel-group 1 mode active
+exit
+interface Fa0/2
+channel-group 1 mode active
+end
+show etherchannel summary
+```
+
+Advance time with **+60s** and repeat the show command. Both members
+should report bundled. Ping 192.0.2.2 from PC0, shut down either member,
+advance time and repeat. Two passive ends should stay suspended. The
+connectivity score alone cannot prove both members joined.
+
+## Three-hop branch
+
+Open [rip.sund](rip.sund). Try pinging 10.2.0.10 from PC0 before and
+after configuring all three routers.
+
+```
+enable
+configure terminal
+router rip
+version 2
+network 192.0.2.0
+network 10.0.0.0
+end
+show ip protocols
+```
+
+Advance time and run `show ip route` on R0. Expect 10.2.0.0/24 via
+192.0.2.2 with distance 120 and metric 2. On R2 remove the LAN with
+`no network 10.0.0.0` under `router rip`. Check the withdrawal and repeat
+the ping. The activity grades reachability. Automated tests also verify
+route origin, timeout, ACL filtering and replay.
+
+## Trusted DHCP uplink
+
+Open [relay.sund](relay.sund). Configure `ip helper-address 192.0.2.2` on
+R0 Gi0/0. Enable `ip dhcp snooping` and `ip dhcp snooping vlan 1` on SW0.
+Request a lease with `ipconfig /dhcp` on PC0. Verify that replies drop,
+then apply `ip dhcp snooping trust` to SW0 Gi0/1 and request again.
+Check `show ip dhcp snooping binding` for PC0 on Fa0/1 and ping
+`library.example`. The grader performs a fresh exchange in a private copy.
+
+Run the switching, snooping and routing regressions together with
+`cargo test -p sund-app --test tree --test relay --test rip`.
+
+## Campus core
+
+Open [svi.sund](svi.sund). The access ports and host gateways are already
+configured. On SW0 enter the following commands.
+
+```
+enable
+configure terminal
+interface vlan 10
+ip address 10.1.0.1 255.255.255.0
+no shutdown
+exit
+interface vlan 20
+ip address 10.2.0.1 255.255.255.0
+no shutdown
+end
+show ip interface brief
+```
+
+Grade the lab. Local gateway connectivity earns 3/10. Enter
+`configure terminal`, `ip routing` and `end`, then run `show ip route`.
+Both connected networks should be present. PC0 should now receive replies
+from 10.2.0.10 and earn 10/10. Shut down Fa0/2 and verify that the VLAN
+20 route disappears. Restore the port and repeat the ping.
+
+## IPv6 branch
+
+Open [ipv6.sund](ipv6.sund). PC0 can reach 2001:db8:1::1 for 2/10.
+On each router enter `enable`, `configure terminal` and
+`ipv6 unicast-routing`. Add the corresponding route and finish with `end`.
+
+| Router | Route |
+|---|---|
+| R0 | `ipv6 route 2001:db8:2::/64 2001:db8:12::2` |
+| R1 | `ipv6 route ::/0 2001:db8:12::1` |
+
+Run `ping 2001:db8:2::10` on PC0. Inspect the NDP and ICMPv6 events.
+The request reaches PC1 with hop limit 62. Use `show ipv6 neighbors` on R0
+to compare the LAN and transit neighbors. Grade again for 10/10.
+
+For a second exercise enter `ipconfig /auto6` on PC0. Verify the generated
+address with `show ipv6 interface brief`, inspect the learned default route
+with `show ipv6 route` and repeat the ping. Saving preserves the automatic
+configuration request. Reopening schedules fresh discovery.
+
+Run `cargo test -p sund-app --test svi --test ipv6` for the automated versions.

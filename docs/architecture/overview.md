@@ -114,8 +114,13 @@ configuration. Reset rebuilds the current document. The scheduler's own
 snapshot API remains available to headless callers.
 
 The fabric notifies bridge endpoints when point-to-point links attach or
-detach. Each switch maintains its own common tree and learns the root
-through queued BPDU frames. The editor accepts redundant switch paths.
+detach. Each switch elects a common root or independent VLAN roots from
+queued BPDUs. One bridge timer drives LACP selection before the tree
+instances run. Selected physical members map to a logical representative
+for learning, flooding and tree state. Egress hashes the MAC pair onto
+one member. Router RIP state owns a separate virtual timer and exchanges
+ordinary multicast UDP packets through the same links and ingress ACLs.
+Grading advances a private network fork for convergence. The editor accepts redundant switch paths.
 [Protocol details](../specifications/networking-l2-l3.md) describe the timing
 and limitations. A scheduled arrival records the original link ID, so
 immediate port reuse cannot deliver stale frames. Link lookup checks the
@@ -174,3 +179,18 @@ Grading forks the live network once, preserving virtual time and wiring.
 Checks run in order on the fork, so earlier probes can warm caches there.
 Only progress returns to the document. Saving a lab records configuration
 and layout, excluding pending events and transient learned state.
+
+## Routed gateways
+
+Hardware profiles select the multilayer switch kernel through a catalog
+capability. VLAN interfaces have dense internal indices separate from
+physical ports. IPv4 devices share one forwarding implementation. A switch
+drains its stack's output into the bridge forwarding path. The command
+registry limits routed operations by hardware and current mode, including
+during configuration replay.
+
+PCs and routers allocate IPv6 state on demand. The fixed header and ICMPv6
+codec live in sund-packet. The sund-devices IPv6 module owns routing,
+neighbor queues, address lifetimes and echo correlation. Console and
+assessment probes use the same bounded event driver. Activity grading
+runs on a fork so acquired neighbor state cannot change the live lab.
