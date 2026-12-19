@@ -327,14 +327,21 @@ impl DhcpServerLeases {
     /// address. Calling this again for the same client returns its existing
     /// binding, making DISCOVER retries idempotent.
     pub fn offer(&mut self, mac: [u8; 6], now_ticks: u64) -> Option<DhcpOffer> {
+        self.offer_excluding(mac,now_ticks,&[])
+    }
+    /// Keep relay and server addresses out of the allocation range.
+    pub fn offer_excluding(&mut self,mac:[u8;6],now_ticks:u64,reserved:&[Ipv4Addr])->Option<DhcpOffer>{
         self.expire(now_ticks);
+        let gateway=self.gateway;
+        let available=|ip:Ipv4Addr|Some(ip)!=gateway && !reserved.contains(&ip);
+        if self.bindings.get(&mac).is_some_and(|b|!available(b.ip)){self.bindings.remove(&mac);}
         let ip = if let Some(binding) = self.bindings.get(&mac) {
             binding.ip
         } else {
-            let used: Vec<u32> = self.bindings.values().map(|b| u32::from(b.ip)).collect();
+            let used: std::collections::BTreeSet<u32> = self.bindings.values().map(|b| u32::from(b.ip)).collect();
             let start = u32::from(self.start);
             let end = u32::from(self.end);
-            let free = (start..=end).find(|addr| !used.contains(addr))?;
+            let free = (start..=end).find(|addr| !used.contains(addr) && available(Ipv4Addr::from(*addr)))?;
             Ipv4Addr::from(free)
         };
         self.bindings.insert(
@@ -358,6 +365,7 @@ impl DhcpServerLeases {
 
     /// Commits a pending binding when the server sends ACK.
     pub fn commit(&mut self, mac: [u8; 6], ip: Ipv4Addr, now_ticks: u64) -> bool {
+        self.expire(now_ticks);
         match self.bindings.get_mut(&mac) {
             Some(binding) if binding.ip == ip => {
                 binding.pending = false;

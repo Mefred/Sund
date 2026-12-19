@@ -39,11 +39,14 @@
         class="spacer"
       ></span
       ><button id="fresh">＋ New</button><button id="open">Open</button
-      ><input type="file" hidden id="file" accept=".pkt,.pka,.sund" /><button
-        class="primary"
-        id="save"
-      >
-        ↓ Save .sund
+      ><input
+        type="file"
+        hidden
+        id="file"
+        accept=".pkt,.pka,.sund,.sbf"
+      /><button class="primary" id="save">↓ Save .sund</button>
+      <button id="binary" title="Download compact Sund Binary Format">
+        ↓ .sbf
       </button>
     </header>
     <nav>
@@ -55,6 +58,7 @@
         ⌁ Cable</button
       ><button id="duplicate" title="Duplicate selection (Ctrl D)">
         Duplicate</button
+      ><button id="activity">Activity</button
       ><button id="del" title="Delete selection">Delete</button
       ><span class="spacer"></span
       ><button
@@ -72,6 +76,11 @@
         title="Step through captured events, then pending simulation events"
       >
         ▹| Step</button
+      ><button
+        id="skip"
+        title="Process up to 60 virtual seconds (20,000 events)"
+      >
+        +60s</button
       ><button id="play" class="primary">▶ Play</button
       ><button id="inspect" title="Toggle inspector">◨</button>
     </nav>
@@ -131,6 +140,8 @@
               <option>RX</option>
               <option>ARP</option>
               <option>ICMP</option>
+              <option>STP</option>
+              <option>ACL</option>
               <option>UDP</option>
               <option>DNS</option>
               <option>DHCP</option>
@@ -166,6 +177,33 @@
       <pre></pre>
       <button onclick="this.parentNode.close()">Close</button>
     </dialog>
+    <dialog id="activityDialog">
+      <form id="author">
+        <div class="row">
+          <h3>Learning activity</h3>
+          <span class="spacer"></span
+          ><button type="button" onclick="this.closest('dialog').close()">
+            Close
+          </button>
+        </div>
+        <p id="progress"></p>
+        <label
+          >Instructions<textarea id="instructions" rows="3"></textarea>
+        </label>
+        <div id="goals"></div>
+        <button type="button" id="addGoal">＋ Objective</button>
+        <label
+          >Instructor feedback<textarea id="feedback" rows="2"></textarea>
+        </label>
+        <div class="row">
+          <button type="button" class="primary" id="grade">
+            Grade saved activity</button
+          ><span class="spacer"></span
+          ><button type="submit" id="attach">Apply objectives</button>
+        </div>
+      </form>
+    </dialog>
     <script src="app.js"></script>
+    <script src="activity.js"></script>
   </body>
 </html>

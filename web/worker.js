@@ -17,7 +17,11 @@ onmessage = async ({ data: { file, ...request } }) => {
     const reply = JSON.parse(
       decoder.decode(new Uint8Array(w.memory.buffer, ptr, w.output_size())),
     );
-    postMessage({ request, ...reply });
+    if (reply.size) {
+      const p = w.binary_ptr();
+      const file = w.memory.buffer.slice(p, p + reply.size);
+      postMessage({ request, file }, [file]);
+    } else postMessage({ request, ...reply });
   } catch (e) {
     postMessage({ request, error: String(e) });
   }

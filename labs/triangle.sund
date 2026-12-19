@@ -1,0 +1,26 @@
+{
+ "format":"sund","format_version":1,"name":"Redundant campus",
+ "positions":{"SW0":[400,100],"SW1":[190,350],"SW2":[610,350],"PC0":[20,350],"PC1":[780,350]},
+ "nodes":[
+  {"name":"SW0","kind":"switch"},
+  {"name":"SW1","kind":"switch","config":["spanning-tree priority 8192"]},
+  {"name":"SW2","kind":"switch"},
+  {"name":"PC0","kind":"pc","config":["ipconfig /ip 192.0.2.1 255.255.255.0"]},
+  {"name":"PC1","kind":"pc","config":["ipconfig /ip 192.0.2.2 255.255.255.0"]}
+ ],
+ "links":[
+  {"a":{"node":"SW0","port":"Fa0/1"},"b":{"node":"SW1","port":"Fa0/1"}},
+  {"a":{"node":"SW1","port":"Fa0/2"},"b":{"node":"SW2","port":"Fa0/1"}},
+  {"a":{"node":"SW2","port":"Fa0/2"},"b":{"node":"SW0","port":"Fa0/2"}},
+  {"a":{"node":"PC0","port":"Fa0"},"b":{"node":"SW1","port":"Fa0/3"}},
+  {"a":{"node":"PC1","port":"Fa0"},"b":{"node":"SW2","port":"Fa0/3"}}
+ ],
+ "activity":{
+  "instructions":"Make SW0 the root by changing only its bridge priority. Keep all cables connected. Verify SW2 blocks Fa0/1 and PC0 can reach PC1. Use +60s after each change.",
+  "objectives":[
+   {"title":"Elect SW0","points":3,"hint":"Use a priority below 8192 on SW0.","check":{"type":"stp-root","device":"SW0"}},
+   {"title":"Block the redundant path","points":3,"hint":"Compare bridge IDs with show spanning-tree. Lower priority wins.","check":{"type":"stp-alternate","device":"SW2","interface":"Fa0/1"}},
+   {"title":"Preserve end-to-end reachability","points":4,"check":{"type":"connectivity","from":"PC0","to":"192.0.2.2","min_success_pct":100}}
+  ]
+ }
+}

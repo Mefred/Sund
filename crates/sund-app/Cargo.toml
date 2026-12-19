@@ -13,3 +13,4 @@ sund-topology.workspace = true
 sund-devices.workspace = true
 sund-compat.workspace = true
 serde.workspace = true
+sund-activity.workspace = true

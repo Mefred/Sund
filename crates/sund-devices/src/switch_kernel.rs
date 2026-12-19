@@ -11,16 +11,14 @@
 //!   broadcast, and multicast flooded within the VLAN.
 //! * Frames are forwarded after a small configurable processing delay
 //!   (store-and-forward switch latency), modeled with device timers.
-//! * Spanning Tree is not yet implemented; looped topologies will
-//!   reproduce the real broadcast storm. Do not connect switches in a
-//!   loop until STP lands.
+//! * A common spanning tree gates learning and forwarding across VLANs.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
+use sund_packet::MacAddr;
 use sund_packet::ethernet::{EtherType, Frame, VlanTag};
 use sund_packet::mac::BROADCAST;
-use sund_packet::MacAddr;
 use sund_sim::device::DeviceTimerId;
 use sund_sim::{LogKind, NetCtx};
 
@@ -66,6 +64,27 @@ impl PortMode {
     }
 }
 
+/// Dynamic access-port policy. Learned addresses and counters are runtime state.
+#[derive(Clone, Debug)]
+pub struct PortSecurity {
+    pub maximum: u16,
+    pub restrict: bool,
+    pub learned: BTreeSet<MacAddr>,
+    pub violations: u64,
+    pub disabled: bool,
+}
+impl Default for PortSecurity {
+    fn default() -> Self {
+        Self {
+            maximum: 1,
+            restrict: false,
+            learned: BTreeSet::new(),
+            violations: 0,
+            disabled: false,
+        }
+    }
+}
+
 /// One switch port.
 #[derive(Clone, Debug)]
 pub struct SwitchPort {
@@ -73,7 +92,7 @@ pub struct SwitchPort {
     pub index: u16,
     /// IOS name, e.g. `FastEthernet0/1`.
     pub name: String,
-    /// Port MAC (used for STP later; frames are forwarded transparently).
+    /// Port MAC (used for STP; frames are forwarded transparently).
     pub mac: MacAddr,
     /// Administrative state.
     pub admin_up: bool,
@@ -83,6 +102,8 @@ pub struct SwitchPort {
     pub bandwidth_bps: u64,
     /// Description.
     pub description: String,
+    pub security: Option<PortSecurity>,
+    pub path_cost: Option<u32>,
     /// Traffic counters.
     pub counters: crate::ip_stack::PortCounters,
 }
@@ -90,7 +111,7 @@ pub struct SwitchPort {
 impl SwitchPort {
     /// `true` when the port forwards frames.
     pub fn is_forwarding(&self) -> bool {
-        self.admin_up
+        self.admin_up && !self.security.as_ref().is_some_and(|s| s.disabled)
     }
 
     /// IOS `switchport` configuration lines for this port.
@@ -115,12 +136,26 @@ impl SwitchPort {
                 }
                 lines.push(" switchport mode trunk".to_string());
                 let list: Vec<String> = allowed.iter().map(|v| v.to_string()).collect();
-                if list.join(",") != "1" {
+                if allowed.is_empty() {
+                    lines.push(" switchport trunk allowed vlan none".into())
+                } else if allowed.len() != 4094 {
                     lines.push(format!(" switchport trunk allowed vlan {}", list.join(",")));
                 }
                 if *native != 1 {
                     lines.push(format!(" switchport trunk native vlan {}", native));
                 }
+            }
+        }
+        if let Some(cost) = self.path_cost {
+            lines.push(format!(" spanning-tree cost {cost}"));
+        }
+        if let Some(sec) = &self.security {
+            lines.push(" switchport port-security".into());
+            if sec.maximum != 1 {
+                lines.push(format!(" switchport port-security maximum {}", sec.maximum))
+            }
+            if sec.restrict {
+                lines.push(" switchport port-security violation restrict".into())
             }
         }
         if !self.admin_up {
@@ -152,11 +187,13 @@ struct PendingForward {
     due: Duration,
     port: u16,
     frame: Frame,
+    vlan: u16,
 }
 
 /// The Layer-2 kernel.
 #[derive(Clone, Debug)]
 pub struct SwitchKernel {
+    pub tree: crate::stp::Tree,
     /// Ports in index order.
     pub ports: Vec<SwitchPort>,
     /// VLAN database: id -> name.
@@ -179,6 +216,7 @@ impl SwitchKernel {
         let mut vlans = BTreeMap::new();
         vlans.insert(1, "default".to_string());
         SwitchKernel {
+            tree: Default::default(),
             ports,
             vlans,
             mac_table: HashMap::new(),
@@ -189,6 +227,10 @@ impl SwitchKernel {
         }
     }
 
+    pub fn topology_change(&mut self) {
+        self.mac_table.retain(|_, v| v.entry_type == "STATIC");
+        self.pending.clear();
+    }
     /// Resolves a typed port name to an index (see `naming::resolve_port`).
     pub fn port_by_name(&self, name: &str) -> Option<u16> {
         crate::naming::resolve_port(&self.ports_as_descs(), name)
@@ -216,14 +258,27 @@ impl SwitchKernel {
     /// Processes a frame that arrived on `port`.
     pub fn receive_frame(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
         let now = ctx.now();
-        let Some(ingress) = self.ports.get(port as usize).cloned() else {
+        let Some(ingress) = self.ports.get_mut(port as usize) else {
             return;
         };
         if !ingress.is_forwarding() {
-            ctx.log(LogKind::FrameDrop, Some(port), "ingress port not forwarding");
+            ctx.log(
+                LogKind::FrameDrop,
+                Some(port),
+                "ingress port not forwarding",
+            );
             return;
         }
 
+        if frame.dst == crate::stp::GROUP {
+            if self.tree.receive(ctx, port, &frame) {
+                self.mac_table.retain(|_, v| v.entry_type == "STATIC");
+            }
+            return;
+        }
+        if !self.tree.learning(port) {
+            return;
+        }
         // --- Ingress VLAN classification ---
         let ingress_vlan = match frame.outer_vlan() {
             Some(tagged) => match &ingress.mode {
@@ -253,85 +308,70 @@ impl SwitchKernel {
             },
         };
 
-        // --- Learning ---
-        self.learn(ctx, ingress_vlan, frame.src, port, now);
-
-        // --- Forwarding decision ---
-        let is_broadcast = frame.dst.is_broadcast();
-        let is_multicast = frame.dst.is_multicast();
-        let out_ports: Vec<u16> = if is_broadcast || is_multicast {
-            self.ports
-                .iter()
-                .filter(|p| p.index != port && p.is_forwarding() && p.mode.carries(ingress_vlan))
-                .map(|p| p.index)
-                .collect()
-        } else {
-            match self.mac_table.get(&(ingress_vlan, frame.dst)).copied() {
-                Some(entry) if entry.port != port => {
-                    // Lazily expire: entry must still be fresh.
-                    if now.as_duration() - entry.last_seen < self.aging_time {
-                        vec![entry.port]
-                    } else {
-                        self.mac_table.remove(&(ingress_vlan, frame.dst));
-                        self.ports
-                            .iter()
-                            .filter(|p| p.index != port && p.is_forwarding() && p.mode.carries(ingress_vlan))
-                            .map(|p| p.index)
-                            .collect()
-                    }
-                }
-                Some(_) => {
-                    // Learned on the ingress port: do not loop back.
-                    ctx.log(
-                        LogKind::FrameDrop,
-                        Some(port),
-                        format!(
-                            "destination {} learned on ingress port; not forwarding",
-                            frame.dst
-                        ),
-                    );
-                    Vec::new()
-                }
-                None => self
-                    .ports
-                    .iter()
-                    .filter(|p| p.index != port && p.is_forwarding() && p.mode.carries(ingress_vlan))
-                    .map(|p| p.index)
-                    .collect(),
-            }
-        };
-
-        if out_ports.is_empty() {
+        if !ingress.mode.carries(ingress_vlan)
+            || !self.vlans.contains_key(&ingress_vlan)
+            || frame.vlans.len() > 1
+        {
+            ctx.log(
+                LogKind::FrameDrop,
+                Some(port),
+                "inactive, disallowed or stacked VLAN",
+            );
             return;
         }
-
-        let action = if is_broadcast {
-            "flood (broadcast)"
-        } else if is_multicast {
-            "flood (multicast)"
-        } else {
-            "forward"
-        };
-
-        for out in out_ports {
-            let out_port = &self.ports[out as usize];
-            let mut out_frame = frame.clone();
-            match (&out_port.mode, &ingress.mode) {
-                // Trunk -> trunk: retag if needed (cross-VLAN relay does
-                // not happen here since we forward within one VLAN).
-                (PortMode::Trunk { .. }, _) => {
-                    if out_frame.vlans.is_empty() {
-                        out_frame.vlans.push(VlanTag::new(ingress_vlan));
-                    }
+        if !frame.src.is_unicast() || frame.src.0 == [0; 6] {
+            ctx.log(LogKind::FrameDrop, Some(port), "invalid source MAC");
+            return;
+        }
+        if let Some(sec) = &mut ingress.security {
+            if !sec.learned.contains(&frame.src) && sec.learned.len() >= sec.maximum as usize {
+                sec.violations += 1;
+                sec.disabled = !sec.restrict;
+                if sec.disabled {
+                    self.mac_table.retain(|_, e| e.port != port);
                 }
-                (PortMode::Access(_), _) => {
-                    out_frame.vlans.clear();
-                }
+                ctx.log(
+                    LogKind::FrameDrop,
+                    Some(port),
+                    format!(
+                        "port-security violation from {} ({})",
+                        frame.src,
+                        if sec.disabled {
+                            "err-disabled"
+                        } else {
+                            "restrict"
+                        }
+                    ),
+                );
+                return;
             }
-            let summary = frame.summary();
-            self.enqueue_forward(ctx, out, out_frame);
-            let _ = action;
-            let _ = summary;
+            sec.learned.insert(frame.src);
+        }
+        ingress.counters.packets_in += 1;
+        ingress.counters.bytes_in += frame.wire_len() as u64;
+        self.learn(ctx, ingress_vlan, frame.src, port, now);
+        if !self.tree.forwarding(port) {
+            return;
+        }
+        let key = (ingress_vlan, frame.dst);
+        let known = self.mac_table.get(&key).copied().filter(|entry| {
+            let p = &self.ports[entry.port as usize];
+            p.is_forwarding()
+                && self.tree.forwarding(entry.port)
+                && p.mode.carries(ingress_vlan)
+                && (entry.entry_type == "STATIC"
+                    || now.as_duration().saturating_sub(entry.last_seen) < self.aging_time)
+        });
+        let ports = match known {
+            Some(entry) if entry.port == port => return,
+            Some(entry) => vec![entry.port],
+            None => {
+                self.mac_table.remove(&key);
+                self.flood_ports(ingress_vlan, port)
+            }
+        };
+        for out in ports {
+            self.enqueue_forward(ctx, out, ingress_vlan, frame.clone());
         }
     }
 
@@ -363,7 +403,10 @@ impl SwitchKernel {
                     Some(port),
                     format!(
                         "{} moved from {} to {} (vlan {})",
-                        src, self.ports[old.port as usize].name, self.ports[port as usize].name, vlan
+                        src,
+                        self.ports[old.port as usize].name,
+                        self.ports[port as usize].name,
+                        vlan
                     ),
                 );
                 self.mac_table.insert(key, fresh);
@@ -384,9 +427,14 @@ impl SwitchKernel {
 
     /// Queues a frame for forwarding after the processing delay and makes
     /// sure a timer is scheduled.
-    fn enqueue_forward(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
+    fn enqueue_forward(&mut self, ctx: &mut NetCtx, port: u16, vlan: u16, frame: Frame) {
         let due = ctx.now().as_duration() + self.processing_delay;
-        self.pending.push_back(PendingForward { due, port, frame });
+        self.pending.push_back(PendingForward {
+            due,
+            port,
+            vlan,
+            frame,
+        });
         if !self.forward_timer_scheduled {
             self.forward_timer_scheduled = true;
             ctx.schedule_timer(
@@ -399,28 +447,21 @@ impl SwitchKernel {
     /// Handles the forwarding timer: transmits everything due.
     pub fn forward_tick(&mut self, ctx: &mut NetCtx) {
         let now = ctx.now().as_duration();
-        let due: Vec<PendingForward> = {
-            let mut due = Vec::new();
-            while let Some(pf) = self.pending.front() {
-                if pf.due <= now {
-                    due.push(self.pending.pop_front().unwrap());
-                } else {
-                    break;
+        while self.pending.front().is_some_and(|pf| pf.due <= now) {
+            let mut pf = self.pending.pop_front().unwrap();
+            let p = &mut self.ports[pf.port as usize];
+            if self.tree.forwarding(pf.port)
+                && p.is_forwarding()
+                && p.mode.carries(pf.vlan)
+                && self.vlans.contains_key(&pf.vlan)
+            {
+                if p.mode.is_native_for(pf.vlan) {
+                    pf.frame.vlans.clear();
+                } else if pf.frame.vlans.is_empty() {
+                    pf.frame.vlans.push(VlanTag::new(pf.vlan));
                 }
-            }
-            due
-        };
-        for pf in due {
-            let port_up = self
-                .ports
-                .get(pf.port as usize)
-                .map(|p| p.is_forwarding())
-                .unwrap_or(false);
-            if port_up {
-                if let Some(p) = self.ports.get_mut(pf.port as usize) {
-                    p.counters.packets_out += 1;
-                    p.counters.bytes_out += pf.frame.wire_len() as u64;
-                }
+                p.counters.packets_out += 1;
+                p.counters.bytes_out += pf.frame.wire_len() as u64;
                 ctx.transmit(pf.port, pf.frame);
             } else {
                 ctx.log(
@@ -444,7 +485,11 @@ impl SwitchKernel {
     pub fn aging_tick(&mut self, ctx: &mut NetCtx) {
         let removed = self.age_out(ctx.now().as_duration());
         if removed > 0 {
-            ctx.log(LogKind::MacLearn, None, format!("aged out {removed} MAC entries"));
+            ctx.log(
+                LogKind::MacLearn,
+                None,
+                format!("aged out {removed} MAC entries"),
+            );
         }
         ctx.schedule_timer(self.aging_time, DeviceTimerId::new(TIMER_MAC_AGING, 0));
     }
@@ -459,7 +504,12 @@ impl SwitchKernel {
     pub fn flood_ports(&self, vlan: u16, except: u16) -> Vec<u16> {
         self.ports
             .iter()
-            .filter(|p| p.index != except && p.is_forwarding() && p.mode.carries(vlan))
+            .filter(|p| {
+                p.index != except
+                    && self.tree.forwarding(p.index)
+                    && p.is_forwarding()
+                    && p.mode.carries(vlan)
+            })
             .map(|p| p.index)
             .collect()
     }

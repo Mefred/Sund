@@ -38,6 +38,15 @@ impl SundApp {
 
                 cx.notify();
             }))
+            .child(self.tool_button(cx, "+60s", |a, c| {
+                a.playing = false;
+                a.anims.clear();
+                if !a.studio.skip_minute() {
+                    a.notice("Event budget reached before 60 seconds".into());
+                }
+                a.consumed_log = a.studio.net.log().total();
+                c.notify();
+            }))
             .child(self.tool_button(cx, "Reset", |app, cx| {
                 match Studio::new(app.studio.doc.clone()) {
                     Ok(studio) => app.replace(studio),
@@ -128,13 +137,17 @@ impl SundApp {
     }
 
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let items = vec![
-            ("PC", "pc", theme::PC),
-            ("Switch 2960 · 8", "switch", theme::SWITCH),
-            ("Switch 2960 · 24", "2960", theme::SWITCH),
-            ("Router 1841", "1841", theme::ROUTER),
-            ("Router 2911", "router", theme::ROUTER),
-        ];
+        let items = sund_topology::catalog::PROFILES.iter().map(|p| {
+            (
+                p.name,
+                p.key,
+                match p.kind {
+                    "pc" => theme::PC,
+                    "switch" => theme::SWITCH,
+                    _ => theme::ROUTER,
+                },
+            )
+        });
         let mut col = div()
             .id("library")
             .overflow_y_scroll()
@@ -254,6 +267,39 @@ impl SundApp {
                     c.notify()
                 }),
             );
+        if self.studio.doc.nodes.is_empty() {
+            col=col.child(self.tool_button(cx,"ACL lab",|a,c|{
+                match Studio::access_lab(){Ok(s)=>a.replace(s),Err(e)=>a.notice(e)}
+                c.notify()
+            }));
+            col=col.child(self.tool_button(cx,"DHCP lab",|a,c|{
+                match Studio::relay_lab(){Ok(s)=>a.replace(s),Err(e)=>a.notice(e)}
+                c.notify()
+            }));
+            col = col.child(self.tool_button(cx, "STP lab", |a, c| {
+                match Studio::triangle() {
+                    Ok(s) => a.replace(s),
+                    Err(e) => a.notice(e),
+                }
+                c.notify()
+            }));
+        }
+        if let Some(activity) = &self.studio.doc.activity {
+            col = col.child(div().text_size(px(11.)).child(SharedString::from(format!(
+                "{} · Best {}/{} · {} attempts",
+                activity.instructions,
+                activity.best,
+                activity.total(),
+                activity.attempts
+            ))));
+            col = col.child(self.tool_button(cx, "Grade activity", |a, c| {
+                let msg = a.studio.grade().unwrap_or_else(|e| e);
+                a.bottom = true;
+                a.notice(msg);
+                a.scroll.scroll_to_bottom();
+                c.notify()
+            }));
+        }
         col.child(
             div()
                 .mt_4()
@@ -345,9 +391,13 @@ impl SundApp {
                             .iter()
                             .position(|l| l.id == link)
                             .unwrap();
+                        let label = self
+                            .studio
+                            .tree_label(id, i as u16).or_else(||self.studio.acl_label(id,i as u16))
+                            .unwrap_or_else(|| format!("{:?}", device.port_state(i as u16)));
                         panel = panel.child(self.tool_button(
                             cx,
-                            &format!("{} {:?} ×", p.name, device.port_state(i as u16)),
+                            &format!("{} {} ×", p.name, label),
                             move |a, c| {
                                 a.edit(Edit::Disconnect { index });
                                 c.notify()

@@ -9,6 +9,7 @@ struct Worker {
     input: Vec<u8>,
     file: Vec<u8>,
     output: Vec<u8>,
+    binary: Vec<u8>,
     cursor: usize,
 }
 impl Worker {
@@ -21,8 +22,12 @@ impl Worker {
         let op = field("op");
         let mut reset = true;
         match op {
+            "catalog" => return Ok(json!({"profiles":sund_app::PROFILES})),
             "init" => {}
             "new" => self.studio = Studio::new(sund_app::empty())?,
+            "access"=>self.studio=Studio::access_lab()?,
+            "relay"=>self.studio=Studio::relay_lab()?,
+            "triangle" => self.studio = Studio::triangle()?,
             "demo" => self.studio = Studio::new(demo_spec())?,
             "open" => {
                 (self.studio, msg) = Studio::open(field("filename"), &self.file)?;
@@ -36,6 +41,10 @@ impl Worker {
                 if op == "tab" || field("line").is_empty() {
                     return Ok(json!({"terminal":terminal}));
                 }
+            }
+            "grade" => {
+                msg = self.studio.grade()?;
+                reset = false;
             }
             "assess" => {
                 let task = sund_activity::Task::Connectivity {
@@ -54,12 +63,23 @@ impl Worker {
                 self.studio.queue_ping(field("name"), field("target"))?;
                 reset = false;
             }
+            "skip" => {
+                reset = false;
+                if !self.studio.skip_minute() {
+                    msg =
+                        "Event budget reached before 60 seconds. Advance again to continue.".into();
+                }
+            }
             "step" => {
                 reset = false;
                 self.studio
                     .advance(r["count"].as_u64().unwrap_or(1) as usize);
             }
             "reset" => self.studio = Studio::new(self.studio.doc.clone())?,
+            "binary" => {
+                self.binary = self.studio.doc.to_sbf().map_err(|e| e.to_string())?;
+                return Ok(json!({"size":self.binary.len()}));
+            }
             "save" => return Ok(json!({"file":self.studio.doc.to_json()})),
             _ => {
                 let old = self.studio.doc.clone();
@@ -75,7 +95,8 @@ impl Worker {
         }
         let view = self.studio.view(self.cursor);
         self.cursor = self.studio.net.log().total();
-        let doc = (!matches!(op, "step" | "assess" | "queue")).then(|| self.studio.doc.to_json());
+        let doc = (!matches!(op, "step" | "skip" | "assess" | "queue"))
+            .then(|| self.studio.doc.to_json());
         Ok(json!({
             "view":view,"message":msg,"selection":selection,
             "terminal":terminal,"reset":reset,"doc":doc
@@ -85,7 +106,7 @@ impl Worker {
 thread_local! {
     static STATE:RefCell<Worker>=RefCell::new(Worker{
         studio:Studio::new(demo_spec()).unwrap(),
-        input:vec![],output:vec![],file:vec![],cursor:0
+        input:vec![],output:vec![],binary:vec![],file:vec![],cursor:0
     });
 }
 
@@ -109,4 +130,9 @@ pub extern "C" fn dispatch() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn output_size() -> usize {
     STATE.with_borrow(|s| s.output.len())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn binary_ptr() -> *const u8 {
+    STATE.with_borrow(|s| s.binary.as_ptr())
 }

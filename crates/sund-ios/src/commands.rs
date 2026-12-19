@@ -127,6 +127,16 @@ pub fn build_tables() -> ModeTables {
     // ---------------- Global configuration ----------------
     let mut global = Node::default();
     global.add(
+        &[L("spanning-tree"), L("priority"), P(ParamKind::Number)],
+        "Common tree priority (0-61440 in increments of 4096)",
+        TREE_PRIORITY,
+    );
+    global.add(
+        &[L("no"), L("spanning-tree"), L("priority")],
+        "Restore bridge priority 32768",
+        TREE_DEFAULT,
+    );
+    global.add(
         &[L("hostname"), P(ParamKind::Word)],
         "Set the device name",
         HOSTNAME,
@@ -151,17 +161,26 @@ pub fn build_tables() -> ModeTables {
         "Remove the enable password",
         NO_ENABLE_PASSWORD,
     );
-    global.add(
-        &[
+    for next in [ParamKind::Ipv4, ParamKind::Interface] {
+        let mut route = vec![
             L("ip"),
             L("route"),
             P(ParamKind::Ipv4),
             P(ParamKind::Mask),
-            P(ParamKind::Ipv4),
-        ],
-        "Static route via next-hop address",
-        IP_ROUTE,
-    );
+            P(next),
+        ];
+        global.add(
+            &route,
+            "Static route via gateway or exit interface",
+            IP_ROUTE,
+        );
+        route.push(P(ParamKind::Number));
+        global.add(
+            &route,
+            "Static route with administrative distance (1-254)",
+            IP_ROUTE,
+        );
+    }
     global.add(
         &[
             L("no"),
@@ -225,6 +244,19 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- Interface configuration ----------------
     let mut iface = Node::default();
+    iface.add(&[L("ip"),L("helper-address"),P(ParamKind::Ipv4)],"Relay DHCP broadcasts to one server",HELPER);
+    iface.add(&[L("no"),L("ip"),L("helper-address"),P(ParamKind::Ipv4)],"Remove DHCP relay",NO_HELPER);
+    crate::acl::register(&mut global,&mut iface,&mut priv_);
+    iface.add(
+        &[L("spanning-tree"), L("cost"), P(ParamKind::Number)],
+        "Override STP path cost (1-200000000)",
+        TREE_COST,
+    );
+    iface.add(
+        &[L("no"), L("spanning-tree"), L("cost")],
+        "Use link speed to calculate STP cost",
+        NO_TREE_COST,
+    );
     iface.add(
         &[
             L("ip"),
@@ -287,7 +319,7 @@ pub fn build_tables() -> ModeTables {
             L("trunk"),
             L("allowed"),
             L("vlan"),
-            P(ParamKind::VlanList),
+            P(ParamKind::Rest),
         ],
         "Set allowed VLANs on trunk",
         SW_TRUNK_ALLOWED,
@@ -302,6 +334,51 @@ pub fn build_tables() -> ModeTables {
         ],
         "Set native VLAN",
         SW_TRUNK_NATIVE,
+    );
+    iface.add(
+        &[L("switchport"), L("port-security")],
+        "Enable dynamic access-port security",
+        PORT_SECURITY,
+    );
+    iface.add(
+        &[L("no"), L("switchport"), L("port-security")],
+        "Remove port security",
+        NO_PORT_SECURITY,
+    );
+    iface.add(
+        &[
+            L("switchport"),
+            L("port-security"),
+            L("maximum"),
+            P(ParamKind::Number),
+        ],
+        "Maximum learned secure MAC addresses",
+        PORT_MAX,
+    );
+    iface.add(
+        &[
+            L("switchport"),
+            L("port-security"),
+            L("violation"),
+            P(ParamKind::Word),
+        ],
+        "Violation action (restrict or shutdown)",
+        PORT_VIOLATION,
+    );
+    iface.add(
+        &[L("encapsulation"), L("dot1q"), P(ParamKind::Number)],
+        "Associate an Ethernet subinterface with a VLAN",
+        DOT1Q,
+    );
+    iface.add(
+        &[
+            L("encapsulation"),
+            L("dot1q"),
+            P(ParamKind::Number),
+            L("native"),
+        ],
+        "Receive and send native VLAN untagged",
+        DOT1Q_NATIVE,
     );
     iface.add(&[L("end")], "Return to privileged EXEC", END);
     iface.add(&[L("exit")], "Return to global configuration", EXIT);
@@ -382,6 +459,8 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- PC console ----------------
     let mut pc = Node::default();
+    pc.add(&[L("ipconfig"),L("/displaydns")],"Show live DNS cache and remaining TTL",DISPLAY_DNS);
+    pc.add(&[L("ipconfig"),L("/flushdns")],"Empty the DNS resolver cache",FLUSH_DNS);
     pc.add(&[L("ipconfig")], "Show network configuration", IPCONFIG);
     pc.add(
         &[L("ipconfig"), L("/all")],
@@ -462,6 +541,21 @@ pub fn build_tables() -> ModeTables {
 }
 
 fn add_switch_show(t: &mut Node) {
+    t.add(
+        &[L("show"), L("spanning-tree")],
+        "Common tree root, path cost and port roles",
+        SHOW_TREE,
+    );
+    t.add(
+        &[L("show"), L("port-security")],
+        "Secure MAC counts and violations",
+        SHOW_SECURITY,
+    );
+    t.add(
+        &[L("show"), L("interfaces"), L("trunk")],
+        "Native VLAN and allowed VLANs",
+        SHOW_TRUNK,
+    );
     use Token::Lit as L;
     t.add(
         &[L("show"), L("mac"), L("address-table")],
@@ -481,6 +575,8 @@ fn add_switch_show(t: &mut Node) {
 }
 
 fn add_router_show(t: &mut Node) {
+    crate::acl::show(t);
+    t.add(&[L("show"),L("ip"),L("dhcp"),L("relay")],"Show DHCP helper addresses",SHOW_HELPERS);
     use Token::{Lit as L, Param as P};
     t.add(
         &[L("show"), L("ip"), L("route")],
@@ -551,6 +647,9 @@ pub fn cisco_mac(mac: MacAddr) -> String {
 pub fn resolve_iface(host: &mut dyn CliHost, name: &str) -> Option<u16> {
     let node = host.node();
     let net = host.network();
+    if let Some(r) = net.device_as::<Router>(node) {
+        return r.stack.logical_port(name);
+    }
     net.device(node)
         .map(|d| sund_devices::naming::resolve_port(d.ports(), name))
         .unwrap_or(None)
@@ -572,14 +671,29 @@ pub fn run_ping(host: &mut dyn CliHost, dst: Ipv4Addr) -> Result<OutcomeView, St
     use sund_protocols::ping::PingOutcome;
     let node = host.node();
     let net = host.network();
-    net.act_on_device(node, |dev, ctx| {
-        if let Some(pc) = dev.as_any_mut().downcast_mut::<Pc>() {
-            let _ = pc.ping(ctx, dst);
-        } else if let Some(r) = dev.as_any_mut().downcast_mut::<Router>() {
-            let _ = r.ping(ctx, dst);
-        }
-    });
-    let settled = net.run_quiescent(2_000_000);
+    let id = net
+        .act_on_device(node, |dev, ctx| {
+            if let Some(pc) = dev.as_any_mut().downcast_mut::<Pc>() {
+                pc.ping(ctx, dst).ok()
+            } else {
+                dev.as_any_mut()
+                    .downcast_mut::<Router>()?
+                    .ping(ctx, dst)
+                    .ok()
+            }
+        })
+        .flatten()
+        .ok_or_else(|| format!("ping to {dst} could not start (check interface and route)"))?;
+    if !net.run_until_done(APP_MAX_EVENTS, |n| {
+        n.device_as::<Pc>(node)
+            .map(|p| &p.stack)
+            .or_else(|| n.device_as::<Router>(node).map(|r| &r.stack))
+            .is_some_and(|s| !s.ping_sessions.iter().any(|p| p.id == id))
+    }) {
+        return Err("Ping exceeded the event budget".into());
+    }
+    // Finish co-timed probe timers so stepping and synchronous execution agree.
+    net.run_bounded(std::time::Duration::ZERO, APP_MAX_EVENTS);
     let outcome: Option<PingOutcome> = net
         .act_on_device(node, |dev, _ctx| {
             if let Some(pc) = dev.as_any().downcast_ref::<Pc>() {
@@ -591,19 +705,14 @@ pub fn run_ping(host: &mut dyn CliHost, dst: Ipv4Addr) -> Result<OutcomeView, St
             }
         })
         .flatten();
-    match (settled, outcome) {
-        (true, Some(o)) => Ok(OutcomeView { dst, outcome: o }),
-        (_, None) => Err(format!(
-            "ping to {} did not complete (session lost); try again",
-            dst
-        )),
-        (false, Some(o)) => Ok(OutcomeView { dst, outcome: o }),
-    }
+    outcome
+        .map(|outcome| OutcomeView { dst, outcome })
+        .ok_or_else(|| format!("ping to {dst} did not complete"))
 }
 
 /// Event budget for application commands (DHCP/DNS). The state machines
 /// are bounded, so this is generous without allowing a runaway run.
-const APP_MAX_EVENTS: u64 = 100_000;
+const APP_MAX_EVENTS: usize = 100_000;
 
 /// Runs a DHCP acquisition to completion on the current PC/router.
 pub fn run_dhcp(host: &mut dyn CliHost) -> Result<DhcpAttemptResult, String> {
@@ -618,12 +727,13 @@ pub fn run_dhcp(host: &mut dyn CliHost) -> Result<DhcpAttemptResult, String> {
             Err("this device has no DHCP client".to_string())
         }
     });
-    match started {
-        Some(Ok(_)) => {}
-        Some(Err(e)) => return Err(e),
-        None => return Err("device is not attached to the simulation".to_string()),
-    }
-    if !net.run_quiescent(APP_MAX_EVENTS) {
+    let id = started.ok_or_else(|| "device is not attached to the simulation".to_string())??;
+    if !net.run_until_done(APP_MAX_EVENTS, |n| {
+        n.device_as::<Pc>(node)
+            .map(|p| &p.stack)
+            .or_else(|| n.device_as::<Router>(node).map(|r| &r.stack))
+            .is_some_and(|s| !s.dhcp_sessions.iter().any(|x| x.session.xid() == id))
+    }) {
         return Err("DHCP did not settle".to_string());
     }
     // Keep the PC console's DNS view in sync with the advertised servers.
@@ -678,12 +788,13 @@ pub fn run_nslookup(
             Err("this device has no DNS client".to_string())
         }
     });
-    match started {
-        Some(Ok(_)) => {}
-        Some(Err(e)) => return Err(e),
-        None => return Err("device is not attached to the simulation".to_string()),
-    }
-    if !net.run_quiescent(APP_MAX_EVENTS) {
+    let id = started.ok_or_else(|| "device is not attached to the simulation".to_string())??;
+    if !net.run_until_done(APP_MAX_EVENTS, |n| {
+        n.device_as::<Pc>(node)
+            .map(|p| &p.stack)
+            .or_else(|| n.device_as::<Router>(node).map(|r| &r.stack))
+            .is_some_and(|s| !s.dns_queries.iter().any(|x| x.session.id() == id))
+    }) {
         return Err("DNS lookup did not settle".to_string());
     }
     net.act_on_device(node, |dev, _ctx| {
@@ -775,7 +886,11 @@ pub fn ip_interface_brief_rows(host: &mut dyn CliHost) -> Vec<(String, String, S
         DeviceKind::Router => {
             with_router(host, |r| {
                 for i in r.stack.configured_interfaces() {
-                    let (status, proto) = i.brief_status_pair();
+                    let (status, proto) = if i.admin_up && !r.stack.operational(i.port) {
+                        ("down", "down")
+                    } else {
+                        i.brief_status_pair()
+                    };
                     rows.push((
                         i.name.clone(),
                         i.ip.map(|a| a.to_string())
@@ -828,33 +943,18 @@ pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
         dst: Ipv4Addr,
         mask: Ipv4Addr,
         gateway: Option<Ipv4Addr>,
-        #[allow(dead_code)]
-        out_iface: u16,
+        distance: u8,
         iface_name: String,
     }
     let rows: Vec<Row> = with_router(host, |r| {
         let mut rows = Vec::new();
-        for iface in r.stack.configured_interfaces() {
-            if let Some((net, mask)) = iface.network() {
-                if iface.is_usable() {
-                    rows.push(Row {
-                        kind: sund_devices::ip_stack::RouteKind::Connected,
-                        dst: net,
-                        mask,
-                        gateway: None,
-                        out_iface: iface.port,
-                        iface_name: iface.name.clone(),
-                    });
-                }
-            }
-        }
-        for rt in r.stack.static_routes.routes() {
+        for rt in r.stack.installed_routes() {
             rows.push(Row {
                 kind: rt.kind,
                 dst: rt.dst,
                 mask: rt.mask,
                 gateway: rt.gateway,
-                out_iface: rt.out_iface,
+                distance: rt.distance,
                 iface_name: r
                     .stack
                     .interface(rt.out_iface)
@@ -896,15 +996,17 @@ pub fn ip_route_rows(host: &mut dyn CliHost) -> Vec<String> {
     {
         match rt.gateway {
             Some(g) => lines.push(format!(
-                "S    {}/{} [1/0] via {}",
+                "S    {}/{} [{}/0] via {}",
                 rt.dst,
                 prefix_len(rt.mask),
+                rt.distance,
                 g
             )),
             None => lines.push(format!(
-                "S    {}/{} [1/0] is directly connected, {}",
+                "S    {}/{} [{}/0] is directly connected, {}",
                 rt.dst,
                 prefix_len(rt.mask),
+                rt.distance,
                 rt.iface_name
             )),
         }
@@ -976,6 +1078,32 @@ pub fn arp_rows(host: &mut dyn CliHost) -> Vec<(String, String, String, String, 
 
 /// Interface detail lines for `show interfaces`.
 pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
+    if let Some(Some(lines)) = with_router(host, |r| {
+        let sub = r.stack.dot1q.get(&port)?;
+        let i = r.stack.interface(port)?;
+        Some(vec![
+            format!(
+                "{} is {}",
+                i.name,
+                if r.stack.operational(port) {
+                    "up"
+                } else {
+                    "down"
+                }
+            ),
+            format!(
+                "  802.1Q VLAN {}{}",
+                sub.vlan.map_or("unassigned".into(), |v| v.to_string()),
+                if sub.native { " native" } else { "" }
+            ),
+            format!(
+                "  {} packets input, {} packets output",
+                i.counters.packets_in, i.counters.packets_out
+            ),
+        ])
+    }) {
+        return lines;
+    }
     // Phase 1: static port facts (single network borrow).
     let (name, state, ptype, is_switch) = {
         let node = host.node();

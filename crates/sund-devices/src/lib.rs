@@ -12,10 +12,12 @@
 //! Device models are deterministic and depend only on `sund-sim`,
 //! `sund-protocols`, and `sund-packet`.
 
+pub mod acl;
 pub mod ip_stack;
 pub mod naming;
 pub mod pc;
 pub mod router_dev;
+pub mod stp;
 pub mod switch_dev;
 pub mod switch_kernel;
 

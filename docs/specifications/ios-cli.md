@@ -133,3 +133,51 @@ configured DNS server, or `SERVER` can override it.
 * DHCP/DNS through the console: pool setup, `ipconfig /dhcp`, `nslookup`,
   and running-config round-trip (`tests/dhcp_dns_cli.rs`).
 * Topology loading via the CLI path (`sund-topology` tests).
+
+## Campus lab commands
+
+On a router enter the following from global configuration. The local
+subinterface number may differ from the VLAN carried on the wire.
+
+```text
+interface GigabitEthernet0/0
+ no shutdown
+ exit
+interface GigabitEthernet0/0.11
+ encapsulation dot1Q 10
+ ip address 10.0.10.1 255.255.255.0
+ exit
+interface GigabitEthernet0/0.22
+ encapsulation dot1Q 20 native
+ ip address 10.0.20.1 255.255.255.0
+ exit
+```
+
+On the switch configure the router-facing port with `switchport mode trunk`,
+`switchport trunk allowed vlan 10,20` and `switchport trunk native vlan 20`.
+Allowed lists accept all, none, replacement lists, add and remove.
+Verify using `show interfaces trunk` and router `show ip interface brief`.
+A physical parent must be enabled. Only one native unit per parent is supported.
+
+On access ports use `switchport port-security`, then
+`switchport port-security maximum 2` and optionally
+`switchport port-security violation restrict`. The default shutdown action
+disables the port on violation. Recover with shutdown followed by no shutdown.
+Use `show port-security` for learned counts and violations.
+
+Static IPv4 routes accept a final administrative distance from 1 through 254.
+Compare `show ip route` before and after shutting down the primary interface.
+The [executable labs](../../crates/sund-app/tests/campus.rs) include negative
+connectivity checks and reopening a graded exercise.
+
+## Common spanning tree
+
+Switch EXEC accepts `show spanning-tree`. Global configuration accepts
+`spanning-tree priority N` for multiples of 4096 from 0 to 61440 and
+`no spanning-tree priority` restores 32768. Interface configuration accepts
+`spanning-tree cost N` from 1 through 200000000 and `no spanning-tree cost`
+restores automatic cost. The next virtual tick applies the election.
+Priority syntax is Sund's common-tree extension. IOS per-VLAN variants
+are unsupported. Interactive switch and router sessions derive separate
+command tries from registered handler capabilities for matching, help and
+completion. See [the lab](../../labs/README.md).

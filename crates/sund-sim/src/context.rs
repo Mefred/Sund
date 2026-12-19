@@ -7,8 +7,8 @@ use sund_core::{DeterministicRandom, EventHandle, NodeId, Scheduler, SimTime};
 use crate::device::{DeviceTimerId, SimEvent};
 use crate::link::{LinkId, TransmitOutcome};
 use crate::log::{LogEntry, LogKind, SimLog};
-use crate::network::{enqueue_and_start, RunStats};
 use crate::network::PortLinkTable;
+use crate::network::{RunStats, enqueue_and_start};
 use sund_packet::Frame;
 
 /// Mutable access to the simulation, scoped to one device during one
@@ -62,8 +62,13 @@ impl<'a> NetCtx<'a> {
 
     /// Schedules one of this device's timers.
     pub fn schedule_timer(&mut self, delay: Duration, timer: DeviceTimerId) -> EventHandle {
-        self.scheduler
-            .schedule_after(delay, SimEvent::Timer { node: self.node, timer })
+        self.scheduler.schedule_after(
+            delay,
+            SimEvent::Timer {
+                node: self.node,
+                timer,
+            },
+        )
     }
 
     /// Schedules one of this device's timers at an absolute time.
@@ -140,9 +145,8 @@ impl<'a> NetCtx<'a> {
     /// Bandwidth of the link attached to `port` in bits per second.
     pub fn link_bandwidth(&self, port: u16) -> Option<u64> {
         self.link_on_port(port).map(|id| {
-            self.links
-                .iter()
-                .find(|l| l.id == id)
+            crate::link::locate(self.links, id)
+                .map(|i| &self.links[i])
                 .map(|l| l.config.bandwidth_bps)
                 .unwrap_or(0)
         })

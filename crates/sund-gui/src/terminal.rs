@@ -15,7 +15,7 @@ impl SundApp {
                     .into_any_element()
             })
             .collect();
-        let filters = ["All", "ARP", "ICMP", "UDP", "DNS", "DHCP", "DROP"];
+        let filters = ["All", "ARP", "ICMP", "UDP", "DNS", "DHCP", "STP","ACL", "DROP"];
         let filter = filters[self.filter];
         let log = self.studio.net.log();
         let start = log.total().saturating_sub(300);
@@ -101,8 +101,8 @@ impl SundApp {
                     .border_l_1()
                     .border_color(theme::PANEL_EDGE)
                     .child(div().text_size(px(11.)).text_color(theme::TEXT_DIM).child(
-                        self.tool_button(cx, &format!("Events · {filter}"), |a, c| {
-                            a.filter = (a.filter + 1) % 7;
+                        self.tool_button(cx, &format!("Events · {filter}"), move |a, c| {
+                            a.filter = (a.filter + 1) % filters.len();
                             c.notify()
                         }),
                     ))

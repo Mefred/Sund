@@ -10,6 +10,7 @@
 //! See `docs/specifications/ios-cli.md` for the supported command set and
 //! documented deviations from IOS.
 
+mod acl;
 pub mod commands;
 pub mod parser;
 pub mod session;
@@ -96,5 +97,32 @@ pub mod handlers {
     pub const LINE_NO_EXEC_TIMEOUT: u16 = 84;
 
     // Vlan config
+    pub const DOT1Q: u16 = 97;
+    pub const DOT1Q_NATIVE: u16 = 98;
     pub const VLAN_NAME: u16 = 90;
+    pub const PORT_SECURITY: u16 = 91;
+    pub const NO_PORT_SECURITY: u16 = 92;
+    pub const PORT_MAX: u16 = 93;
+    pub const PORT_VIOLATION: u16 = 94;
+    pub const SHOW_SECURITY: u16 = 95;
+    pub const TREE_COST: u16 = 103;
+    pub const NO_TREE_COST: u16 = 104;
+    pub const SHOW_TREE: u16 = 100;
+    pub const TREE_PRIORITY: u16 = 101;
+    pub const TREE_DEFAULT: u16 = 102;
+    pub const DISPLAY_DNS:u16=119;
+    pub const FLUSH_DNS:u16=120;
+    pub const ACL_SHOW:u16=110;
+    pub const ACL_PERMIT:u16=111;
+    pub const ACL_DENY:u16=112;
+    pub const ACL_DELETE:u16=113;
+    pub const ACL_IN:u16=114;
+    pub const ACL_OUT:u16=115;
+    pub const ACL_NO_IN:u16=116;
+    pub const ACL_NO_OUT:u16=117;
+    pub const ACL_CLEAR:u16=118;
+    pub const HELPER:u16=121;
+    pub const NO_HELPER:u16=122;
+    pub const SHOW_HELPERS:u16=123;
+    pub const SHOW_TRUNK: u16 = 96;
 }

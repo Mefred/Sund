@@ -26,10 +26,14 @@ differences are validated by controlled observation where possible (see
 | Ethernet II + 802.1Q wire formats | ✅ | encode/decode with checksums where applicable |
 | MAC learning, aging, flooding | ✅ | per-VLAN |
 | VLANs (access + trunk, native) | ✅ | tagged/untagged classification |
-| STP / RSTP | 📋 | graphical editors reject switch cycles before simulation |
+| Common spanning tree | 🔶 | Point-to-point switch links, BPDU exchange, priority and cost, alternate blocking and timed recovery. [Exercise](../../labs/README.md) |
+| RSTP, PVST+, Rapid PVST+ | 📋 | No rapid negotiation or independent per-VLAN elections |
 | EtherChannel | 📋 | |
 | ARP | ✅ | RFC 826 processing order, hold queue, retransmit |
-| IPv4 forwarding, longest-prefix | ✅ | connected + static |
+| IPv4 forwarding, longest-prefix | ✅ | Connected and static, distance breaks ties |
+| Floating static routes | 🔶 | Directly reachable next hops, administrative failover. No recursive resolution or tracking |
+| Router-on-a-stick | 🔶 | IPv4, ARP, tagged and native Ethernet subinterfaces. No QinQ or switch SVI routing |
+| Port security | 🔶 | Dynamic access port MAC limit, restrict and shutdown, administrative recovery. No sticky MACs |
 | ICMP echo/unreachable/TTL-exceeded | ✅ | correct quoting |
 | IPv6 / ND | 📋 | header format support planned in sund-packet first |
 | TCP/UDP stacks | 🔶 | TCP unimplemented; UDP decode/checksum and service dispatch done |
@@ -71,7 +75,9 @@ differences are validated by controlled observation where possible (see
 | Container decryption/decoding | ✅ | confirmed Twofish-EAX/XOR/qCompress for tested `.pkt` saves; variant failures reported |
 | Topology import (devices/links) | 🔶 | supported PC/switch/router subset; unsupported items reported (see pkt-import.md) |
 | Device configuration import | 🔶 | allowlist-filtered IOS/`ipconfig` replay; unsupported blocks reported |
-| Activity import & evaluation | 📋 | independent fixtures only |
+| PT assessment import | 📋 | PKA topology subset only |
+| Sund activities | 🔶 | Weighted typed checks, prerequisites, hints and progress. No protected grading |
+| SBF v1 | ✅ | [Binary specification](../specifications/sbf.md), deterministic native and WASM output |
 | Export to PT formats | 📋 | legal/technical review first |
 | Native `.sund` format | ✅ | versioned JSON, stable serialization and optional positions |
 
@@ -94,10 +100,22 @@ differences are validated by controlled observation where possible (see
 | Terminal history, completion and help | Yes | Yes |
 | PC tools | Command shortcuts and DHCP | IP form, DHCP, ping, DNS and reachability assessment |
 | Trace filters and frame details | Click event, cycle filter | Click event, filter dropdown |
-| Local files | Platform dialogs | Upload, download and local recovery |
+| Local files | Platform dialogs, JSON and SBF | Upload, JSON and SBF downloads and local recovery |
+| Sund activities | Instructions, progress and grade | Author and grade |
+| Redundant campus | STP lab on an empty canvas, port labels, STP filter and +60s | Workspace exercise, endpoint markers, STP filter and +60s |
 | Partial PT import | Shared importer | Shared importer in worker |
 | Panels and minimap | Toggle, terminal height controls, overview | Draggable dividers, collapse and clickable overview |
 | Validation | Rust tests, build and startup smoke check | [Chromium integration test](../../web/test.cjs) for static and standalone editions |
 
 Both editions support Ethernet rates limited by the selected hardware.
-Serial cabling, cable pinouts, STP and PT activity grading remain unsupported.
+Serial cabling, cable pinouts, rapid spanning tree and PT activity grading remain unsupported.
+
+
+## Hardware scope
+
+The shared catalog provides wired PCs and laptops, three 2960 layouts, a
+two-port bridge, 24- and 48-port gigabit L2 switches and 1841, 1941, 2811, 2911, 4321 and
+4331 router profiles. Profiles select port layouts and share kernels.
+Router naming uses two-part Ethernet indices even for newer models.
+Wireless, removable modules, multilayer switching and chassis-specific
+operating systems are outside this implementation.

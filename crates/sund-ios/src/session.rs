@@ -38,6 +38,81 @@ fn common_prefix(items: &[String]) -> String {
 
 static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 
+fn switch_only(handler: u16) -> bool {
+    matches!(
+        handler,
+        SW_MODE
+            | SW_ACCESS_VLAN
+            | SW_TRUNK_ALLOWED
+            | SW_TRUNK_NATIVE
+            | VLAN
+            | NO_VLAN
+            | SHOW_SECURITY
+            | TREE_COST
+            | NO_TREE_COST
+            | SHOW_TREE
+            | TREE_PRIORITY
+            | TREE_DEFAULT
+            | SHOW_TRUNK
+            | PORT_SECURITY
+            | NO_PORT_SECURITY
+            | PORT_MAX
+            | PORT_VIOLATION
+            | SHOW_MAC_TABLE
+            | SHOW_VLAN_BRIEF
+    )
+}
+
+fn router_only(handler: u16) -> bool {
+    matches!(
+        handler,
+        HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
+            | SHOW_ARP
+            | SHOW_DHCP_BINDING
+            | SHOW_IP_HOST
+            | IP_ROUTE
+            | NO_IP_ROUTE
+            | IP_DHCP_POOL
+            | NO_IP_DHCP_POOL
+            | IP_HOST
+            | NO_IP_HOST
+            | IF_IP_ADDRESS
+            | IF_NO_IP_ADDRESS
+            | DOT1Q
+            | DOT1Q_NATIVE
+    )
+}
+/// Derive completion, help and parser tables from the same registered handlers.
+fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTables {
+    static SWITCH: OnceLock<crate::commands::ModeTables> = OnceLock::new();
+    static ROUTER: OnceLock<crate::commands::ModeTables> = OnceLock::new();
+    let (cache, exclude): (_, fn(u16) -> bool) = match kind {
+        Some(DeviceKind::Switch) => (&SWITCH, router_only),
+        Some(DeviceKind::Router) => (&ROUTER, switch_only),
+        _ => return tables(),
+    };
+    cache.get_or_init(|| {
+        fn prune(n: &mut crate::parser::Node, exclude: fn(u16) -> bool) -> bool {
+            if n.handler.is_some_and(exclude) {
+                n.handler = None;
+                n.help = None;
+            }
+            n.literals.retain_mut(|(_, child)| prune(child, exclude));
+            n.params.retain_mut(|(_, child)| prune(child, exclude));
+            n.handler.is_some() || !n.literals.is_empty() || !n.params.is_empty()
+        }
+        let mut t = crate::commands::build_tables();
+        for root in [
+            &mut t.user_exec,
+            &mut t.priv_exec,
+            &mut t.global_config,
+            &mut t.interface_config,
+        ] {
+            prune(root, exclude);
+        }
+        t
+    })
+}
 fn tables() -> &'static crate::commands::ModeTables {
     TABLES.get_or_init(crate::commands::build_tables)
 }
@@ -65,16 +140,16 @@ pub enum Mode {
 
 impl Mode {
     /// The command table for this mode.
-    fn table(&self) -> &'static crate::parser::Node {
+    fn table(&self, kind: Option<DeviceKind>) -> &'static crate::parser::Node {
         match self {
-            Mode::UserExec => &tables().user_exec,
-            Mode::PrivExec => &tables().priv_exec,
-            Mode::GlobalConfig => &tables().global_config,
-            Mode::IfConfig(_) => &tables().interface_config,
-            Mode::DhcpPoolConfig => &tables().dhcp_pool_config,
-            Mode::LineConfig => &tables().line_config,
-            Mode::VlanConfig(_) => &tables().vlan_config,
-            Mode::PcConsole => &tables().pc_console,
+            Mode::UserExec => &device_tables(kind).user_exec,
+            Mode::PrivExec => &device_tables(kind).priv_exec,
+            Mode::GlobalConfig => &device_tables(kind).global_config,
+            Mode::IfConfig(_) => &device_tables(kind).interface_config,
+            Mode::DhcpPoolConfig => &device_tables(kind).dhcp_pool_config,
+            Mode::LineConfig => &device_tables(kind).line_config,
+            Mode::VlanConfig(_) => &device_tables(kind).vlan_config,
+            Mode::PcConsole => &device_tables(kind).pc_console,
         }
     }
 }
@@ -89,6 +164,19 @@ pub trait CliHost {
     fn write_line(&mut self, line: &str);
 }
 
+struct FilteredHost<'a>{
+ host:&'a mut dyn CliHost,op:&'a str,pattern:&'a str,started:bool
+}
+impl CliHost for FilteredHost<'_>{
+ fn node(&mut self)->NodeId{self.host.node()}
+ fn network(&mut self)->&mut Network{self.host.network()}
+ fn write_line(&mut self,line:&str){
+ let found=line.contains(self.pattern);
+ self.started|=found;
+ if line.starts_with('%')||match self.op{"begin"=>self.started,"exclude"=>!found,_=>found}{self.host.write_line(line);}
+ }
+}
+
 enum Pending {
     /// Waiting for the enable password.
     EnablePassword,
@@ -96,6 +184,7 @@ enum Pending {
 
 /// An IOS-compatible console session bound to one device.
 pub struct CliSession {
+    kind: Option<DeviceKind>,
     mode: Mode,
     history: Vec<String>,
     pending: Option<Pending>,
@@ -111,11 +200,13 @@ impl CliSession {
     /// Starts a session appropriate for the device kind: PCs get the PC
     /// console; switches and routers start in user EXEC.
     pub fn for_device(host: &mut dyn CliHost) -> Self {
-        let mode = match device_kind(host) {
+        let kind = device_kind(host);
+        let mode = match kind {
             DeviceKind::Pc => Mode::PcConsole,
             _ => Mode::UserExec,
         };
         CliSession {
+            kind: Some(kind),
             mode,
             history: Vec::new(),
             pending: None,
@@ -129,6 +220,7 @@ impl CliSession {
     /// Creates a session in a specific mode (used for config application).
     pub fn in_mode(mode: Mode) -> Self {
         CliSession {
+            kind: None,
             mode,
             history: Vec::new(),
             pending: None,
@@ -178,7 +270,7 @@ impl CliSession {
     /// Tab completion: returns the completed line (possibly with the last
     /// word extended and a trailing space) and the candidate list.
     pub fn tab_complete(&self, _host: &dyn CliHost, line: &str) -> (String, Vec<String>) {
-        let table = self.mode.table();
+        let table = self.mode.table(self.kind);
         let input = crate::parser::Input::parse(line);
         if input.words.is_empty() {
             return (line.to_string(), table.options());
@@ -196,6 +288,8 @@ impl CliSession {
                 .collect();
             if hits.len() == 1 {
                 node = &hits[0].1;
+            } else if let Some((_,next))=node.params.iter().find(|(kind,_)|valid_for_word(*kind,w)){
+                node=next;
             } else {
                 ok = false;
                 break;
@@ -283,6 +377,18 @@ impl CliSession {
             return;
         }
 
+        // Output filters wrap only parsed show commands and never mask errors.
+        if !apply && let Some((left,right))=trimmed.split_once('|') && left.split_whitespace().next().is_some_and(|word|"show".starts_with(&word.to_ascii_lowercase())){
+            let Some((op,pattern))=right.trim().split_once(char::is_whitespace) else{host.write_line("% Expected include, exclude or begin and text");return;};
+            let op=op.to_ascii_lowercase();
+            if !matches!(op.as_str(),"include"|"exclude"|"begin"){host.write_line("% Unsupported output filter");return;}
+            let mut input=crate::parser::Input::parse(left.trim());
+            input.words[0]="show".into();
+            let Match::Full{args,handler}=match_command(self.mode.table(self.kind),&input.words) else{host.write_line("% Invalid show command");return;};
+            if !args.first().is_some_and(|a|a.as_str().starts_with("sh")){host.write_line("% Expected show");return;}
+            let mut filter=FilteredHost{host,op:&op,pattern:pattern.trim(),started:false};
+            self.dispatch(&mut filter,handler,&args,false);return;
+        }
         // `exit` behavior per mode (also handles session close for PCs).
         let input = crate::parser::Input::parse(trimmed);
 
@@ -341,10 +447,11 @@ impl CliSession {
             return;
         }
 
-        match match_command(self.mode.table(), &input.words) {
+        match match_command(self.mode.table(self.kind), &input.words) {
             Match::Full { args, handler } => {
                 self.dispatch(host, handler, &args, apply);
             }
+            Match::Incomplete{..}|Match::Ambiguous{..}|Match::Invalid{..} if apply=>host.write_line("% Unsupported or malformed configuration command"),
             Match::Incomplete { options } => {
                 if !apply {
                     host.write_line("% Incomplete command.");
@@ -385,7 +492,7 @@ impl CliSession {
 
     fn show_help(&mut self, host: &mut dyn CliHost, input: &crate::parser::Input, _apply: bool) {
         // Walk as far as the typed words allow, then list options.
-        let node = self.mode.table();
+        let node = self.mode.table(self.kind);
         let words = &input.words;
         let mut cur = node;
         for (i, w) in words.iter().enumerate() {
@@ -450,7 +557,198 @@ impl CliSession {
     }
 
     fn dispatch(&mut self, host: &mut dyn CliHost, handler: u16, args: &[Arg], apply: bool) {
+        if switch_only(handler) && device_kind(host) != DeviceKind::Switch {
+            host.write_line("% This command requires a switch");
+            return;
+        }
         match handler {
+            HELPER|NO_HELPER=>{
+                let Mode::IfConfig(p)=self.mode else{return;};
+                let Some(ip)=args.last().and_then(|a|a.as_str().parse::<Ipv4Addr>().ok()).filter(|ip|!ip.is_unspecified()&&!ip.is_multicast()&&!ip.is_broadcast())else{host.write_line("% Expected a unicast server address");return;};
+                let result=with_router(host,|r|{
+                    let helpers=&mut r.stack.helpers;
+                    if handler==HELPER{
+                        if helpers.get(&p).is_some_and(|v|*v!=ip){return Some("Only one DHCP helper per interface is supported");}
+                        helpers.insert(p,ip);
+                    }else if helpers.get(&p)==Some(&ip){helpers.remove(&p);}else{return Some("Helper is not configured");}
+                    None
+                }).unwrap_or(Some("This command requires a router"));
+                if let Some(msg)=result{host.write_line(&format!("% {msg}"));}
+            }
+            SHOW_HELPERS=>{
+                let lines=with_router(host,|r|r.stack.helpers.iter().filter_map(|(&p,server)|Some(format!("{} helper address {server}",r.stack.interface(p)?.name))).collect::<Vec<_>>()).unwrap_or_default();
+                if lines.is_empty(){host.write_line("No DHCP helpers configured");}
+                for line in lines{host.write_line(&line);}
+            }
+            ACL_SHOW..=ACL_CLEAR=>{if let Err(msg)=crate::acl::execute(host,self.mode,handler,args){host.write_line(&format!("% {msg}"));}}
+            TREE_COST | NO_TREE_COST => {
+                let Mode::IfConfig(port) = self.mode else {
+                    return;
+                };
+                let cost = if handler == NO_TREE_COST {
+                    None
+                } else {
+                    let Some(n @ 1..=200_000_000) =
+                        args.last().and_then(|a| a.as_str().parse::<u32>().ok())
+                    else {
+                        host.write_line("% Expected a path cost from 1 through 200000000");
+                        return;
+                    };
+                    Some(n)
+                };
+                with_switch(host, |s| s.kernel.ports[port as usize].path_cost = cost);
+            }
+            TREE_PRIORITY | TREE_DEFAULT => {
+                let priority = if handler == TREE_DEFAULT {
+                    32768
+                } else {
+                    let Some(v) = args
+                        .last()
+                        .and_then(|a| a.as_str().parse::<u16>().ok())
+                        .filter(|n| n % 4096 == 0)
+                    else {
+                        host.write_line("% Expected a multiple of 4096 from 0 through 61440");
+                        return;
+                    };
+                    v
+                };
+                with_switch(host, |s| s.kernel.tree.priority = priority);
+            }
+            SHOW_TREE => {
+                let rows = with_switch(host, |s| {
+                    let tree = &s.kernel.tree;
+                    let Some(first) = s.kernel.ports.first() else {
+                        return vec!["No bridge ports".into()];
+                    };
+                    let id = tree.id(first.mac);
+                    let root = tree.root.unwrap_or(id);
+                    let mut rows = vec![
+                        format!(
+                            "Common spanning tree   Bridge ID {id:016x}   Priority {}",
+                            tree.priority
+                        ),
+                        format!(
+                            "Root ID {root:016x}   Cost {}{}",
+                            tree.cost,
+                            if root == id {
+                                "   This bridge is the root"
+                            } else {
+                                ""
+                            }
+                        ),
+                        "Interface             Role         State       Cost".into(),
+                    ];
+                    for (&i, p) in &tree.ports {
+                        rows.push(format!(
+                            "{:<21} {:?}  {:?}  {}",
+                            s.kernel.ports[i as usize].name, p.role, p.state, p.cost
+                        ));
+                    }
+                    rows
+                })
+                .unwrap_or_default();
+                for row in rows {
+                    host.write_line(&row);
+                }
+            }
+            SHOW_SECURITY | SHOW_TRUNK => {
+                let rows = with_switch(host, |s| {
+                    s.kernel
+                        .ports
+                        .iter()
+                        .filter_map(|p| {
+                            if handler == SHOW_SECURITY {
+                                let sec = p.security.as_ref()?;
+                                Some(format!(
+                                    "{} {}/{} {} {} violations {}",
+                                    p.name,
+                                    sec.learned.len(),
+                                    sec.maximum,
+                                    if sec.disabled {
+                                        "err-disabled"
+                                    } else if p.admin_up {
+                                        "up"
+                                    } else {
+                                        "down"
+                                    },
+                                    if sec.restrict { "restrict" } else { "shutdown" },
+                                    sec.violations
+                                ))
+                            } else if let sund_devices::PortMode::Trunk { native, allowed } =
+                                &p.mode
+                            {
+                                let list = match allowed.len() {
+                                    4094 => "all".to_string(),
+                                    0 => "none".to_string(),
+                                    _ => allowed
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(","),
+                                };
+                                Some(format!(
+                                    "{} {} native {} allowed {}",
+                                    p.name,
+                                    if p.is_forwarding() { "enabled" } else { "down" },
+                                    native,
+                                    list
+                                ))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+                host.write_line(if handler == SHOW_SECURITY {
+                    "Port    Secure/Max  Status  Action  Violations"
+                } else {
+                    "Port    Trunk mode  Native  Allowed"
+                });
+                for row in rows {
+                    host.write_line(&row)
+                }
+            }
+            PORT_SECURITY | NO_PORT_SECURITY | PORT_MAX | PORT_VIOLATION => {
+                let Mode::IfConfig(port) = self.mode else {
+                    return;
+                };
+                let arg = args.last().map(|a| a.as_str()).unwrap_or("");
+                let error = with_switch(host, |s| {
+                    let p = &mut s.kernel.ports[port as usize];
+                    if !matches!(p.mode, sund_devices::PortMode::Access(_)) {
+                        return Some("Port security requires access mode");
+                    }
+                    if handler == NO_PORT_SECURITY {
+                        p.security = None;
+                        return None;
+                    }
+                    if handler == PORT_SECURITY {
+                        p.security.get_or_insert_default();
+                        return None;
+                    }
+                    let Some(sec) = p.security.as_mut() else {
+                        return Some("Enable switchport port-security first");
+                    };
+                    if handler == PORT_MAX {
+                        match arg.parse::<u16>() {
+                            Ok(v @ 1..=4094) if v as usize >= sec.learned.len() => sec.maximum = v,
+                            _ => return Some("Invalid maximum or smaller than learned count"),
+                        }
+                    } else {
+                        match arg.to_ascii_lowercase().as_str() {
+                            "restrict" => sec.restrict = true,
+                            "shutdown" => sec.restrict = false,
+                            _ => return Some("Expected restrict or shutdown"),
+                        }
+                    }
+                    None
+                })
+                .flatten();
+                if let Some(e) = error {
+                    host.write_line(&format!("% {e}"))
+                }
+            }
             ENABLE => self.mode = Mode::PrivExec,
             DISABLE => self.mode = Mode::UserExec,
             EXIT => self.handle_exit(host, apply),
@@ -583,6 +881,8 @@ impl CliSession {
                 }
             }
             SHOW_MAC_TABLE => {
+                let now = host.network().now().as_duration();
+                with_switch(host, |s| s.kernel.age_out(now));
                 let rows = with_switch(host, |s| {
                     s.kernel
                         .mac_table_sorted()
@@ -820,7 +1120,7 @@ impl CliSession {
                         _ => None,
                     })
                     .collect();
-                if vals.len() != 3 {
+                if vals.len() < 3 {
                     host.write_line("% Incomplete command.");
                     return;
                 }
@@ -831,15 +1131,29 @@ impl CliSession {
                     host.write_line("% Invalid address or mask");
                     return;
                 };
+                let distance = match vals.get(3).map(|s| s.parse::<u8>()) {
+                    None => 1,
+                    Some(Ok(d @ 1..=254)) => d,
+                    _ => {
+                        host.write_line("% Administrative distance must be 1-254");
+                        return;
+                    }
+                };
+                if !(!u32::from(mask)).wrapping_add(1).is_power_of_two() && !mask.is_unspecified()
+                    || u32::from(dst) & !u32::from(mask) != 0
+                {
+                    host.write_line("% Inconsistent address and mask");
+                    return;
+                }
                 // Next hop may be an address or an interface name.
                 let applied = with_router(host, |r| {
                     if let Some(gw) = gw_or_if.parse::<Ipv4Addr>().ok() {
-                        r.add_static_route(dst, mask, Some(gw), None);
+                        r.add_route_with_distance(dst, mask, Some(gw), None, distance);
                         true
                     } else if let Some(port) =
                         sund_devices::naming::resolve_port(r.ports(), &gw_or_if)
                     {
-                        r.add_static_route(dst, mask, None, Some(port));
+                        r.add_route_with_distance(dst, mask, None, Some(port), distance);
                         true
                     } else {
                         false
@@ -929,7 +1243,15 @@ impl CliSession {
                     .find_map(|a| a.get(ParamKind::Interface))
                     .map(|s| s.to_string())
                     .unwrap_or_default();
-                match resolve_iface(host, &name) {
+                let port = resolve_iface(host, &name).or_else(|| {
+                    let (parent, number) = name.rsplit_once('.')?;
+                    let parent = resolve_iface(host, parent)?;
+                    with_router(host, |r| {
+                        r.stack.create_subinterface(parent, number.parse().ok()?)
+                    })
+                    .flatten()
+                });
+                match port {
                     Some(port) => self.mode = Mode::IfConfig(port),
                     None => host.write_line(&format!("% Invalid interface {}", name)),
                 }
@@ -1027,6 +1349,23 @@ impl CliSession {
             }
 
             // ---- Interface configuration ----
+            DOT1Q | DOT1Q_NATIVE => {
+                let Mode::IfConfig(port) = self.mode else {
+                    return;
+                };
+                let vlan = args
+                    .iter()
+                    .find_map(|a| a.get(ParamKind::Number))
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                if let Err(e) = with_router(host, |r| {
+                    r.stack.encapsulate(port, vlan, handler == DOT1Q_NATIVE)
+                })
+                .unwrap_or(Err("Router subinterface required"))
+                {
+                    host.write_line(&format!("% {e}"));
+                }
+            }
             IF_IP_ADDRESS => {
                 let Mode::IfConfig(p) = self.mode else {
                     return;
@@ -1044,6 +1383,17 @@ impl CliSession {
                     host.write_line("% Invalid address or mask");
                     return;
                 };
+                if with_router(host, |r| {
+                    r.stack.dot1q.get(&p).is_some_and(|s| s.vlan.is_none())
+                        || r.stack.dot1q.values().any(|s| s.parent == p && s.native)
+                })
+                .unwrap_or(false)
+                {
+                    host.write_line(
+                        "% Configure dot1Q first and reserve untagged addressing for one interface",
+                    );
+                    return;
+                }
                 self.set_iface_ip(host, p, Some(ip), Some(mask));
             }
             IF_NO_IP_ADDRESS => {
@@ -1137,20 +1487,25 @@ impl CliSession {
                             });
                         }
                         "trunk" => {
-                            with_switch(host, |s| {
-                                if let Some(sp) = s.kernel.ports.get_mut(p as usize) {
-                                    let access_vlan = match &sp.mode {
-                                        sund_devices::switch_kernel::PortMode::Access(v) => *v,
-                                        sund_devices::switch_kernel::PortMode::Trunk { .. } => 1,
-                                    };
-                                    let mut allowed = std::collections::BTreeSet::new();
-                                    allowed.insert(1);
-                                    sp.mode = sund_devices::switch_kernel::PortMode::Trunk {
-                                        native: access_vlan,
-                                        allowed,
-                                    };
+                            if with_switch(host, |s| {
+                                let sp = &mut s.kernel.ports[p as usize];
+                                if sp.security.is_some() {
+                                    return false;
                                 }
-                            });
+                                if !matches!(sp.mode, sund_devices::PortMode::Trunk { .. }) {
+                                    sp.mode = sund_devices::PortMode::Trunk {
+                                        native: 1,
+                                        allowed: (1..=4094).collect(),
+                                    };
+                                    s.kernel.mac_table.retain(|_, e| e.port != p);
+                                }
+                                true
+                            }) == Some(false)
+                            {
+                                host.write_line(
+                                    "% Disable port security before enabling trunk mode",
+                                )
+                            }
                         }
                         _ => host.write_line("% Invalid switchport mode (access|trunk)"),
                     }
@@ -1168,6 +1523,16 @@ impl CliSession {
                         Some(v) if (1..=4094).contains(&v) => {
                             with_switch(host, |s| {
                                 if let Some(sp) = s.kernel.ports.get_mut(p as usize) {
+                                    if sp.mode != sund_devices::PortMode::Access(v) {
+                                        if let Some(sec) = &mut sp.security {
+                                            sec.learned.clear()
+                                        }
+                                        s.kernel.mac_table.retain(|_, e| e.port != p);
+                                    }
+                                    s.kernel
+                                        .vlans
+                                        .entry(v)
+                                        .or_insert_with(|| format!("VLAN{v:04}"));
                                     sp.mode = sund_devices::switch_kernel::PortMode::Access(v);
                                 }
                             });
@@ -1182,7 +1547,7 @@ impl CliSession {
                 if let Mode::IfConfig(p) = self.mode {
                     let list = args
                         .iter()
-                        .find_map(|a| a.get(ParamKind::VlanList))
+                        .find_map(|a| a.get(ParamKind::Rest))
                         .map(|s| s.to_string());
                     let Some(list) = list else {
                         host.write_line("% Incomplete command.");
@@ -1360,6 +1725,17 @@ impl CliSession {
             }
 
             // ---- PC console ----
+            DISPLAY_DNS|FLUSH_DNS=>{
+                let now=host.network().now().as_duration();
+                let lines=with_pc(host,|pc|{
+                    let cache=&mut pc.stack.dns_cache;
+                    if handler==FLUSH_DNS{cache.clear();return vec!["DNS resolver cache cleared.".to_string()]}
+                    cache.retain(|e|e.expires>now);
+                    if cache.is_empty(){return vec!["DNS resolver cache is empty.".to_string()]}
+                    cache.iter().map(|e|format!("{} A {:?} via {} TTL {}s",e.name,e.addresses,e.server,e.expires.saturating_sub(now).as_secs())).collect()
+                }).unwrap_or_default();
+                for line in lines{host.write_line(&line)}
+            }
             IPCONFIG => self.pc_ipconfig(host, args),
             NSLOOKUP => {
                 let name = args
@@ -1548,6 +1924,14 @@ impl CliSession {
             DeviceKind::Switch => {
                 with_switch(host, |s| {
                     if let Some(p) = s.kernel.ports.get_mut(port as usize) {
+                        if !up {
+                            if let Some(sec) = &mut p.security {
+                                sec.disabled = false;
+                                sec.learned.clear();
+                            }
+                            s.kernel.tree.invalidate(port);
+                            s.kernel.mac_table.retain(|_, e| e.port != port);
+                        }
                         p.admin_up = up;
                     }
                 });
@@ -1688,7 +2072,12 @@ pub fn apply_vlan_list(
     spec: &str,
     allowed: &mut std::collections::BTreeSet<u16>,
 ) -> Result<(), String> {
+    let spec = spec.to_ascii_lowercase();
     let rest = spec.trim();
+    if rest == "none" {
+        allowed.clear();
+        return Ok(());
+    }
     if rest.eq_ignore_ascii_case("all") {
         *allowed = (1..=4094).collect();
         return Ok(());
@@ -1741,14 +2130,17 @@ pub fn apply_vlan_list(
         }
         Ok(())
     }
+    let mut candidate = allowed.clone();
     if let Some(list) = rest.strip_prefix("add ") {
-        apply_list(list, true, allowed)
+        apply_list(list, true, &mut candidate)?;
     } else if let Some(list) = rest.strip_prefix("remove ") {
-        apply_list(list, false, allowed)
+        apply_list(list, false, &mut candidate)?;
     } else {
-        allowed.clear();
-        apply_list(rest, true, allowed)
+        candidate.clear();
+        apply_list(rest, true, &mut candidate)?;
     }
+    *allowed = candidate;
+    Ok(())
 }
 
 /// Parses a mask-length word ("24") as an alternative to dotted masks
@@ -1818,6 +2210,12 @@ fn resolve_ping_target(host: &mut dyn CliHost, target: &str) -> Result<Ipv4Addr,
     if target.chars().all(|c| c.is_ascii_digit() || c == '.') {
         return Err("Invalid address".into());
     }
+    let now=host.network().now().as_duration();
+    if let Some(ip)=with_pc(host,|pc|{
+        let server=pc.dns_server?;
+        pc.stack.dns_cache.retain(|e|e.expires>now);
+        pc.stack.dns_cache.iter().find(|e|e.server==server && e.name.eq_ignore_ascii_case(target.trim_end_matches('.')))?.addresses.first().copied()
+    }).flatten(){return Ok(ip);}
     let result = run_nslookup(host, target, None)?;
     result.addresses.first().copied().ok_or_else(|| {
         result

@@ -431,3 +431,38 @@ dialog::backdrop {
 footer {
   display: flex;
 }
+#activityDialog {
+  width: 650px;
+  overflow: auto;
+}
+#author {
+  display: block;
+}
+#author fieldset {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  margin: 16px 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+#author legend {
+  color: var(--mint);
+}
+#author .parameters {
+  display: contents;
+}
+#author :is(textarea, input, select) {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+#author textarea {
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+  background: var(--bg);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}

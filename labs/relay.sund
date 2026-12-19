@@ -1,0 +1,23 @@
+{
+ "format":"sund","format_version":1,"name":"Remote classroom",
+ "positions":{"PC0":[40,180],"SW0":[260,180],"R0":[490,180],"R1":[740,180]},
+ "nodes":[
+  {"name":"PC0","kind":"pc"},
+  {"name":"SW0","kind":"switch"},
+  {"name":"R0","kind":"router","config":["interface GigabitEthernet0/0","ip address 10.10.0.1 255.255.255.0","no shutdown","exit","interface GigabitEthernet0/1","ip address 192.0.2.1 255.255.255.252","no shutdown","exit"]},
+  {"name":"R1","kind":"router","config":["interface GigabitEthernet0/0","ip address 192.0.2.2 255.255.255.252","no shutdown","exit","ip route 10.10.0.0 255.255.255.0 192.0.2.1","ip dhcp pool CLASS","network 10.10.0.0 255.255.255.0","default-router 10.10.0.1","dns-server 192.0.2.2","exit","ip host library.example 192.0.2.2"]}
+ ],
+ "links":[
+  {"a":{"node":"PC0","port":"Fa0"},"b":{"node":"SW0","port":"Fa0/1"}},
+  {"a":{"node":"SW0","port":"Gi0/1"},"b":{"node":"R0","port":"Gi0/0"}},
+  {"a":{"node":"R0","port":"Gi0/1"},"b":{"node":"R1","port":"Gi0/0"}}
+ ],
+ "activity":{
+  "instructions":"On R0 configure the client-facing interface to relay DHCP requests to R1 at 192.0.2.2. Request a lease from PC0, resolve library.example and ping the server.",
+  "objectives":[
+   {"title":"Acquire a lease from R1","points":5,"hint":"Configure ip helper-address on Gi0/0 of R0.","check":{"type":"dhcp-lease","device":"PC0","server":"192.0.2.2","gateway":"10.10.0.1"}},
+   {"title":"Use the advertised resolver","points":3,"requires":0,"check":{"type":"dns-answer","device":"PC0","name":"library.example","address":"192.0.2.2"}},
+   {"title":"Reach the remote gateway","points":2,"requires":0,"check":{"type":"connectivity","from":"PC0","to":"192.0.2.2","min_success_pct":100}}
+  ]
+ }
+}

@@ -45,11 +45,31 @@ const confirmChange = () =>
 try {
   saved = localStorage.getItem("sund-v1");
 } catch {}
+send("catalog");
 if (saved) open("session.sund", local(saved));
 else send("init");
 worker.onerror = (e) => warn(e.message);
 worker.onmessage = ({ data: r }) => {
   const { request: q } = r;
+  if (r.profiles) {
+    for (const p of r.profiles) {
+      const info = [
+        p.fast && p.fast + " FE",
+        p.gig && p.gig + " GE",
+        p.serial && p.serial + " serial*",
+      ]
+        .filter(Boolean)
+        .join(" / ");
+      models.push([
+        { pc: "Endpoints", switch: "Switches", router: "Routers" }[p.kind],
+        p.key,
+        p.name,
+        info,
+      ]);
+    }
+    library();
+    return;
+  }
   if (q.op === "step") waiting = false;
   if (r.terminal && !r.view) {
     if (active === q.name) updateTerminal(r.terminal);
@@ -62,16 +82,23 @@ worker.onmessage = ({ data: r }) => {
   }
   if (r.file) {
     const a = document.createElement("a");
-    a.download = view.title + ".sund";
+    const binary = q.op === "binary";
+    a.download = view.title + (binary ? ".sbf" : ".sund");
     a.href = URL.createObjectURL(
-      new Blob([r.file], { type: "application/json" }),
+      new Blob([r.file], {
+        type: binary ? "application/octet-stream" : "application/json",
+      }),
     );
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 3000);
     dirty = false;
     return;
   }
+  if (q.op === "activity") $("activityDialog").close();
   view = r.view;
+  $("activity").textContent = view.activity
+    ? "Activity · " + view.activity.best + " pts"
+    : "Activity";
   nodes = new Map(view.nodes.map((n) => [n.name, n]));
   if (r.reset) {
     events = [];
@@ -79,6 +106,18 @@ worker.onmessage = ({ data: r }) => {
     flight = null;
     stop();
     $("dots").replaceChildren();
+  }
+  if (q.op === "skip") {
+    cursor = events.length + view.events.length;
+    flight = null;
+    $("dots").replaceChildren();
+  }
+  if (
+    q.op === "step" &&
+    view.events.some((e) => e.text.startsWith("STP ") && e.kind === "INFO")
+  ) {
+    render();
+    if (current()?.kind === "switch") inspect();
   }
   if (q.op === "queue") {
     cursor = events.length + view.events.length;
@@ -91,13 +130,21 @@ worker.onmessage = ({ data: r }) => {
     cursor = Math.max(0, cursor - events.length + 1200);
     events = events.slice(-1200);
   }
-  const loading = ["init", "new", "open", "demo"].includes(q.op);
+  const loading = [
+    "init",
+    "new",
+    "open",
+    "demo",
+    "triangle",
+    "access",
+  ].includes(q.op);
   if (loading) {
+    panel("terminal");
     selected = [];
     setTool("select");
     dirty = false;
   } else if (
-    !["tab", "step", "reset", "queue", "assess"].includes(q.op) &&
+    !["tab", "step", "skip", "reset", "queue", "assess"].includes(q.op) &&
     (q.op !== "terminal" || q.line)
   )
     dirty = true;
@@ -118,7 +165,19 @@ worker.onmessage = ({ data: r }) => {
     $("undo").disabled = !view.undo;
     $("redo").disabled = !view.redo;
     if (loading) fit();
-    if (r.reset && ["undo", "redo", "open", "reset", "new"].includes(q.op))
+    if (
+      r.reset &&
+      [
+        "undo",
+        "redo",
+        "open",
+        "reset",
+        "new",
+        "triangle",
+        "access","relay",
+        "demo",
+      ].includes(q.op)
+    )
       active = null;
     render();
     inspect();
@@ -154,6 +213,7 @@ $("file").onchange = async (e) => {
   e.target.value = "";
 };
 on("save", () => send("save"));
+on("binary", () => send("binary"));
 $("title").onchange = (e) =>
   send("rename", { title: e.target.value || "Untitled lab" });
 for (const id of ["undo", "redo", "reset"]) on(id, () => send(id));
@@ -185,13 +245,7 @@ for (const el of document.querySelectorAll(".grip"))
       );
     el.onlostpointercapture = () => (el.onpointermove = null);
   };
-const models = [
-  ["Endpoints", "pc", "Workstation", "PC · FastEthernet"],
-  ["Switches", "switch", "2960 Compact", "8 FE  /  1 GE"],
-  ["Switches", "2960", "2960 Access", "24 FE  /  2 GE"],
-  ["Routers", "router", "2911 Router", "2 GE  /  2 serial*"],
-  ["Routers", "1841", "1841 Router", "2 FastEthernet"],
-];
+const models = [];
 const icon = (k) => '<svg class="' + k + '"><use href="#' + k + '"/></svg>';
 function library() {
   let last = "";
@@ -247,7 +301,10 @@ for (const t of ["select", "cable"]) on(t, () => setTool(t));
 on("duplicate", () => send("duplicate", { names: selected }));
 on("del", () => send("delete", { names: selected }));
 document.onkeydown = (e) => {
-  if (e.target.matches("input,select") || document.querySelector("dialog").open)
+  if (
+    e.target.matches("input,select") ||
+    document.querySelector("dialog[open]")
+  )
     return;
   if (e.key === "Escape") setTool("select");
   if (e.key === "Delete") $("del").click();
@@ -376,7 +433,7 @@ function edges() {
         '" cy="' +
         (y + d * dy * 40) +
         '" r="4" fill="' +
-        (a.up && b.up ? "#55e4b6" : "#ffae65") +
+        (!a.up || !b.up ? "#ff766c" : p.blocked ? "#ffc458" : "#55e4b6") +
         '"/><text x="' +
         (x + d * dx * 61 + dy * 17) +
         '" y="' +
@@ -590,7 +647,7 @@ function inspect() {
             '<button class="model">' + icon(n.kind) + esc(n.name) + "</button>",
         )
         .join("") +
-      '<h4>Workspace</h4><button id="demo">Load example lab</button>';
+      '<h4>Workspace</h4><button id="demo">Load example lab</button><button id="triangle">STP · Redundant campus</button><button id="access">ACL · Research network</button><button id="relay">DHCP · Remote classroom</button>';
     el.querySelectorAll("button.model").forEach(
       (b, i) =>
         (b.onclick = () => {
@@ -600,6 +657,18 @@ function inspect() {
           session();
         }),
     );
+    if (view.activity) {
+      const hint = document.createElement("p");
+      hint.textContent = view.activity.instructions;
+      el.prepend(hint);
+    }
+    on("relay",()=>{if(confirmChange())send("relay")});
+    on("access", () => {
+      if (confirmChange()) send("access");
+    });
+    on("triangle", () => {
+      if (confirmChange()) send("triangle");
+    });
     on("demo", () => {
       if (confirmChange()) send("demo");
     });
@@ -612,7 +681,7 @@ function inspect() {
     "<span>" +
     esc(n.name) +
     "<small>" +
-    esc(n.kind) +
+    esc(n.model || n.kind) +
     " · " +
     selected.length +
     ' selected</small></span></div><button id="console" class="active">Open terminal ↘</button>' +
@@ -635,7 +704,7 @@ function inspect() {
               '"></label>',
           )
           .join("") +
-        '<button id="apply" class="primary">Apply</button><button id="dhcp">DHCP</button><h4>Diagnostics</h4><input id="target" placeholder="Address or hostname"><button id="ping">Ping</button><button id="lookup">DNS lookup</button><button id="queue" title="Schedule a ping for Step or Play">Queue ping</button><button id="assess" title="Evaluate 100% IPv4 reachability">Assess reachability</button>'
+        '<button id="apply" class="primary">Apply</button><button id="dhcp">DHCP</button><h4>Diagnostics</h4><input id="target" placeholder="Address or hostname"><button id="ping">Ping</button><button id="lookup">DNS lookup</button><button id="cache">DNS cache</button><button id="flush">Flush DNS</button><button id="queue" title="Schedule a ping for Step or Play">Queue ping</button><button id="assess" title="Evaluate 100% IPv4 reachability">Assess reachability</button>'
       : "<p>Configure with IOS commands in the terminal. Serial cabling is unsupported.</p>") +
     "<h4>Interfaces</h4>" +
     n.ports
@@ -651,11 +720,17 @@ function inspect() {
           p.speed +
           " Mb/s " +
           esc(p.ip) +
+          (p.acl ? "<br>" + esc(p.acl) : "") +
+          (p.vlan ? "<br>" + esc(p.vlan) : "") +
+          (p.tree ? "<br>" + esc(p.tree) : "") +
+          (p.security ? "<br>" + esc(p.security) : "") +
           "</small></div>",
       )
       .join("");
   on("console", focusShell);
   if (n.kind === "pc") {
+    on("cache", () => run("ipconfig /displaydns"));
+    on("flush", () => run("ipconfig /flushdns"));
     on("apply", () => {
       const [a, m, g, d] = ["addr", "mask", "gateway", "dns"].map((k) =>
         $(k).value.trim(),
@@ -790,6 +865,7 @@ function trace() {
     .map((e, i) =>
       f === "All events" ||
       e.kind === f ||
+      (["STP", "ACL"].includes(f) && e.text.startsWith(f)) ||
       (e.flight && e.text.toUpperCase().includes(f))
         ? '<button class="row" data-event="' +
           i +
@@ -870,6 +946,10 @@ function animate() {
     requestAnimationFrame(frame);
   }
 }
+on("skip", () => {
+  if (playing) $("play").click();
+  send("skip");
+});
 on("step", () => {
   stop();
   panel("events");

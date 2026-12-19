@@ -20,7 +20,7 @@ fn save_reopen_and_undo() {
     assert_eq!(s.doc, t.doc);
 }
 #[test]
-fn switch_loop_is_atomic() {
+fn switch_loop_converges() {
     let mut s = Studio::new(empty()).unwrap();
     for x in 0..3 {
         s.edit(Edit::Add {
@@ -37,8 +37,14 @@ fn switch_loop_is_atomic() {
     };
     s.edit(wire("SW0", "SW1")).unwrap();
     s.edit(wire("SW1", "SW2")).unwrap();
-    assert!(s.edit(wire("SW2", "SW0")).unwrap_err().contains("STP"));
-    assert_eq!(s.net.links().len(), 2);
+    s.edit(wire("SW2", "SW0")).unwrap();
+    assert!(s.skip_minute());
+    assert_eq!(s.net.links().len(), 3);
+    assert!(
+        s.tree_label(sund_core::NodeId(2), 0)
+            .unwrap()
+            .contains("Alternate · Blocking")
+    );
 }
 #[test]
 fn terminals_and_config_persist() {

@@ -11,6 +11,8 @@
 //! deterministic (ordered maps, stable key order) so files are suitable
 //! for version control.
 
+pub mod catalog;
+pub mod sbf;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -71,6 +73,8 @@ impl Endpoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ModelSpec {
+    /// Stable catalog hardware ID.
+    Profile { id: u16 },
     /// Catalyst-style switch.
     Switch2960 {
         /// FastEthernet port count.
@@ -149,8 +153,11 @@ pub struct TopologySpec {
     /// Topology name.
     pub name: String,
     /// Optional editor coordinates in logical pixels by node name.
-    #[serde(default, skip_serializing_if="std::collections::BTreeMap::is_empty")]
-    pub positions: std::collections::BTreeMap<String,(i32,i32)>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub positions: std::collections::BTreeMap<String, (i32, i32)>,
+    /// Optional local learning activity, including saved progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<sund_activity::Activity>,
     /// Devices.
     pub nodes: Vec<NodeSpec>,
     /// Links.
@@ -165,6 +172,7 @@ impl TopologySpec {
             format_version: FORMAT_VERSION,
             name: name.into(),
             positions: Default::default(),
+            activity: None,
             nodes: Vec::new(),
             links: Vec::new(),
         }
@@ -190,7 +198,7 @@ impl TopologySpec {
 
     /// Parses from JSON, validating the format tag and version.
     pub fn from_json(text: &str) -> Result<Self, BuildError> {
-        let spec: TopologySpec =
+        let mut spec: TopologySpec =
             serde_json::from_str(text).map_err(|e| BuildError::Format(e.to_string()))?;
         if spec.format != FORMAT_TAG {
             return Err(BuildError::Format(format!(
@@ -204,19 +212,34 @@ impl TopologySpec {
                 spec.format_version
             )));
         }
+        if let Some(activity) = &spec.activity {
+            activity
+                .validate()
+                .map_err(|e| BuildError::Format(e.into()))?;
+        }
+        // Earlier JSON documents with the same schema may carry version zero.
+        if spec.format_version == 0 {
+            spec.format_version = 1;
+        }
         Ok(spec)
     }
 
     /// Builds the topology into a running [`Network`].
     pub fn build(&self) -> Result<Network, BuildError> {
         let mut net = Network::new();
-        let mut ids: Vec<(String, NodeId)> = Vec::new();
+        let mut ids = std::collections::HashMap::with_capacity(self.nodes.len());
 
         for node in &self.nodes {
             let kind = DeviceKind::parse(&node.kind).ok_or_else(|| {
                 BuildError::NotFound(format!("unknown device kind '{}'", node.kind))
             })?;
             let model = match node.model {
+                Some(ModelSpec::Profile { id }) => catalog::by_id(id)
+                    .filter(|p| p.kind == node.kind)
+                    .ok_or_else(|| {
+                        BuildError::Format(format!("Invalid profile {id} for {}", node.kind))
+                    })?
+                    .hardware(),
                 Some(ModelSpec::Switch2960 {
                     fast_ports,
                     gig_uplinks,
@@ -252,13 +275,50 @@ impl TopologySpec {
                     _ => DeviceModel::Pc,
                 },
             };
+            let count = match (kind, &model) {
+                (DeviceKind::Pc, DeviceModel::Pc) => 1,
+                (
+                    DeviceKind::Switch,
+                    DeviceModel::Switch2960 {
+                        fast_ports,
+                        gig_uplinks,
+                    },
+                ) => u32::from(*fast_ports) + u32::from(*gig_uplinks),
+                (
+                    DeviceKind::Router,
+                    DeviceModel::Router2911 {
+                        gig_ports,
+                        serial_ports,
+                    },
+                ) => u32::from(*gig_ports) + u32::from(*serial_ports),
+                (
+                    DeviceKind::Router,
+                    DeviceModel::RouterPorts {
+                        fast_ports,
+                        gig_ports,
+                        serial_ports,
+                    },
+                ) => u32::from(*fast_ports) + u32::from(*gig_ports) + u32::from(*serial_ports),
+                _ => {
+                    return Err(BuildError::Format(format!(
+                        "Unsupported hardware for {} ({})",
+                        node.name, node.kind
+                    )));
+                }
+            };
+            if count > 1024 {
+                return Err(BuildError::Format(format!(
+                    "Too many interfaces on {}",
+                    node.name
+                )));
+            }
             let name = node.name.clone();
             let node_id = net
                 .add_node(name.clone(), |id, name| {
                     create_device(kind, &model, id, name)
                 })
                 .map_err(|e| BuildError::Duplicate(e.to_string()))?;
-            ids.push((name, node_id));
+            ids.insert(node.name.as_str(), node_id);
 
             if !node.config.is_empty() {
                 apply_config(&mut net, node_id, &node.name, &node.config)?;
@@ -298,10 +358,9 @@ impl TopologySpec {
     }
 }
 
-fn lookup(ids: &[(String, NodeId)], name: &str) -> Result<NodeId, BuildError> {
-    ids.iter()
-        .find(|(n, _)| n == name)
-        .map(|(_, id)| *id)
+fn lookup(ids: &std::collections::HashMap<&str, NodeId>, name: &str) -> Result<NodeId, BuildError> {
+    ids.get(name)
+        .copied()
         .ok_or_else(|| BuildError::NotFound(format!("device '{name}' not found")))
 }
 
@@ -345,13 +404,14 @@ fn apply_config(
     session.set_apply_mode(true);
     for line in lines {
         session.execute_apply(&mut host, line);
-    }
-    if let Some(first_error) = host.output.iter().find(|l| l.starts_with('%')) {
-        return Err(BuildError::Config {
-            node: name.to_string(),
-            line: String::new(),
-            message: first_error.clone(),
-        });
+        if let Some(first_error) = host.output.iter().find(|l| l.starts_with('%')) {
+            return Err(BuildError::Config {
+                node: name.to_string(),
+                line: line.clone(),
+                message: first_error.clone(),
+            });
+        }
+        host.output.clear();
     }
     Ok(())
 }

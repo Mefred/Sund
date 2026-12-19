@@ -2,17 +2,19 @@
 //!
 //! Provides FastEthernet access ports plus optional GigabitEthernet
 //! uplinks, VLAN database, MAC learning, and trunking. Management IP
-//! (SVI) and Spanning Tree are not yet implemented.
+//! (SVI) is not yet implemented.
 
 use std::any::Any;
 
 use sund_core::NodeId;
 use sund_packet::Frame;
-use sund_sim::device::{Device, DeviceTimerId, PortDesc, PortState, PortType};
 use sund_sim::NetCtx;
+use sund_sim::device::{Device, DeviceTimerId, PortDesc, PortState, PortType};
 
 use crate::naming;
-use crate::switch_kernel::{PortMode, SwitchKernel, SwitchPort, TIMER_MAC_AGING, TIMER_SWITCH_FORWARD};
+use crate::switch_kernel::{
+    PortMode, SwitchKernel, SwitchPort, TIMER_MAC_AGING, TIMER_SWITCH_FORWARD,
+};
 
 /// A simulated access switch.
 #[derive(Clone, Debug)]
@@ -58,6 +60,8 @@ impl Switch {
                 mode: PortMode::Access(1),
                 bandwidth_bps: p.default_bandwidth_bps,
                 description: String::new(),
+                security: None,
+                path_cost: None,
                 counters: Default::default(),
             })
             .collect();
@@ -81,10 +85,17 @@ impl Switch {
         } else if let Some(pw) = &self.enable_password {
             lines.push(format!("enable password {pw}"));
         }
+        if self.kernel.tree.priority != 32768 {
+            lines.push(format!(
+                "spanning-tree priority {}",
+                self.kernel.tree.priority
+            ));
+        }
         for (id, vlan_name) in &self.kernel.vlans {
             if *id != 1 {
                 lines.push(format!("vlan {}", id));
                 lines.push(format!(" name {}", vlan_name));
+                lines.push("exit".into());
             }
         }
         for p in &self.kernel.ports {
@@ -113,13 +124,23 @@ impl Switch {
             .filter(|p| p.name.starts_with("Gig"))
             .count() as u16;
         let fresh = Switch::new(self.node, name, fast, gigs);
+        let mut tree = std::mem::take(&mut self.kernel.tree);
+        tree.reset();
         self.kernel = fresh.kernel;
+        self.kernel.tree = tree;
         self.enable_secret = None;
         self.enable_password = None;
     }
 }
 
 impl Device for Switch {
+    fn is_bridge(&self) -> bool {
+        true
+    }
+    fn bridge_link(&mut self, ctx: &mut NetCtx, port: u16, connected: bool) {
+        self.kernel.tree.change(ctx, port, connected);
+        self.kernel.topology_change();
+    }
     fn node(&self) -> NodeId {
         self.node
     }
@@ -138,7 +159,8 @@ impl Device for Switch {
 
     fn port_state(&self, port: u16) -> PortState {
         match self.kernel.ports.get(port as usize) {
-            Some(p) if p.admin_up => PortState::Up,
+            Some(p) if p.is_forwarding() => PortState::Up,
+            Some(p) if p.admin_up => PortState::Down,
             Some(_) => PortState::AdminDown,
             None => PortState::Down,
         }
@@ -150,6 +172,11 @@ impl Device for Switch {
 
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
         match timer.kind {
+            crate::stp::TICK => {
+                if self.kernel.tree.tick(ctx, &self.kernel.ports) {
+                    self.kernel.topology_change()
+                }
+            }
             TIMER_SWITCH_FORWARD => self.kernel.forward_tick(ctx),
             TIMER_MAC_AGING => self.kernel.aging_tick(ctx),
             _ => {}

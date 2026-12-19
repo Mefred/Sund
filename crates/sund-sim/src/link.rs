@@ -9,6 +9,17 @@ use sund_packet::Frame;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LinkId(pub u32);
 
+/// Links are appended in ID order and removal preserves order. Use the
+/// direct slot until a disconnect creates holes, then binary search.
+pub(crate) fn locate(links: &[Link], id: LinkId) -> Option<usize> {
+    let i = id.0 as usize;
+    if links.get(i).is_some_and(|l| l.id == id) {
+        Some(i)
+    } else {
+        links.binary_search_by_key(&id.0, |l| l.id.0).ok()
+    }
+}
+
 /// Configuration of a point-to-point link.
 #[derive(Clone, Debug)]
 pub struct LinkConfig {
@@ -40,15 +51,16 @@ impl LinkConfig {
     /// Serialization time of a frame of `bytes` on this link.
     pub fn serialization_time(&self, bytes: usize) -> Duration {
         let bits = (bytes as u64).saturating_mul(8).max(1);
-        Duration::from_nanos(bits.saturating_mul(1_000_000_000 / self.bandwidth_bps.max(1)))
+        self.bit_time(bits)
     }
 
     /// Interframe gap time on this link.
     pub fn ifg_time(&self) -> Duration {
-        Duration::from_nanos(
-            self.interframe_gap_bits
-                .saturating_mul(1_000_000_000 / self.bandwidth_bps.max(1)),
-        )
+        self.bit_time(self.interframe_gap_bits)
+    }
+    fn bit_time(&self, bits: u64) -> Duration {
+        let ns = (u128::from(bits) * 1_000_000_000).div_ceil(u128::from(self.bandwidth_bps.max(1)));
+        Duration::from_nanos(ns.min(u64::MAX.into()) as u64)
     }
 }
 
@@ -135,11 +147,7 @@ impl Link {
 
     /// The far end of `end` (0 = A, 1 = B).
     pub fn far_end(&self, end: u8) -> (u32, u16) {
-        if end == 0 {
-            self.b
-        } else {
-            self.a
-        }
+        if end == 0 { self.b } else { self.a }
     }
 
     /// Index (0 or 1) of the end identified by (node, port), if attached.
@@ -155,11 +163,7 @@ impl Link {
 
     /// Port that transmits into direction `end`.
     pub fn tx_port(&self, end: u8) -> (u32, u16) {
-        if end == 0 {
-            self.a
-        } else {
-            self.b
-        }
+        if end == 0 { self.a } else { self.b }
     }
 
     /// Port that receives from direction `end`.
@@ -182,6 +186,14 @@ mod tests {
 
     #[test]
     fn serialization_time_scales_with_bandwidth() {
+        assert_eq!(
+            LinkConfig::ethernet(10_000_000_000).serialization_time(1500),
+            Duration::from_nanos(1200)
+        );
+        assert_eq!(
+            LinkConfig::ethernet(10_000_000_000).ifg_time(),
+            Duration::from_nanos(10)
+        );
         let fast = LinkConfig::ethernet(100_000_000); // 100 Mb/s
         let slow = LinkConfig::ethernet(10_000_000); // 10 Mb/s
         // 1500-byte frame: 120us at 100Mb/s, 1.2ms at 10Mb/s.

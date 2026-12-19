@@ -1,19 +1,45 @@
-//! Activity authoring and assessment model (phase 1: structure).
-//!
-//! An activity describes tasks a learner performs on a topology and
-//! criteria evaluated against *actual simulated state* — never against
-//! canned answers. Evaluation in this phase supports the two criteria
-//! kinds the engine can honestly check: connectivity (ping results) and
-//! device configuration (interface addresses).
-
+//! Local educational activities evaluated against simulated state.
+use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
 use sund_devices::Pc;
 use sund_sim::Network;
+mod services;
 
 /// One task of an activity.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Task {
+ DhcpLease{device:String,server:Ipv4Addr,gateway:Ipv4Addr},
+ DnsAnswer{device:String,name:String,address:Ipv4Addr},
+ AclDeny{device:String,list:u16,from:String,to:Ipv4Addr},
+    StpRoot {
+        device: String,
+    },
+    StpAlternate {
+        device: String,
+        interface: String,
+    },
+    AccessVlan {
+        device: String,
+        interface: String,
+        vlan: u16,
+    },
+    TrunkVlan {
+        device: String,
+        interface: String,
+        vlan: u16,
+    },
+    PortSecurity {
+        device: String,
+        interface: String,
+        maximum: u16,
+    },
+    Route {
+        device: String,
+        destination: Ipv4Addr,
+        gateway: Ipv4Addr,
+    },
     /// `from` must be able to reach `to` with the given success rate.
     Connectivity {
         /// Source device name.
@@ -50,6 +76,127 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
     let mut results = Vec::new();
     for task in tasks {
         let result = match task {
+            Task::DhcpLease{device,server,gateway}=>services::lease(net,device,*server,*gateway),
+            Task::DnsAnswer{device,name,address}=>services::dns(net,device,name,*address),
+            Task::AclDeny{device,list,from,to}=>acl_probe(net,device,*list,from,*to),
+            Task::StpRoot { device } => {
+                let tree = net
+                    .node_by_name(device)
+                    .and_then(|id| net.device_as::<sund_devices::Switch>(id))
+                    .map(|s| &s.kernel);
+                let root = tree.and_then(|k| k.tree.root);
+                let passed = tree.is_some_and(|k| {
+                    k.ports
+                        .first()
+                        .is_some_and(|p| Some(k.tree.id(p.mac)) == root)
+                        && k.tree
+                            .ports
+                            .values()
+                            .any(|p| p.state == sund_devices::stp::State::Forwarding)
+                });
+                TaskResult {
+                    passed,
+                    detail: format!(
+                        "{device} root check · {}",
+                        root.map_or_else(
+                            || "no active tree".into(),
+                            |id| format!("root {id:016x}")
+                        )
+                    ),
+                }
+            }
+            Task::Route {
+                device,
+                destination,
+                gateway,
+            } => {
+                let route = net
+                    .node_by_name(device)
+                    .and_then(|id| net.device_as::<sund_devices::Router>(id))
+                    .and_then(|r| r.stack.lookup_route(*destination));
+                TaskResult {
+                    passed: route.as_ref().and_then(|r| r.gateway) == Some(*gateway),
+                    detail: format!(
+                        "{device} → {destination}: {}",
+                        route.map_or_else(|| "no route".into(), |r| r.summary())
+                    ),
+                }
+            }
+            Task::StpAlternate { device, interface }
+            | Task::AccessVlan {
+                device, interface, ..
+            }
+            | Task::TrunkVlan {
+                device, interface, ..
+            }
+            | Task::PortSecurity {
+                device, interface, ..
+            } => {
+                use sund_devices::PortMode;
+                let port = net
+                    .node_by_name(device)
+                    .and_then(|id| net.device_as::<sund_devices::Switch>(id))
+                    .and_then(|s| {
+                        let index = s.kernel.port_by_name(interface)?;
+                        Some((&s.kernel, &s.kernel.ports[index as usize]))
+                    });
+                match port {
+                    None => TaskResult {
+                        passed: false,
+                        detail: format!("{device} {interface} not found"),
+                    },
+                    Some((kernel, p)) => {
+                        let (ok, evidence) = match task {
+                            Task::StpAlternate { .. } => {
+                                let segment = kernel.tree.ports.get(&p.index);
+                                (
+                                    segment.is_some_and(|s| {
+                                        s.role == sund_devices::stp::Role::Alternate
+                                            && s.state == sund_devices::stp::State::Blocking
+                                    }),
+                                    segment.map_or_else(
+                                        || "No bridge peer".into(),
+                                        |s| format!("STP {:?} {:?}", s.role, s.state),
+                                    ),
+                                )
+                            }
+                            Task::AccessVlan { vlan, .. } => (
+                                p.mode == PortMode::Access(*vlan)
+                                    && kernel.vlans.contains_key(vlan),
+                                format!("access VLAN {vlan}"),
+                            ),
+                            Task::TrunkVlan { vlan, .. } => (
+                                matches!(p.mode, PortMode::Trunk { .. })
+                                    && p.mode.carries(*vlan)
+                                    && kernel.vlans.contains_key(vlan),
+                                format!("trunk carries VLAN {vlan}"),
+                            ),
+                            Task::PortSecurity { maximum, .. } => (
+                                p.security
+                                    .as_ref()
+                                    .is_some_and(|sec| sec.maximum == *maximum),
+                                format!("secure maximum {maximum}"),
+                            ),
+                            _ => unreachable!(),
+                        };
+                        TaskResult {
+                            passed: ok && p.is_forwarding(),
+                            detail: format!(
+                                "{device} {} · {evidence} · {} · port {}",
+                                p.name,
+                                if ok { "matches" } else { "does not match" },
+                                if !p.is_forwarding() {
+                                    "disabled"
+                                } else if kernel.tree.forwarding(p.index) {
+                                    "forwarding"
+                                } else {
+                                    "held by STP"
+                                }
+                            ),
+                        }
+                    }
+                }
+            }
             Task::Connectivity {
                 from,
                 to,
@@ -58,19 +205,27 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                 let node = net.node_by_name(from);
                 match node {
                     Some(node) => {
-                        net.act_on_device(node, |dev, ctx| {
-                            if let Some(pc) = dev.as_any_mut().downcast_mut::<Pc>() {
-                                let _ = pc.ping(ctx, *to);
-                            }
-                        });
-                        net.run_quiescent(2_000_000);
-                        let outcome = net
-                            .act_on_device(node, |dev, _ctx| {
+                        let started = net
+                            .act_on_device(node, |dev, ctx| {
+                                dev.as_any_mut().downcast_mut::<Pc>()?.ping(ctx, *to).ok()
+                            })
+                            .flatten();
+                        let outcome = if started.is_some_and(|id| {
+                            net.run_until_done(100_000, |n| {
+                                n.device_as::<Pc>(node).is_some_and(|pc| {
+                                    !pc.stack.ping_sessions.iter().any(|p| p.id == id)
+                                })
+                            })
+                        }) {
+                            net.act_on_device(node, |dev, _ctx| {
                                 dev.as_any()
                                     .downcast_ref::<Pc>()
                                     .and_then(|pc| pc.stack.last_outcome_for(*to).cloned())
                             })
-                            .flatten();
+                            .flatten()
+                        } else {
+                            None
+                        };
                         match outcome {
                             Some(o) => {
                                 let pct = if o.sent == 0 {
@@ -87,7 +242,9 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                             }
                             None => TaskResult {
                                 passed: false,
-                                detail: format!("ping {from} -> {to}: no outcome (device not a PC?)"),
+                                detail: format!(
+                                    "ping {from} -> {to}: no outcome (device not a PC?)"
+                                ),
                             },
                         }
                     }
@@ -114,9 +271,7 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                                 d.as_any().downcast_ref::<Pc>().map(|pc| &pc.stack)
                             };
                         stack.and_then(|s| {
-                            sund_devices::naming::resolve_port(d.ports(), interface).and_then(
-                                |port| s.interface(port),
-                            )
+                            s.logical_port(interface).and_then(|port| s.interface(port))
                         })
                     })
                 });
@@ -171,4 +326,137 @@ mod tests {
             Ipv4Addr::new(192, 168, 2, 55)
         ));
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Objective {
+    pub title: String,
+    pub points: u16,
+    #[serde(default)]
+    pub requires: Option<usize>,
+    #[serde(default)]
+    pub hint: String,
+    pub check: Task,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Activity {
+    pub instructions: String,
+    pub objectives: Vec<Objective>,
+    #[serde(default)]
+    pub feedback: String,
+    #[serde(default)]
+    pub best: u32,
+    #[serde(default)]
+    pub attempts: u32,
+}
+impl Activity {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.objectives.is_empty() || self.objectives.len() > 128 {
+            return Err("Expected 1–128 objectives");
+        }
+        for (i, o) in self.objectives.iter().enumerate() {
+            if o.points == 0 || o.title.trim().is_empty() {
+                return Err("Each objective needs a title and positive weight");
+            }
+            if o.requires.is_some_and(|j| j >= i) {
+                return Err("A prerequisite must be an earlier objective");
+            }
+            match &o.check {
+                Task::AclDeny{list,..}=>{sund_devices::acl::extended(*list)?;}
+                Task::Connectivity {
+                    min_success_pct, ..
+                } if !(1..=100).contains(min_success_pct) => {
+                    return Err("Expected 1–100% connectivity");
+                }
+                Task::TrunkVlan { vlan, .. }
+                | Task::AccessVlan { vlan, .. }
+                | Task::PortSecurity { maximum: vlan, .. }
+                    if !(1..=4094).contains(vlan) =>
+                {
+                    return Err("Expected a value in 1–4094");
+                }
+                _ => {}
+            }
+        }
+        if self.best > self.total() {
+            return Err("Invalid saved score");
+        }
+        Ok(())
+    }
+    pub fn total(&self) -> u32 {
+        self.objectives.iter().map(|o| o.points as u32).sum()
+    }
+    /// Grade a private copy. Probes cannot populate the student's ARP or MAC tables.
+    pub fn grade(&mut self, net: &Network) -> Result<String, &'static str> {
+        self.validate()?;
+        let mut trial = net.fork();
+        if trial.devices().any(|(_, d)| {
+            d.as_any()
+                .downcast_ref::<sund_devices::Switch>()
+                .is_some_and(|s| !s.kernel.tree.ports.is_empty())
+        }) && !trial.run_bounded(std::time::Duration::from_secs(60), 100_000)
+        {
+            return Err("Activity exceeded the convergence event budget");
+        }
+        let mut passed: Vec<bool> = vec![];
+        let mut score = 0;
+        let mut lines = vec![];
+        for (i, o) in self.objectives.iter().enumerate() {
+            let result = if o.requires.is_some_and(|j| !passed[j]) {
+                TaskResult {
+                    passed: false,
+                    detail: "prerequisite incomplete".into(),
+                }
+            } else {
+                evaluate(&mut trial, std::slice::from_ref(&o.check))
+                    .pop()
+                    .unwrap()
+            };
+            passed.push(result.passed);
+            let earned = if result.passed { o.points } else { 0 };
+            score += u32::from(earned);
+            let hint = if result.passed { "" } else { &o.hint };
+            lines.push(format!(
+                "{}. {}  {earned}/{}\n{} {hint}",
+                i + 1,
+                o.title,
+                o.points,
+                result.detail
+            ));
+        }
+        self.best = self.best.max(score);
+        self.attempts = self.attempts.saturating_add(1);
+        Ok(format!(
+            "Score {score}/{} · best {} · attempt {}\n\n{}\n{}",
+            self.total(),
+            self.best,
+            self.attempts,
+            lines.join("\n\n"),
+            self.feedback
+        ))
+    }
+}
+
+fn acl_probe(net:&mut Network,device:&str,list:u16,from:&str,to:Ipv4Addr)->TaskResult{
+ use sund_devices::{acl::DenyProbe,Router};
+ let mut probe=||->Option<(u32,u32,u32)>{
+ let router=net.node_by_name(device)?;
+ let node=net.node_by_name(from)?;
+ let src=net.device_as::<Pc>(node)?.stack.interface(0)?.ip?;
+ net.device_as::<Router>(router)?.stack.filters.as_ref()?.lists.get(&list)?;
+ let session=net.act_on_device(node,|d,ctx|d.as_any_mut().downcast_mut::<Pc>()?.ping(ctx,to).ok())??;
+ net.device_as_mut::<Router>(router)?.stack.filters.as_mut()?.probe=Some(DenyProbe{src,dst:to,session:session as u16,list,hits:0});
+ let done=net.run_until_done(100_000,|n|n.device_as::<Pc>(node).is_some_and(|p|!p.stack.ping_sessions.iter().any(|s|s.id==session)));
+ let hits=net.device_as_mut::<Router>(router)?.stack.filters.as_mut()?.probe.take()?.hits;
+ if !done{return None}
+ let outcome=net.device_as::<Pc>(node)?.stack.last_outcome_for(to)?;
+ Some((hits,outcome.sent,outcome.received))
+ };
+ match probe(){
+ Some((hits,sent,received))=>TaskResult{passed:sent>0 && hits==sent && received==0,detail:format!("{device} ACL {list} explicitly denied {hits}/{sent} echo requests from {from} to {to}, {received} replies")},
+ None=>TaskResult{passed:false,detail:format!("Cannot verify {device} ACL {list} for {from} to {to}. Check the list, source IP and probe budget.")}
+ }
 }

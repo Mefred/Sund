@@ -1,7 +1,7 @@
 //! The device abstraction and scheduler event payloads.
 
-use sund_packet::Frame;
 use sund_core::{NodeId, PortId};
+use sund_packet::Frame;
 
 use std::any::Any;
 use std::time::Duration;
@@ -31,7 +31,11 @@ impl DeviceTimerId {
 pub enum SimEvent {
     /// A frame has been fully received at `port` (store-and-forward: the
     /// complete frame is in the receiver before this event fires).
-    FrameArrived { port: PortId, frame: Frame },
+    FrameArrived {
+        link: u32,
+        port: PortId,
+        frame: Frame,
+    },
     /// Internal: a link direction finished serializing and may start the
     /// next queued frame.
     LinkTxDone { link: u32, end: u8 },
@@ -104,6 +108,13 @@ impl PortType {
 /// timers fires. All interaction with the rest of the simulation goes
 /// through [`NetCtx`].
 pub trait Device {
+    /// Whether this endpoint participates in bridge control on point-to-point links.
+    fn is_bridge(&self) -> bool {
+        false
+    }
+    /// Physical bridge adjacency only. Election information travels in frames.
+    fn bridge_link(&mut self, _ctx: &mut NetCtx, _port: u16, _connected: bool) {}
+
     /// The node this device is bound to.
     fn node(&self) -> NodeId;
 

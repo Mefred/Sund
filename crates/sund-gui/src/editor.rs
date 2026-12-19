@@ -108,7 +108,7 @@ impl SundApp {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open .sund, .pkt or .pka".into()),
+            prompt: Some("Open .sund, .sbf, .pkt or .pka".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
@@ -133,10 +133,13 @@ impl SundApp {
     }
     pub(super) fn save(&self, cx: &mut Context<Self>) {
         let path = cx.prompt_for_new_path(std::path::Path::new("."), Some("lab.sund"));
-        let text = self.studio.doc.to_json();
+        let doc = self.studio.doc.clone();
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = path.await {
-                let msg = std::fs::write(&path, text)
+                let msg = doc
+                    .file_bytes(&path.to_string_lossy())
+                    .map_err(|e| e.to_string())
+                    .and_then(|data| std::fs::write(&path, data).map_err(|e| e.to_string()))
                     .map(|_| format!("Saved {}", path.display()))
                     .unwrap_or_else(|e| e.to_string());
                 let _ = this.update(cx, |a, c| {

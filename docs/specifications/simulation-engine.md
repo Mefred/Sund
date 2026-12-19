@@ -64,9 +64,12 @@ specifies observable behavior; deviations are marked.
 * `step()` — one event; returns its time (`None` when quiescent).
 * `run_until(deadline)` / `run_for(duration)` — process events to a
   virtual deadline.
-* `run_quiescent(max_events)` — run until empty; `false` if the bound was
-  hit (non-terminating scenarios, e.g. broadcast storms without STP, are
-  detected rather than hanging).
+* `run_quiescent(max_events)` returns false at the event bound. Periodic
+  bridge timers keep bridged labs active indefinitely.
+* `run_bounded(duration, budget)` stops at either limit. The editors use
+  20,000 events per +60s action. Time follows the last event dispatched.
+* `run_until_done(budget, predicate)` lets terminal commands follow a
+  particular ping, DHCP transaction or DNS query amid periodic traffic.
 * Pause/resume is implicit: every call boundary is a pause point.
 * Stepping granularity for UIs is one event (`step`) or one virtual
   interval (`run_for`).

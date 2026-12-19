@@ -110,6 +110,9 @@ impl Device for PlaceholderDevice {
 
 /// A complete, restorable state of the simulation (excluding the log).
 pub struct Snapshot {
+    names: HashMap<String, NodeId>,
+    port_links: PortLinkTable,
+    next_link_id: u32,
     now: SimTime,
     scheduler_events: Vec<ScheduledEvent<SimEvent>>,
     links: Vec<Link>,
@@ -221,11 +224,24 @@ impl Network {
             port: None,
             text: format!(
                 "connected {}:{} <-> {}:{} (link #{}, {} bps)",
-                a.0.0, a.1, b.0.0, b.1, id.0,
+                a.0.0,
+                a.1,
+                b.0.0,
+                b.1,
+                id.0,
                 self.links.last().unwrap().config.bandwidth_bps
             ),
         });
+        self.bridge_change(a, b, true);
         Ok(id)
+    }
+
+    fn bridge_change(&mut self, a: (NodeId, u16), b: (NodeId, u16), connected: bool) {
+        if self.nodes[a.0.0 as usize].is_bridge() && self.nodes[b.0.0 as usize].is_bridge() {
+            for (id, p) in [a, b] {
+                self.with_device_ctx(id, |d, c| d.bridge_link(c, p, connected));
+            }
+        }
     }
 
     /// Removes the link attached to `port` on both ends, if any.
@@ -233,7 +249,7 @@ impl Network {
     /// Returns the removed link id.
     pub fn disconnect(&mut self, node: NodeId, port: u16) -> Option<LinkId> {
         let link_id = self.port_links.get(node, port)?;
-        let idx = self.links.iter().position(|l| l.id == link_id)?;
+        let idx = crate::link::locate(&self.links, link_id)?;
         let link = self.links.remove(idx);
         self.port_links.detach(link.a.0, link.a.1);
         self.port_links.detach(link.b.0, link.b.1);
@@ -245,6 +261,11 @@ impl Network {
             port: Some(port),
             text: format!("disconnected {}", link.summary()),
         });
+        self.bridge_change(
+            (NodeId(link.a.0), link.a.1),
+            (NodeId(link.b.0), link.b.1),
+            false,
+        );
         Some(link_id)
     }
 
@@ -384,7 +405,9 @@ impl Network {
         let (time, event) = self.scheduler.pop()?;
         self.stats.events_processed += 1;
         match event {
-            SimEvent::FrameArrived { port, frame } => self.deliver_frame(port, frame),
+            SimEvent::FrameArrived { link, port, frame } => {
+                self.deliver_frame(LinkId(link), port, frame)
+            }
             SimEvent::LinkTxDone { link, end } => self.on_link_tx_done(link, end, time),
             SimEvent::Timer { node, timer } => self.on_device_timer(node, timer),
         }
@@ -410,6 +433,32 @@ impl Network {
     pub fn run_for(&mut self, duration: Duration) -> u64 {
         let deadline = self.scheduler.now().saturating_add(duration);
         self.run_until(deadline)
+    }
+
+    /// Wait for a specific operation even when periodic protocol tasks stay scheduled.
+    pub fn run_until_done(&mut self, budget: usize, done: impl Fn(&Self) -> bool) -> bool {
+        for _ in 0..budget {
+            if done(self) {
+                return true;
+            }
+            if self.step().is_none() {
+                return false;
+            }
+        }
+        done(self)
+    }
+
+    /// Process a virtual interval with a hard dispatch budget. False means
+    /// that more work remains through the requested deadline.
+    pub fn run_bounded(&mut self, duration: Duration, budget: usize) -> bool {
+        let deadline = self.now().saturating_add(duration);
+        for _ in 0..budget {
+            if self.next_event_time().is_none_or(|t| t > deadline) {
+                return true;
+            }
+            self.step();
+        }
+        self.next_event_time().is_none_or(|t| t > deadline)
     }
 
     /// Runs until the event queue is empty or `max_events` have been
@@ -442,9 +491,19 @@ impl Network {
     // Snapshots
     // ------------------------------------------------------------------
 
+    /// Independent execution branch with fresh log and identical wiring.
+    pub fn fork(&self) -> Self {
+        let mut fork = Self::new();
+        fork.restore(self.snapshot());
+        fork
+    }
+
     /// Captures a full, restorable snapshot of the simulation.
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
+            names: self.names.clone(),
+            port_links: self.port_links.clone(),
+            next_link_id: self.next_link_id,
             now: self.scheduler.now(),
             scheduler_events: self.scheduler.snapshot(),
             links: self.links.clone(),
@@ -459,6 +518,9 @@ impl Network {
     pub fn restore(&mut self, snapshot: Snapshot) {
         self.scheduler
             .restore(snapshot.now, snapshot.scheduler_events);
+        self.names = snapshot.names;
+        self.port_links = snapshot.port_links;
+        self.next_link_id = snapshot.next_link_id;
         self.links = snapshot.links;
         self.nodes = snapshot.devices;
         self.rng = snapshot.rng;
@@ -469,14 +531,14 @@ impl Network {
     // Internals
     // ------------------------------------------------------------------
 
-    fn deliver_frame(&mut self, port: PortId, frame: Frame) {
+    fn deliver_frame(&mut self, link: LinkId, port: PortId, frame: Frame) {
         let node_idx = port.node() as usize;
         if node_idx >= self.nodes.len() {
             return;
         }
         // A frame must still have a link to arrive on (disconnect() may
         // have removed it after the arrival was scheduled).
-        if self.port_links.get(NodeId(port.node()), port.port()).is_none() {
+        if self.port_links.get(NodeId(port.node()), port.port()) != Some(link) {
             self.stats.frames_dropped += 1;
             self.log.push(LogEntry {
                 flight: None,
@@ -519,10 +581,8 @@ impl Network {
         if node_idx >= self.nodes.len() {
             return;
         }
-        let mut device = std::mem::replace(
-            &mut self.nodes[node_idx],
-            Box::new(PlaceholderDevice(node)),
-        );
+        let mut device =
+            std::mem::replace(&mut self.nodes[node_idx], Box::new(PlaceholderDevice(node)));
         let now = self.scheduler.now();
         {
             let mut ctx = NetCtx::new(
@@ -584,7 +644,7 @@ impl Network {
     }
 
     fn on_link_tx_done(&mut self, link: u32, end: u8, time: SimTime) {
-        let Some(idx) = self.links.iter().position(|l| (l.id.0) == link) else {
+        let Some(idx) = crate::link::locate(&self.links, LinkId(link)) else {
             return;
         };
         // This event is the completion of the current occupancy window;
@@ -647,7 +707,7 @@ pub(crate) fn enqueue_and_start(
         });
         return TransmitOutcome::Dropped(DropReason::NoLink);
     };
-    let Some(link_idx) = links.iter().position(|l| l.id == link_id) else {
+    let Some(link_idx) = crate::link::locate(links, link_id) else {
         return TransmitOutcome::Dropped(DropReason::NoLink);
     };
     let Some(end) = links[link_idx].end_index(node.0, port) else {
@@ -659,7 +719,11 @@ pub(crate) fn enqueue_and_start(
     let (capacity, queued, busy) = {
         let link = &links[link_idx];
         let dir = &link.directions[end as usize];
-        (link.config.queue_capacity_bytes, dir.queued_bytes, dir.is_busy())
+        (
+            link.config.queue_capacity_bytes,
+            dir.queued_bytes,
+            dir.is_busy(),
+        )
     };
     if queued + frame_bytes > capacity {
         stats.frames_dropped += 1;
@@ -685,16 +749,7 @@ pub(crate) fn enqueue_and_start(
 
     // If the direction is idle, start transmission now.
     if !busy {
-        start_tx(
-            links,
-            link_idx,
-            end,
-            now,
-            scheduler,
-            rng,
-            log,
-            stats,
-        );
+        start_tx(links, link_idx, end, now, scheduler, rng, log, stats);
     }
     TransmitOutcome::Queued
 }
@@ -767,7 +822,8 @@ pub(crate) fn start_tx(
                             (67, 68) | (68, 67) => "DHCP",
                             _ => "",
                         };
-                        summary.push_str(&format!(" {service} {} → {}", udp.src_port, udp.dst_port));
+                        summary
+                            .push_str(&format!(" {service} {} → {}", udp.src_port, udp.dst_port));
                     }
                 }
                 _ => {}
@@ -789,6 +845,7 @@ pub(crate) fn start_tx(
         scheduler.schedule_at(
             arrival,
             SimEvent::FrameArrived {
+                link: link_id.0,
                 port: PortId::new(rx_port.0, rx_port.1),
                 frame,
             },
@@ -803,11 +860,7 @@ pub(crate) fn start_tx(
             port: Some(tx_port.1),
             text: format!(
                 "{} -> node{}:{} ({} B, {} b/s link)",
-                summary,
-                rx_port.0,
-                rx_port.1,
-                bytes,
-                bandwidth
+                summary, rx_port.0, rx_port.1, bytes, bandwidth
             ),
         });
     }
@@ -816,7 +869,10 @@ pub(crate) fn start_tx(
     // frame can start (or the direction goes idle).
     scheduler.schedule_at(
         now.saturating_add(busy),
-        SimEvent::LinkTxDone { link: link_id.0, end },
+        SimEvent::LinkTxDone {
+            link: link_id.0,
+            end,
+        },
     );
 }
 
@@ -882,10 +938,22 @@ mod tests {
     fn frame_traverses_link_with_realistic_timing() {
         let mut net = Network::new();
         let a = net
-            .add_node("a", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("a", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         let b = net
-            .add_node("b", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("b", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         net.connect((a, 0), (b, 0), LinkConfig::ethernet(100_000_000))
             .unwrap();
@@ -913,37 +981,73 @@ mod tests {
     #[test]
     fn duplicate_names_are_rejected() {
         let mut net = Network::new();
-        net.add_node("x", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
-            .unwrap();
-        assert!(net
-            .add_node("x", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
-            .is_err());
+        net.add_node("x", |id, name| {
+            Box::new(Echo {
+                node: id,
+                name,
+                received: vec![],
+            })
+        })
+        .unwrap();
+        assert!(
+            net.add_node("x", |id, name| Box::new(Echo {
+                node: id,
+                name,
+                received: vec![]
+            }))
+            .is_err()
+        );
     }
 
     #[test]
     fn double_connect_is_rejected() {
         let mut net = Network::new();
         let a = net
-            .add_node("a", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("a", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         let b = net
-            .add_node("b", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("b", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         net.connect((a, 0), (b, 0), LinkConfig::ethernet(100_000_000))
             .unwrap();
-        assert!(net
-            .connect((a, 0), (b, 1), LinkConfig::ethernet(100_000_000))
-            .is_err());
+        assert!(
+            net.connect((a, 0), (b, 1), LinkConfig::ethernet(100_000_000))
+                .is_err()
+        );
     }
 
     #[test]
     fn snapshot_restore_preserves_pending_work() {
         let mut net = Network::new();
         let a = net
-            .add_node("a", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("a", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         let b = net
-            .add_node("b", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("b", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         net.connect((a, 0), (b, 0), LinkConfig::ethernet(100_000_000))
             .unwrap();
@@ -975,10 +1079,22 @@ mod tests {
     fn disconnected_link_drops_in_flight_frames() {
         let mut net = Network::new();
         let a = net
-            .add_node("a", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("a", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         let b = net
-            .add_node("b", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("b", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         let link = net
             .connect((a, 0), (b, 0), LinkConfig::ethernet(100_000_000))
@@ -991,7 +1107,11 @@ mod tests {
         );
         net.transmit_as(a, 0, frame);
         net.disconnect(a, 0);
-        let _ = link;
+        assert_ne!(
+            link,
+            net.connect((a, 0), (b, 0), LinkConfig::ethernet(100_000_000))
+                .unwrap()
+        );
         net.run_quiescent(100);
         // Frame was transmitted but never delivered.
         assert_eq!(net.stats().frames_tx, 1);
@@ -1006,10 +1126,22 @@ mod tests {
         // IFG).
         let mut net = Network::new();
         let a = net
-            .add_node("a", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("a", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         let b = net
-            .add_node("b", |id, name| Box::new(Echo { node: id, name, received: vec![] }))
+            .add_node("b", |id, name| {
+                Box::new(Echo {
+                    node: id,
+                    name,
+                    received: vec![],
+                })
+            })
             .unwrap();
         net.connect((a, 0), (b, 0), LinkConfig::ethernet(100_000_000))
             .unwrap();

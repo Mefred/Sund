@@ -11,9 +11,34 @@ performant, extensible, and maintainable.
 Build a lab in the browser or on the desktop, configure the devices through
 their consoles, then inspect traffic as it crosses the links. Sund implements
 Ethernet switching, ARP, IPv4 routing, ICMP, UDP service dispatch, DHCPv4
-and DNS. See the [compatibility matrix](docs/compatibility/matrix.md) for limits.
+and DNS. The [campus labs](crates/sund-app/tests/campus.rs) exercise access and
+trunk VLANs, router-on-a-stick, floating static routes and dynamic port security.
+See the [compatibility matrix](docs/compatibility/matrix.md) for limits.
 
 ![Sund in Chromium showing a four-device routed lab and successful ping](docs/studio.png)
+
+## Try a redundant switch network
+
+The [Redundant campus exercise](labs/README.md) includes a three-switch
+triangle and two PCs. Elect a root bridge, inspect configuration BPDUs,
+take down an uplink and verify recovery. Use **+60s** to fast-forward
+periodic protocol events, or step through the trace. The current common
+tree shares one forwarding topology across VLANs.
+
+## Build and grade a lab
+
+Choose hardware from the shared catalog, configure it through the terminal,
+then use **Activity** in the browser to attach weighted checks and hints.
+Both editors can grade the saved lab. Save as readable JSON (`.sund`) or
+[compact binary](docs/specifications/sbf.md) (`.sbf`). Local checks and
+scores are visible and editable. See the [editor guide](docs/editor.md)
+and [reproducible benchmarks](benchmarks/README.md).
+
+```sh
+cargo run -p sund-cli -- convert lab.sund lab.sbf
+cargo run -p sund-cli -- grade lab.sbf
+cargo run -p sund-cli -- convert lab.sbf restored.sund
+```
 
 ## Run the editor
 
@@ -64,7 +89,7 @@ connectivity checks.
 | `sund-protocols` | Device-agnostic protocol machinery (ping, DHCP, DNS sessions) |
 | `sund-devices` | Device kernels (IPv4 host/router, L2 switch) and device models |
 | `sund-ios` | Independent Cisco IOS-compatible command interpreter |
-| `sund-topology` | Declarative topologies and the versioned `.sund` file format |
+| `sund-topology` | Hardware profiles, topology builder, JSON and SBF codecs |
 | `sund-compat` | Packet Tracer container decoding and partial XML topology import (honest diagnostics) |
 | `sund-activity` | Activity/assessment model evaluated against real simulation state |
 | `sund-cli` | Headless runner, demos, console, benchmarks |
@@ -80,7 +105,7 @@ scenarios replay bit-identically.
 ```sh
 cargo run -p sund-cli -- demo two-pcs        # two PCs through a switch
 cargo run -p sund-cli -- demo two-subnets    # two subnets through a router
-cargo run -p sund-cli -- bench               # scheduler + fabric benchmarks
+cargo run -p sund-cli -- bench scheduler     # use bench network for the fabric
 cargo run -p sund-cli -- inspect lab.pkt      # decrypt and inspect a PT save
 cargo run -p sund-cli -- import lab.pkt lab.sund  # partial, with diagnostics
 cargo run -p sund-cli -- console lab.sund Router0 # imported device CLI

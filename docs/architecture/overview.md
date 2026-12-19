@@ -113,10 +113,14 @@ Structural changes discard transient traffic and preserve surviving nodes'
 configuration. Reset rebuilds the current document. The scheduler's own
 snapshot API remains available to headless callers.
 
-The editor checks switch components before building a network. A link
-joining two switches in one component would create a forwarding loop and
-is rejected. This conservative rule also rejects redundant links on
-separate VLANs. The headless engine has no STP implementation.
+The fabric notifies bridge endpoints when point-to-point links attach or
+detach. Each switch maintains its own common tree and learns the root
+through queued BPDU frames. The editor accepts redundant switch paths.
+[Protocol details](../specifications/networking-l2-l3.md) describe the timing
+and limitations. A scheduled arrival records the original link ID, so
+immediate port reuse cannot deliver stale frames. Link lookup checks the
+direct ID slot and falls back to binary search after removal. Snapshots
+include the port map, name index and next link ID as well as device state.
 
 The GPUI window starts one timer at construction. The worker accepts a
 single request containing a command or edit and optionally a transferred
@@ -148,3 +152,25 @@ debug-build numbers: ~500k events/s end-to-end fabric throughput and
 ~18,800× real-time on the two-PC ping scenario; scheduler push/pop in the
 millions of events per second. Release builds and profiling come with the
 performance workstream (see `docs/compatibility/roadmap.md`).
+
+## Campus labs and persistence
+
+Both editors consume stable hardware profiles from sund-topology. Profiles
+choose physical layouts on shared kernels. Building a document indexes names
+once and resolves endpoints against physical interfaces. An Ethernet router
+subinterface is a logical IP stack port with a parent, 802.1Q ID and native
+flag. Ingress dispatch selects a logical port before ARP or IPv4 processing.
+Egress applies the tag at the physical boundary. Administrative state on the
+parent gates connected routes and direct next-hop resolution. Static and
+connected candidates share longest-prefix and distance ordering.
+
+Switch ingress checks access security and VLAN membership before forwarding.
+Deferred forwarding checks port state again. Trunks classify untagged frames
+using their native VLAN and omit its tag on egress.
+
+The [SBF codec](../specifications/sbf.md) and JSON reader both produce
+TopologySpec. The optional activity contains weighted typed predicates.
+Grading forks the live network once, preserving virtual time and wiring.
+Checks run in order on the fork, so earlier probes can warm caches there.
+Only progress returns to the document. Saving a lab records configuration
+and layout, excluding pending events and transient learned state.

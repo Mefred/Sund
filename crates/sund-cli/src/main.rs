@@ -30,6 +30,58 @@ fn run(args: Vec<String>) -> i32 {
                 2
             }
         },
+        Some("grade") => {
+            let [_, input] = args.as_slice() else {
+                eprintln!("usage: sund grade LAB");
+                return 2;
+            };
+            let grade = || -> Result<String, String> {
+                let bytes = std::fs::read(input).map_err(|e| e.to_string())?;
+                let mut doc = TopologySpec::from_bytes(&bytes).map_err(|e| e.to_string())?;
+                let net = doc.build().map_err(|e| e.to_string())?;
+                doc.activity
+                    .as_mut()
+                    .ok_or("No activity attached")?
+                    .grade(&net)
+                    .map_err(str::to_owned)
+            };
+            match grade() {
+                Ok(msg) => {
+                    println!("{msg}");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        Some("convert") => {
+            let [_, input, output, options @ ..] = args.as_slice() else {
+                eprintln!("usage: sund convert input.sund output.sbf [--grid STEP]");
+                return 2;
+            };
+            let convert = || -> Result<(), String> {
+                let raw = std::fs::read(input).map_err(|e| e.to_string())?;
+                let mut doc = TopologySpec::from_bytes(&raw).map_err(|e| e.to_string())?;
+                match options {
+                    [] => {}
+                    [flag, value] if flag == "--grid" => doc.quantize_positions(
+                        value
+                            .parse()
+                            .map_err(|_| "Grid spacing must be 1 through 65535")?,
+                    ),
+                    _ => return Err("Expected --grid STEP for lossy coordinate export".into()),
+                }
+                let data = doc.file_bytes(output).map_err(|e| e.to_string())?;
+                std::fs::write(output, data).map_err(|e| e.to_string())
+            };
+            if let Err(e) = convert() {
+                eprintln!("{e}");
+                return 1;
+            }
+            0
+        }
         Some("run") => match args.get(1) {
             Some(path) => run_file(path),
             None => {
@@ -57,7 +109,11 @@ fn run(args: Vec<String>) -> i32 {
         _ => {
             println!("sund — network simulation platform");
             println!();
-            println!("USAGE:");
+            println!("USAGE (native inputs accept .sund and .sbf):");
+            println!("  sund grade LAB                    Evaluate local objectives");
+            println!(
+                "  sund convert INPUT OUTPUT [--grid STEP]  Convert JSON/SBF, optional lossy grid"
+            );
             println!("  sund demo <two-pcs|two-subnets>   Run a built-in demo scenario");
             println!("  sund run <file.sund>              Load a topology and run to quiescence");
             println!("  sund ping <file.sund> --from NAME --to IP");
@@ -262,7 +318,7 @@ fn demo(title: &str, spec: TopologySpec, from: &str, _from_ip: &str, to: &str) -
         }
     }
     println!(
-        "Simulation: {} events in {} (quiescent: {})",
+        "Simulation: {} events in {} (completed 60s event window: {})",
         net.stats().events_processed,
         format_duration(elapsed),
         settled
@@ -291,14 +347,14 @@ fn format_duration(d: std::time::Duration) -> String {
 // ----------------------------------------------------------------------
 
 fn run_file(path: &str) -> i32 {
-    let text = match std::fs::read_to_string(path) {
+    let text = match std::fs::read(path) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("cannot read {path}: {e}");
             return 1;
         }
     };
-    let spec = match TopologySpec::from_json(&text) {
+    let spec = match TopologySpec::from_bytes(&text) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("format error: {e}");
@@ -313,7 +369,7 @@ fn run_file(path: &str) -> i32 {
         }
     };
     let started = Instant::now();
-    let settled = net.run_quiescent(10_000_000);
+    let settled = net.run_bounded(std::time::Duration::from_secs(60), 1_000_000);
     println!(
         "{}: {} devices, {} events processed, final time {}, quiescent: {} ({} wall)",
         spec.name,
@@ -357,14 +413,14 @@ fn cmd_ping(args: &[String]) -> i32 {
         eprintln!("invalid destination address '{to}'");
         return 2;
     };
-    let text = match std::fs::read_to_string(&path) {
+    let text = match std::fs::read(&path) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("cannot read {path}: {e}");
             return 1;
         }
     };
-    let spec = match TopologySpec::from_json(&text) {
+    let spec = match TopologySpec::from_bytes(&text) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("format error: {e}");
@@ -378,6 +434,10 @@ fn cmd_ping(args: &[String]) -> i32 {
             return 1;
         }
     };
+    if !net.run_bounded(std::time::Duration::from_secs(60), 100_000) {
+        eprintln!("Convergence budget exceeded");
+        return 1;
+    }
     let Some(from_id) = net.node_by_name(&from) else {
         eprintln!("device '{from}' not found");
         return 1;
@@ -430,14 +490,14 @@ fn parse_path_and_from(args: &[String]) -> Option<(String, String)> {
 }
 
 fn load_topology(path: &str) -> Option<Network> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match std::fs::read(path) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("cannot read {path}: {e}");
             return None;
         }
     };
-    let spec = match TopologySpec::from_json(&text) {
+    let spec = match TopologySpec::from_bytes(&text) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("format error: {e}");
@@ -445,7 +505,14 @@ fn load_topology(path: &str) -> Option<Network> {
         }
     };
     match spec.build() {
-        Ok(net) => Some(net),
+        Ok(mut net) => {
+            if net.run_bounded(std::time::Duration::from_secs(60), 100_000) {
+                Some(net)
+            } else {
+                eprintln!("Convergence budget exceeded");
+                None
+            }
+        }
         Err(e) => {
             eprintln!("build error: {e}");
             None
@@ -591,26 +658,8 @@ fn cmd_console(args: &[String]) -> i32 {
         eprintln!("usage: sund console <file.sund> <device>");
         return 2;
     };
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("cannot read {path}: {e}");
-            return 1;
-        }
-    };
-    let spec = match TopologySpec::from_json(&text) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("format error: {e}");
-            return 1;
-        }
-    };
-    let net = match spec.build() {
-        Ok(n) => n,
-        Err(e) => {
-            eprintln!("build error: {e}");
-            return 1;
-        }
+    let Some(net) = load_topology(path) else {
+        return 1;
     };
     let Some(node) = net.node_by_name(device) else {
         eprintln!("device '{device}' not found");

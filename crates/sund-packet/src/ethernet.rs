@@ -197,6 +197,27 @@ impl Frame {
 
     /// Human-readable summary for event logs.
     pub fn summary(&self) -> String {
+        if self.dst.0 == [1, 128, 194, 0, 0, 0]
+            && self.payload.starts_with(&[66, 66, 3, 0, 0, 0, 128])
+        {
+            return "STP topology change notification".into();
+        }
+        if self.dst.0 == [1, 128, 194, 0, 0, 0]
+            && self.ethertype == EtherType::Other(38)
+            && self.payload.len() >= 38
+            && self.payload[..7] == [66, 66, 3, 0, 0, 0, 0]
+        {
+            let b = &self.payload;
+            return format!(
+                "STP BPDU root {:016x} cost {} bridge {:016x} port {:04x} age {}s TC {}",
+                u64::from_be_bytes(b[8..16].try_into().unwrap()),
+                u32::from_be_bytes(b[16..20].try_into().unwrap()),
+                u64::from_be_bytes(b[20..28].try_into().unwrap()),
+                u16::from_be_bytes([b[28], b[29]]),
+                b[30],
+                b[7] & 1
+            );
+        }
         let vlan = self
             .outer_vlan()
             .map(|v| format!(", vlan {v}"))

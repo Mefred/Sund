@@ -267,6 +267,11 @@ pub fn match_command(root: &Node, words: &[String]) -> Match {
                 node = l;
             }
             (None, Some((kind, p))) => {
+                if kind == ParamKind::Rest {
+                    args.push(Arg::Value(kind, words[i..].join(" ")));
+                    node = p;
+                    break;
+                }
                 args.push(Arg::Value(kind, word.clone()));
                 node = p;
             }
@@ -290,7 +295,9 @@ pub fn match_command(root: &Node, words: &[String]) -> Match {
 /// Validates `word` against a parameter kind (syntax check only).
 pub fn valid_for(kind: ParamKind, word: &str) -> bool {
     match kind {
-        ParamKind::Interface => word.contains('/') || word.chars().next().is_some_and(|c| c.is_ascii_alphabetic()),
+        ParamKind::Interface => {
+            word.contains('/') || word.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        }
         ParamKind::Ipv4 => parse_ipv4(word).is_some(),
         ParamKind::Mask => parse_ipv4(word).is_some(),
         ParamKind::Word => !word.is_empty() && !word.contains(char::is_whitespace),
@@ -328,9 +335,7 @@ pub fn invalid_input_marker(prompt: &str, raw: &str, bad_word: usize) -> String 
     let offset = input.word_offset(bad_word);
     let pad: String = prompt.chars().map(|_| ' ').collect();
     let caret_pad = format!("{}{}", pad, " ".repeat(offset));
-    format!(
-        "{prompt}{raw}\n{caret_pad}^\n% Invalid input detected at '^' marker."
-    )
+    format!("{prompt}{raw}\n{caret_pad}^\n% Invalid input detected at '^' marker.")
 }
 
 /// Renders an error as IOS does for incomplete commands.
@@ -348,9 +353,18 @@ mod tests {
 
     fn test_trie() -> Node {
         let mut root = Node::default();
-        root.add(&[Token::Lit("show"), Token::Lit("version")], "show version", 1);
         root.add(
-            &[Token::Lit("show"), Token::Lit("ip"), Token::Lit("interface"), Token::Lit("brief")],
+            &[Token::Lit("show"), Token::Lit("version")],
+            "show version",
+            1,
+        );
+        root.add(
+            &[
+                Token::Lit("show"),
+                Token::Lit("ip"),
+                Token::Lit("interface"),
+                Token::Lit("brief"),
+            ],
             "brief",
             2,
         );
@@ -365,7 +379,13 @@ mod tests {
             4,
         );
         root.add(
-            &[Token::Lit("ip"), Token::Lit("route"), Token::Param(ParamKind::Ipv4), Token::Param(ParamKind::Mask), Token::Param(ParamKind::Ipv4)],
+            &[
+                Token::Lit("ip"),
+                Token::Lit("route"),
+                Token::Param(ParamKind::Ipv4),
+                Token::Param(ParamKind::Mask),
+                Token::Param(ParamKind::Ipv4),
+            ],
             "static route",
             5,
         );
@@ -376,10 +396,22 @@ mod tests {
     fn exact_and_abbreviated_literals() {
         let t = test_trie();
         let m = match_command(&t, &["show".into(), "version".into()]);
-        assert_eq!(m, Match::Full { args: vec![Arg::Literal("show".into()), Arg::Literal("version".into())], handler: 1 });
+        assert_eq!(
+            m,
+            Match::Full {
+                args: vec![Arg::Literal("show".into()), Arg::Literal("version".into())],
+                handler: 1
+            }
+        );
         // "sh" and "ver" abbreviations.
         let m = match_command(&t, &["sh".into(), "ver".into()]);
-        assert_eq!(m, Match::Full { args: vec![Arg::Literal("sh".into()), Arg::Literal("ver".into())], handler: 1 });
+        assert_eq!(
+            m,
+            Match::Full {
+                args: vec![Arg::Literal("sh".into()), Arg::Literal("ver".into())],
+                handler: 1
+            }
+        );
     }
 
     #[test]
@@ -397,21 +429,27 @@ mod tests {
     #[test]
     fn params_bind() {
         let t = test_trie();
-        let m = match_command(
-            &t,
-            &["interface".into(), "fa0/1".into()],
-        );
+        let m = match_command(&t, &["interface".into(), "fa0/1".into()]);
         assert_eq!(
             m,
             Match::Full {
-                args: vec![Arg::Literal("interface".into()), Arg::Value(ParamKind::Interface, "fa0/1".into())],
+                args: vec![
+                    Arg::Literal("interface".into()),
+                    Arg::Value(ParamKind::Interface, "fa0/1".into())
+                ],
                 handler: 4,
             }
         );
         // Invalid IP in a route.
         let m = match_command(
             &t,
-            &["ip".into(), "route".into(), "10.0.0.0".into(), "255.0.0.0".into(), "10.1.1".into()],
+            &[
+                "ip".into(),
+                "route".into(),
+                "10.0.0.0".into(),
+                "255.0.0.0".into(),
+                "10.1.1".into(),
+            ],
         );
         assert!(matches!(m, Match::Invalid { bad_word: 4, .. }));
     }

@@ -50,7 +50,7 @@ Warnings and info notes are printed but do not block writing; errors do.
   (Sund currently offers DHCP/DNS service capability through router stacks,
   but this importer does not synthesize it from PT service tables).
 - Routing protocols, ACLs/NAT, crypto, VTY/console line details, banners,
-  spanning-tree tuning, and other IOS features not in Sund's CLI model.
+  per-VLAN spanning-tree tuning, and other IOS features not in Sund's CLI model.
 - PT activity/assessment data (`.pka` scoring), physical workspace layout,
   GUI notes, and media blobs.
 
@@ -71,3 +71,17 @@ Warnings and info notes are printed but do not block writing; errors do.
 Observed from real save files under `~/.sund-re/squashfs-root/opt/pt/saves`
 and the decrypted XML structure documented in `pkt-xml-schema.md`. No PT
 binary code, assets, or save files are included in this repository.
+
+## Campus configuration subset
+
+Supported two-part router Ethernet names may carry a positive decimal
+subinterface suffix. The importer retains encapsulation dot1Q commands on
+these units, including native VLANs, while cables still require physical
+ports. Import limits inferred port counts to 256 per media family.
+The interface filter also recognizes dynamic port security, maximum and
+restrict or shutdown violation actions. Unsupported blocks produce diagnostics.
+PKA grading rules and student restrictions are outside this mapping.
+
+Switch configurations retain validated common-tree priority and interface
+cost commands. Per-VLAN priorities and rapid mode commands are reported as
+unsupported. Importing a redundant topology uses Sund's common tree.

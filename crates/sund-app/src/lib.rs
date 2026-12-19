@@ -39,6 +39,9 @@ pub enum Edit {
     Rename {
         title: String,
     },
+    Activity {
+        activity: Option<sund_activity::Activity>,
+    },
     Undo,
     Redo,
 }
@@ -82,43 +85,25 @@ impl CliHost for Host<'_> {
 }
 
 fn build(doc: &TopologySpec) -> Result<Network, String> {
-    // No spanning tree yet. Refuse switch-only cycles before generating traffic.
-    let mut parents = HashMap::new();
-    for n in &doc.nodes {
-        if !matches!(n.kind.as_str(), "pc" | "router" | "switch") {
-            return Err(format!("Unsupported device kind: {}", n.kind));
-        }
-        if n.kind == "switch" {
-            parents.insert(&n.name, &n.name);
-        }
+    if let Some(n) = doc
+        .nodes
+        .iter()
+        .find(|n| !matches!(n.kind.as_str(), "pc" | "router" | "switch"))
+    {
+        return Err(format!("Unsupported device kind: {}", n.kind));
     }
-    for l in &doc.links {
-        if l.a.node == l.b.node {
-            return Err("Self cables are unsupported".into());
-        }
-        if let (Some(mut a), Some(mut b)) = (
-            parents.get(&l.a.node).copied(),
-            parents.get(&l.b.node).copied(),
-        ) {
-            while parents[a] != a {
-                a = parents[a]
-            }
-            while parents[b] != b {
-                b = parents[b]
-            }
-            if a == b {
-                return Err("Switch loop blocked — STP is not implemented".into());
-            }
-            parents.insert(a, b);
-        }
+    if doc.links.iter().any(|l| l.a.node == l.b.node) {
+        return Err("Self cables are unsupported".into());
     }
     doc.build().map_err(|e| e.to_string())
 }
 
 fn unique(doc: &TopologySpec, prefix: &str) -> String {
+    let existing: std::collections::HashSet<_> =
+        doc.nodes.iter().map(|n| n.name.as_str()).collect();
     (0..)
         .map(|i| format!("{prefix}{i}"))
-        .find(|s| !doc.nodes.iter().any(|n| n.name == *s))
+        .find(|s| !existing.contains(s.as_str()))
         .unwrap()
 }
 impl Studio {
@@ -137,11 +122,21 @@ impl Studio {
             sessions: HashMap::new(),
         })
     }
+    pub fn access_lab()->Result<Self,String>{Self::open("access.sund",include_bytes!("../../../labs/access.sund")).map(|pair|pair.0)}
+    pub fn relay_lab()->Result<Self,String>{Self::open("relay.sund",include_bytes!("../../../labs/relay.sund")).map(|pair|pair.0)}
+    pub fn triangle() -> Result<Self, String> {
+        Self::open(
+            "triangle.sund",
+            include_bytes!("../../../labs/triangle.sund"),
+        )
+        .map(|pair| pair.0)
+    }
     pub fn open(filename: &str, data: &[u8]) -> Result<(Self, String), String> {
-        if filename.to_lowercase().ends_with(".sund") {
-            let doc =
-                TopologySpec::from_json(std::str::from_utf8(data).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
+        if data.starts_with(b"SND")
+            || filename.to_lowercase().ends_with(".sund")
+            || filename.to_lowercase().ends_with(".sbf")
+        {
+            let doc = TopologySpec::from_bytes(data).map_err(|e| e.to_string())?;
             return Ok((Self::new(doc)?, String::new()));
         }
         let decoded = sund_compat::pkt::decode(data).map_err(|e| e.to_string())?;
@@ -170,6 +165,14 @@ impl Studio {
         let mut selected = vec![];
         let mut direction = 0;
         match edit {
+            Edit::Activity { mut activity } => {
+                if let Some(a) = activity.as_mut() {
+                    a.best = 0;
+                    a.attempts = 0;
+                    a.validate()?;
+                }
+                d.activity = activity;
+            }
             Edit::Undo => {
                 d = self.undo.last().ok_or("Nothing to undo")?.clone();
                 direction = -1
@@ -185,31 +188,17 @@ impl Studio {
                 }
             }
             Edit::Add { model, x, y } => {
-                let (kind, prefix, m) = match model.as_str() {
-                    "pc" => ("pc", "PC", None),
-                    "switch" => ("switch", "SW", None),
-                    "2960" => (
-                        "switch",
-                        "SW",
-                        Some(ModelSpec::Switch2960 {
-                            fast_ports: 24,
-                            gig_uplinks: 2,
-                        }),
-                    ),
-                    "router" => ("router", "R", None),
-                    "1841" => (
-                        "router",
-                        "R",
-                        Some(ModelSpec::RouterPorts {
-                            fast_ports: 2,
-                            gig_ports: 0,
-                            serial_ports: 0,
-                        }),
-                    ),
-                    _ => return Err("Unsupported hardware".into()),
+                let profile = sund_topology::catalog::PROFILES
+                    .iter()
+                    .find(|p| p.key == model)
+                    .ok_or("Unsupported hardware")?;
+                let prefix = match profile.kind {
+                    "pc" => "PC",
+                    "router" => "R",
+                    _ => "SW",
                 };
-                let mut n = NodeSpec::new(unique(&d, prefix), kind);
-                n.model = m;
+                let mut n = NodeSpec::new(unique(&d, prefix), profile.kind);
+                n.model = Some(ModelSpec::Profile { id: profile.id });
                 selected.push(n.name.clone());
                 d.positions.insert(n.name.clone(), (x, y));
                 d.nodes.push(n);
@@ -347,6 +336,15 @@ impl Studio {
             .ok_or("Device missing")?
     }
 
+    pub fn grade(&mut self) -> Result<String, String> {
+        let a = self.doc.activity.as_mut().ok_or("No activity attached")?;
+        a.grade(&self.net).map_err(str::to_owned)
+    }
+    /// Fast-forward pending events without waiting for periodic timers to stop.
+    pub fn skip_minute(&mut self) -> bool {
+        self.net
+            .run_bounded(std::time::Duration::from_secs(60), 20_000)
+    }
     pub fn advance(&mut self, count: usize) -> usize {
         (0..count.min(256))
             .take_while(|_| self.net.step().is_some())
@@ -417,7 +415,7 @@ impl Studio {
                         }
                         *cfg = lines;
                     }
-                } else if !cmd.starts_with("do ") {
+                } else if !cmd.starts_with("do ") && !cmd.split_whitespace().next().is_some_and(|v|"show".starts_with(v) && (v.len()>=3 || cmd.contains("|") || matches!(before,Mode::GlobalConfig))) {
                     if after == Mode::GlobalConfig {
                         if before == Mode::GlobalConfig {
                             cfg.push(line.into())
@@ -481,3 +479,5 @@ pub fn demo_spec() -> TopologySpec {
 pub fn empty() -> TopologySpec {
     TopologySpec::new("Untitled lab")
 }
+
+pub use sund_topology::catalog::PROFILES;

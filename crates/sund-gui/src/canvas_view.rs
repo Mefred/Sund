@@ -22,12 +22,14 @@ impl SundApp {
                 let b = self.positions.get(&NodeId(l.b.0))?;
                 let end = |(i, p)| {
                     let d = self.studio.net.device(NodeId(i))?;
+                    let blocked = self.studio.blocked(NodeId(i), p);
                     Some((
                         d.ports()[p as usize]
                             .name
                             .replace("FastEthernet", "Fa")
-                            .replace("GigabitEthernet", "Gi"),
-                        d.port_state(p).ios_status().0 == "up",
+                            .replace("GigabitEthernet", "Gi")
+                            + if blocked { " · STP" } else { "" },
+                        d.port_state(p).ios_status() == ("up", "up") && !blocked,
                     ))
                 };
                 let (pa, up) = end(l.a)?;

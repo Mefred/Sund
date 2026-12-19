@@ -105,17 +105,42 @@ impl Router {
         } else if let Some(pw) = &self.enable_password {
             lines.push(format!("enable password {pw}"));
         }
+        if let Some(filters)=&self.stack.filters{
+            for (&id,list) in &filters.lists{
+                for (rule,_) in &list.entries{lines.push(format!("access-list {id} {}",rule.description(crate::acl::extended(id).unwrap_or(false))))}
+            }
+        }
         for iface in self.stack.configured_interfaces() {
+            
             lines.push(format!("interface {}", iface.name));
+            if let Some(sub) = self.stack.dot1q.get(&iface.port) {
+                if let Some(v) = sub.vlan {
+                    lines.push(format!(
+                        " encapsulation dot1Q {v}{}",
+                        if sub.native { " native" } else { "" }
+                    ));
+                }
+            }
+            if let Some(filters)=&self.stack.filters{
+                for dir in [crate::acl::Direction::In,crate::acl::Direction::Out]{
+                    if let Some(id)=filters.bindings.get(&(iface.port,dir)){lines.push(format!(" ip access-group {id} {}",dir.name()));}
+                }
+            }
+            if let Some(server)=self.stack.helpers.get(&iface.port){lines.push(format!(" ip helper-address {server}"));}
             if !iface.description.is_empty() {
                 lines.push(format!(" description {}", iface.description));
             }
             if let (Some(ip), Some(mask)) = (iface.ip, iface.mask) {
                 lines.push(format!(" ip address {} {}", ip, mask));
             }
-            if !iface.admin_up {
-                lines.push(" shutdown".to_string());
-            }
+            lines.push(
+                if iface.admin_up {
+                    " no shutdown"
+                } else {
+                    " shutdown"
+                }
+                .into(),
+            );
             lines.push("exit".to_string());
         }
         for r in self.stack.static_routes.routes() {
@@ -127,7 +152,12 @@ impl Router {
                     .map(|i| i.name.clone())
                     .unwrap_or_default(),
             };
-            lines.push(format!("ip route {} {} {}", r.dst, r.mask, gw));
+            let suffix = if r.distance == 1 {
+                String::new()
+            } else {
+                format!(" {}", r.distance)
+            };
+            lines.push(format!("ip route {} {} {}{}", r.dst, r.mask, gw, suffix));
         }
         if let Some(pool) = self.stack.dhcp_pool.as_ref() {
             let name = self
@@ -196,6 +226,17 @@ impl Router {
         gateway: Option<std::net::Ipv4Addr>,
         out_iface: Option<u16>,
     ) {
+        self.add_route_with_distance(dst, mask, gateway, out_iface, 1)
+    }
+
+    pub fn add_route_with_distance(
+        &mut self,
+        dst: std::net::Ipv4Addr,
+        mask: std::net::Ipv4Addr,
+        gateway: Option<std::net::Ipv4Addr>,
+        out_iface: Option<u16>,
+        distance: u8,
+    ) {
         let out = out_iface.unwrap_or_else(|| {
             gateway
                 .and_then(|g| self.stack.interface_for_subnet(g))
@@ -208,7 +249,7 @@ impl Router {
             gateway,
             out_iface: out,
             kind: RouteKind::Static,
-            distance: 1,
+            distance,
         });
     }
 

@@ -54,11 +54,22 @@ Structural edits rebuild the network and clear transient traffic, ARP
 tables and learned MACs. Moving devices preserves these. Avoid editing
 the topology while stepping a packet.
 
+## Practice activities
+
+In the browser choose Activity, enter instructions and add a weighted objective.
+Use the topology device name and, for interface checks, the IOS interface name.
+A prerequisite is the number of an earlier objective. Save the objectives
+before grading. Replacing them resets recorded progress. Grade saved activity
+runs checks on a copy and displays points and hints. The native editor offers
+Grade activity for attached exercises. Save the lab again to retain attempts
+and best score. Local rules and progress are editable by anyone with the file.
+
 ## Files and privacy
 
-Open accepts .sund and the [supported PT subset](compatibility/pkt-import.md).
-Import diagnostics identify skipped devices and features. Export writes
-.sund only. A saved document contains device configuration and positions.
+Open accepts .sund, .sbf and the [supported PT subset](compatibility/pkt-import.md).
+Import diagnostics identify skipped devices and features. Use Save for JSON or
+the .sbf button for binary. In the native dialog type a filename ending
+in .sbf to select binary. A saved document contains device configuration and positions.
 A PC's current DHCP-assigned address is saved as a static configuration.
 Runtime leases, open prompts, packet history and pending events are transient.
 
@@ -86,3 +97,12 @@ The profile measures a worker round trip for a four-probe ping, rendering
 the demo with 197 additional isolated PCs, pan updates and frame intervals.
 Use the same browser, display and hardware for comparisons. It does not
 measure large broadcast domains or maximum simulation throughput.
+
+## Redundant links
+
+Try the [graded triangle](../labs/README.md). Switch links start blocked.
+Use **+60s** to process pending work in a bounded interval. Large labs can
+hit the 20,000-event limit first and display a warning. Filter by STP to
+inspect BPDUs and role changes. A blocked interface can still report physical
+link up. Structural edits rebuild the lab, so use terminal shutdown commands
+to observe a live failure.

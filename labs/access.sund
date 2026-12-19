@@ -1,0 +1,25 @@
+{
+ "format":"sund","format_version":1,"name":"Research network",
+ "positions":{"PC0":[60,80],"PC1":[60,360],"SW0":[300,220],"R0":[580,220],"PC2":[850,220]},
+ "nodes":[
+  {"name":"PC0","kind":"pc","config":["ipconfig /ip 10.1.0.10 255.255.255.0 /gw 10.1.0.1"]},
+  {"name":"PC1","kind":"pc","config":["ipconfig /ip 10.1.0.20 255.255.255.0 /gw 10.1.0.1"]},
+  {"name":"SW0","kind":"switch"},
+  {"name":"R0","kind":"router","model":{"type":"profile","id":22},"config":["interface GigabitEthernet0/0","ip address 10.1.0.1 255.255.255.0","no shutdown","exit","interface GigabitEthernet0/1","ip address 10.2.0.1 255.255.255.0","no shutdown","exit"]},
+  {"name":"PC2","kind":"pc","config":["ipconfig /ip 10.2.0.10 255.255.255.0 /gw 10.2.0.1"]}
+ ],
+ "links":[
+  {"a":{"node":"PC0","port":"Fa0"},"b":{"node":"SW0","port":"Fa0/1"}},
+  {"a":{"node":"PC1","port":"Fa0"},"b":{"node":"SW0","port":"Fa0/2"}},
+  {"a":{"node":"SW0","port":"Gi0/1"},"b":{"node":"R0","port":"Gi0/0"}},
+  {"a":{"node":"R0","port":"Gi0/1"},"b":{"node":"PC2","port":"Fa0"}}
+ ],
+ "activity":{
+  "instructions":"Use extended ACL 101 on R0 to deny ICMP echo requests from PC0 to PC2. Preserve PC1 access and allow PC2 to initiate pings back to PC0.",
+  "objectives":[
+   {"title":"Block PC0 echo requests at R0","points":6,"hint":"Apply a specific deny on the LAN ingress and explicitly permit other IP traffic.","check":{"type":"acl-deny","device":"R0","list":101,"from":"PC0","to":"10.2.0.10"}},
+   {"title":"Allow PC1 through","points":2,"check":{"type":"connectivity","from":"PC1","to":"10.2.0.10","min_success_pct":100}},
+   {"title":"Allow reverse ping","points":2,"check":{"type":"connectivity","from":"PC2","to":"10.1.0.10","min_success_pct":100}}
+  ]
+ }
+}

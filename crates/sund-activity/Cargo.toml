@@ -9,3 +9,4 @@ license.workspace = true
 [dependencies]
 sund-sim = { workspace = true }
 sund-devices = { workspace = true }
+serde.workspace = true

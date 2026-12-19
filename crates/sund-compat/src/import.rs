@@ -117,15 +117,19 @@ impl Layout {
             return self.has_port(name);
         }
         match parse_iface(name) {
-            Some(Parsed::Fast(slot, idx)) if slot == 0 && idx >= self.first => {
+            Some(Parsed::Fast(slot, idx))
+                if slot == 0 && idx >= self.first && idx - self.first < 256 =>
+            {
                 self.fast = self.fast.max(idx - self.first + 1);
                 true
             }
-            Some(Parsed::Gig(slot, idx)) if slot == 0 && idx >= self.first => {
+            Some(Parsed::Gig(slot, idx))
+                if slot == 0 && idx >= self.first && idx - self.first < 256 =>
+            {
                 self.gig = self.gig.max(idx - self.first + 1);
                 true
             }
-            Some(Parsed::Serial(slot, sub, idx)) if slot == 0 && sub == 0 => {
+            Some(Parsed::Serial(slot, sub, idx)) if slot == 0 && sub == 0 && idx < 256 => {
                 self.serial = self.serial.max(idx + 1);
                 true
             }
@@ -168,6 +172,20 @@ fn parse_iface(name: &str) -> Option<Parsed> {
         ("serial", [slot, sub, idx]) => Some(Parsed::Serial(*slot, *sub, *idx)),
         _ => None,
     }
+}
+
+// Logical interfaces consume no additional physical ports. Cable endpoints
+// still go through has_port, which accepts only physical interfaces.
+fn ethernet_parent(name: &str) -> Option<&str> {
+    let (parent, unit) = name.split_once('.')?;
+    if unit.parse::<u16>().ok()? == 0 {
+        return None;
+    }
+    matches!(
+        parse_iface(parent),
+        Some(Parsed::Fast(..) | Parsed::Gig(..))
+    )
+    .then_some(parent)
 }
 
 fn is_ignored_interface(name: &str) -> bool {
@@ -334,7 +352,7 @@ fn map_device(
                 if is_ignored_interface(iface) {
                     continue;
                 }
-                if !layout.include(iface) {
+                if !layout.include(ethernet_parent(iface).unwrap_or(iface)) {
                     unsupported.push(iface.clone());
                 }
             }
@@ -605,6 +623,7 @@ fn filter_config(lines: &[String], layout: &Layout) -> FilteredConfig {
     };
     let mut block = Block::Global;
     let mut iface_admin_seen = false;
+    let mut logical = false;
 
     // Closes an interface block, mirroring IOS's default `no shutdown`: if
     // the saved config never mentions the admin state, the interface is up.
@@ -646,7 +665,14 @@ fn filter_config(lines: &[String], layout: &Layout) -> FilteredConfig {
                     close_interface(&mut out, iface_admin_seen);
                     out.lines.push("end".to_string());
                     block = Block::Global;
-                } else if allowed_interface_line(&lower) {
+                } else if (layout.kind == DeviceClass::Switch
+                    && lower
+                        .strip_prefix("spanning-tree cost ")
+                        .and_then(|x| x.parse::<u32>().ok())
+                        .is_some_and(|x| (1..=200_000_000).contains(&x)))
+                    || allowed_interface_line(&lower)
+                    || (logical && lower.starts_with("encapsulation dot1q "))
+                {
                     if lower == "shutdown" || lower == "no shutdown" {
                         iface_admin_seen = true;
                     }
@@ -676,10 +702,14 @@ fn filter_config(lines: &[String], layout: &Layout) -> FilteredConfig {
             if is_ignored_interface(name) {
                 out.ignored_interfaces.push(name.to_string());
                 block = Block::Skip;
-            } else if layout.has_port(name) {
+            } else if layout.has_port(name)
+                || (layout.kind == DeviceClass::Router
+                    && ethernet_parent(name).is_some_and(|p| layout.has_port(p)))
+            {
                 out.lines.push(line.to_string());
                 block = Block::Interface;
                 iface_admin_seen = false;
+                logical = ethernet_parent(name).is_some();
             } else {
                 out.skip(line);
                 block = Block::Skip;
@@ -694,7 +724,13 @@ fn filter_config(lines: &[String], layout: &Layout) -> FilteredConfig {
             out.lines.push("end".to_string());
         } else if lower == "exit" {
             // Stray exits are harmless; drop them.
-        } else if allowed_global_line(&lower) {
+        } else if allowed_global_line(&lower)
+            || (layout.kind == DeviceClass::Switch
+                && lower
+                    .strip_prefix("spanning-tree priority ")
+                    .and_then(|x| x.parse::<u16>().ok())
+                    .is_some_and(|x| x % 4096 == 0))
+        {
             out.lines.push(line.to_string());
         } else {
             out.skip(line);
@@ -766,6 +802,10 @@ fn allowed_interface_line(lower: &str) -> bool {
         || lower.starts_with("duplex ")
         || lower.starts_with("speed ")
         || lower == "switchport mode access"
+        || lower == "switchport port-security"
+        || lower.starts_with("switchport port-security maximum ")
+        || lower == "switchport port-security violation restrict"
+        || lower == "switchport port-security violation shutdown"
         || lower == "switchport mode trunk"
         || lower.starts_with("switchport access vlan ")
         || lower.starts_with("switchport trunk allowed vlan ")
@@ -939,6 +979,29 @@ mod tests {
     }
 
     #[test]
+    fn import_router_trunk() {
+        let xml = r#"<PACKETTRACER5><NETWORK><DEVICES><DEVICE><ENGINE>
+            <TYPE model="1841">Router</TYPE><NAME>R</NAME>
+            <RUNNINGCONFIG>
+            <LINE>interface FastEthernet0/0</LINE><LINE>no shutdown</LINE><LINE>!</LINE>
+            <LINE>interface FastEthernet0/0.12</LINE><LINE>encapsulation dot1Q 10 native</LINE>
+            <LINE>ip address 10.0.0.1 255.255.255.0</LINE><LINE>!</LINE>
+            </RUNNINGCONFIG></ENGINE></DEVICE></DEVICES><LINKS/></NETWORK></PACKETTRACER5>"#;
+        let plan = plan(&schema::parse(xml).unwrap(), "test");
+        assert_eq!(plan.devices_imported, 1);
+        assert!(
+            plan.spec.nodes[0]
+                .config
+                .iter()
+                .any(|l| l == "encapsulation dot1Q 10 native")
+        );
+        plan.spec.build().unwrap();
+        let mut layout = Layout::router(2, 0, 0);
+        assert!(!layout.has_port("FastEthernet0/0.12"));
+        assert!(!layout.include("FastEthernet0/65535"));
+    }
+
+    #[test]
     fn unsupported_interface_naming_skips_router() {
         let xml = "<PACKETTRACER5><NETWORK><DEVICES><DEVICE><ENGINE>\
             <TYPE model=\"PT8200\">Router</TYPE><NAME>R</NAME>\
@@ -1074,5 +1137,34 @@ mod tests {
         assert_eq!(plan.links_imported, 0);
         assert!(plan.diagnostics.iter().any(|d| d.message.contains("not modelled")
             || d.message.contains("cannot resolve")));
+    }
+}
+
+#[cfg(test)]
+mod tree_import {
+    use super::*;
+    #[test]
+    fn retain_only_common_tree_settings() {
+        let lines = [
+            "spanning-tree priority 8192",
+            "spanning-tree vlan 10 priority 0",
+            "spanning-tree mode rapid-pvst",
+            "interface FastEthernet0/1",
+            "spanning-tree cost 30",
+            "!",
+        ]
+        .map(str::to_string);
+        let mapped = filter_config(&lines, &Layout::switch(8, 1));
+        assert_eq!(
+            mapped.lines,
+            [
+                "spanning-tree priority 8192",
+                "interface FastEthernet0/1",
+                "spanning-tree cost 30",
+                "no shutdown",
+                "exit"
+            ]
+        );
+        assert_eq!(mapped.skipped.values().sum::<usize>(), 2);
     }
 }

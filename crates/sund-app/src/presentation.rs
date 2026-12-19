@@ -8,6 +8,35 @@ pub fn display_duration(wire: Duration) -> Duration {
 }
 
 impl Studio {
+    pub fn blocked(&self, id: NodeId, port: u16) -> bool {
+        self.net
+            .device_as::<sund_devices::Switch>(id)
+            .is_some_and(|s| !s.kernel.tree.forwarding(port))
+    }
+    pub fn tree_label(&self, id: NodeId, port: u16) -> Option<String> {
+        let p = self
+            .net
+            .device_as::<sund_devices::Switch>(id)?
+            .kernel
+            .tree
+            .ports
+            .get(&port)?;
+        Some(format!(
+            "STP {:?} · {:?} · cost {}",
+            p.role, p.state, p.cost
+        ))
+    }
+    pub fn acl_label(&self,id:NodeId,port:u16)->Option<String>{
+        let filters=self.net.device_as::<Router>(id)?.stack.filters.as_ref()?;
+        let mut labels=vec![];
+        for dir in [sund_devices::acl::Direction::In,sund_devices::acl::Direction::Out]{
+            if let Some(n)=filters.bindings.get(&(port,dir)){
+                let status=filters.lists.get(n).map_or_else(||"undefined".to_string(),|l|format!("{} rules",l.entries.len()));
+                labels.push(format!("ACL {n} {} · {status}",dir.name()));
+            }
+        }
+        (!labels.is_empty()).then(||labels.join(" / "))
+    }
     fn device_view(&self, id: NodeId) -> Value {
         let n = &self.doc.nodes[id.0 as usize];
         let d = self.net.device(id).unwrap();
@@ -22,7 +51,28 @@ impl Studio {
                 let ip = pc
                     .and_then(|p| p.stack.interface(port))
                     .or_else(|| router.and_then(|r| r.stack.interface(port)));
+                let sw = self
+                    .net
+                    .device_as::<sund_devices::Switch>(id)
+                    .and_then(|s| s.kernel.ports.get(i));
+                let vlan = sw.map(|p| match &p.mode {
+                    sund_devices::PortMode::Access(v) => format!("Access VLAN {v}"),
+                    sund_devices::PortMode::Trunk { native, allowed } => {
+                        format!("Trunk · native {native} · {} allowed", allowed.len())
+                    }
+                });
+                let security = sw.and_then(|p| p.security.as_ref()).map(|s| {
+                    format!(
+                        "Secure {}/{} · {} violations {}",
+                        s.learned.len(),
+                        s.maximum,
+                        s.violations,
+                        if s.disabled { "err-disabled" } else { "" }
+                    )
+                });
                 json!({
+                    "acl":self.acl_label(id,port),"vlan":vlan,"security":security,
+                    "tree":self.tree_label(id,port),
                     "name": p.name, "up": d.port_state(port)==PortState::Up,
                     "busy": self.net.link_on_port(id,port).is_some(),
                     "ip": ip.and_then(|i|i.ip), "mask": ip.and_then(|i|i.mask),
@@ -30,8 +80,12 @@ impl Studio {
                 })
             })
             .collect();
+        let model = match n.model {
+            Some(ModelSpec::Profile { id }) => sund_topology::catalog::by_id(id).map(|p| p.name),
+            _ => None,
+        };
         json!({
-            "name":n.name, "kind":n.kind, "pos":self.doc.positions[&n.name],
+            "model":model,"name":n.name, "kind":n.kind, "pos":self.doc.positions[&n.name],
             "ports":ports, "gateway":pc.and_then(Pc::gateway), "dns":pc.and_then(|p|p.dns_server)
         })
     }
@@ -40,6 +94,7 @@ impl Studio {
         let d = self.net.device(NodeId(id)).unwrap();
         json!({
             "node": self.doc.nodes[id as usize].name,
+            "blocked":self.blocked(NodeId(id),port),
             "port": d.ports()[port as usize].name, "up":d.port_state(port)==PortState::Up
         })
     }
@@ -75,7 +130,7 @@ impl Studio {
             })
             .collect();
         json!({
-            "nodes":nodes,"links":links,"title":self.doc.name,"events":events,
+            "activity":self.doc.activity,"nodes":nodes,"links":links,"title":self.doc.name,"events":events,
             "cursor":log.total(),"pending":self.net.pending_events(),
             "processed":self.net.stats().events_processed,"time":self.net.now().to_string(),
             "undo":!self.undo.is_empty(),"redo":!self.redo.is_empty()

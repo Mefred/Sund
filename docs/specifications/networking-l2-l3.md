@@ -30,9 +30,35 @@ are noted where known.
 * Egress tagging: trunks tag (unless native), access ports strip tags.
 * Store-and-forward switching latency ~3 µs (configurable), modeled with
   device timers so ordering stays deterministic.
-* **Not yet**: STP/RSTP, EtherChannel, multicast optimization. Without
-  STP, looped topologies reproduce real broadcast storms; `run_quiescent`
-  bounds detect non-termination. Do not build loops yet.
+* A single common spanning tree covers all VLANs. Both endpoints on a
+  switch-to-switch cable begin blocked. Non-bridge endpoints are immediate
+  edge ports. EtherChannel, shared media and rapid transitions remain open.
+
+### Common spanning tree subset
+
+One virtual tick per second drives each connected bridge. Configuration
+BPDUs use the reserved group address 01:80:c2:00:00:00, 802.3 length 38,
+LLC 42/42/03 and a version-zero priority vector. Frames use ordinary
+serialization, delay, queues and loss. Ports consume control traffic even
+while blocking. Data can be learned during learning and forwarded only in
+forwarding. Deferred sends check the current tree before transmission.
+
+The lowest priority and MAC form the root ID. Candidate paths compare root,
+accumulated cost, sender bridge, sender port and local port in order. Default
+costs are 100, 19, 4 and 2 for 10 Mb/s, 100 Mb/s, 1 Gb/s and 10 Gb/s.
+A root or designated port leaving blocking spends 15 seconds listening and
+15 seconds learning. Alternate ports block immediately. The triangle first
+enters listening at 1 s, learning at 16 s and forwarding at 31 s.
+
+Sund uses two-way configuration traffic every two seconds plus triggered
+updates. A silent peer is held blocked. Message age advances with elapsed
+virtual seconds plus a hop, with a 20-second limit. Physical removal drops
+the adjacency immediately. A remote shutdown can require peer expiry.
+Topology changes flush dynamic entries locally and send notifications
+toward the root. The root relays the TC bit down designated paths. This
+subset omits TCN acknowledgment and retransmission, configurable timers,
+shared LANs, rapid handshakes and PVST. A VLAN pruned from the active
+tree can lose connectivity even when an alternate cable permits it.
 
 ## 3. ARP (RFC 826)
 

@@ -22,7 +22,7 @@ const fs = require("node:fs");
   page.on("dialog", (d) => d.accept());
   page.setDefaultTimeout(4500);
   const click = (id) => page.click("#" + id);
-  const clickDialog = () => page.click("dialog button");
+  const clickDialog = () => page.click("dialog[open] button");
   const device = (i) => page.click('[data-i="' + i + '"]');
   const command = async (line) => {
     await page.fill("#line", line);
@@ -97,12 +97,58 @@ const fs = require("node:fs");
       await page.locator("#title").blur();
       await page.screenshot({ path: process.env.SCREENSHOT });
     }
+    await click("activity");
+    await page.fill("#instructions", "Connect the campus");
+    await page.fill('[name="title"]', "Reach PC1");
+    await page.fill('[name="to"]', "10.0.1.2");
+    await click("attach");
+    await page.waitForFunction(() => view.activity?.objectives.length === 1);
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
     const dl = page.waitForEvent("download");
     await click("save");
     const path = await (await dl).path();
     const bytes = fs.readFileSync(path);
     const doc = JSON.parse(bytes);
     assert.equal(doc.links[0].b.port, "FastEthernet0/2");
+    const binaryDownload = page.waitForEvent("download");
+    await click("binary");
+    const binary = fs.readFileSync(await (await binaryDownload).path());
+    const tmp = fs.mkdtempSync(
+      require("node:path").join(require("node:os").tmpdir(), "sund-"),
+    );
+    try {
+      fs.writeFileSync(tmp + "/lab.sund", bytes);
+      execFileSync("cargo", [
+        "run",
+        "-q",
+        "-p",
+        "sund-cli",
+        "--",
+        "convert",
+        tmp + "/lab.sund",
+        tmp + "/lab.sbf",
+      ]);
+      assert.deepEqual(fs.readFileSync(tmp + "/lab.sbf"), binary);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+    assert.equal(binary.subarray(0, 3).toString(), "SND");
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", {
+      name: "lab.sbf",
+      mimeType: "application/octet-stream",
+      buffer: binary,
+    });
+    await page.waitForFunction(() => view.activity?.best === 10);
+    assert.deepEqual(
+      await page.evaluate(() => JSON.parse(localStorage.getItem("sund-v1"))),
+      doc,
+    );
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
     await page.setInputFiles("#file", {
@@ -123,7 +169,7 @@ const fs = require("node:fs");
     await page.fill("#target", "10.0.1.2");
     await click("assess");
     await page.waitForSelector("dialog[open]");
-    assert.match(await page.innerText("dialog"), /100% success/);
+    assert.match(await page.innerText("dialog[open]"), /100% success/);
     await clickDialog();
     await page.fill("#target", "10.0.1.2");
     await click("queue");
@@ -151,7 +197,7 @@ const fs = require("node:fs");
         buffer: bytes,
       });
       await page.waitForSelector("dialog[open]");
-      assert.match(await page.innerText("dialog"), /Topology only/);
+      assert.match(await page.innerText("dialog[open]"), /Topology only/);
       assert.equal(await page.evaluate(() => view.nodes[0].name), "TrainingPC");
       await clickDialog();
     }
@@ -164,6 +210,112 @@ const fs = require("node:fs");
     await page.waitForFunction(() => view.nodes.length === 2);
     await page.reload();
     await page.waitForFunction(() => view.nodes.length === 2);
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await click("triangle");
+    await page.waitForFunction(() => view.nodes.length === 5);
+    await device(0);
+    for (const c of ["enable", "conf t", "spanning-tree priority 4096", "end"])
+      await command(c);
+    await click("skip");
+    await page.waitForFunction(
+      () =>
+        view.nodes[2].ports[0].tree.includes("Alternate") &&
+        view.nodes[2].ports[1].tree.includes("Forwarding"),
+    );
+    const reference = JSON.parse(
+      execFileSync("cargo", [
+        "run",
+        "-q",
+        "-p",
+        "sund-app",
+        "--example",
+        "trace",
+        "--",
+        "triangle",
+      ]),
+    );
+    const actual = await page.evaluate(() => ({
+      processed: view.processed,
+      nodes: view.nodes,
+      links: view.links,
+      events,
+    }));
+    for (const key of Object.keys(actual))
+      assert.deepEqual(actual[key], reference[key], "triangle " + key);
+    await device(2);
+    await command("show spanning-tree");
+    assert.match(await page.innerText("#output"), /Alternate  Blocking/);
+    await click("events");
+    await page.selectOption("#filter", { label: "STP" });
+    await page.waitForSelector(".row");
+    assert.match(await page.innerText("#trace"), /STP BPDU/);
+    if (process.env.TREE_SCREENSHOT)
+      await page.screenshot({ path: process.env.TREE_SCREENSHOT });
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await click("access");
+    await page.waitForFunction(() => view.title === "Research network");
+    await device(3);
+    for (const c of [
+      "enable",
+      "conf t",
+      "access-list 101 deny icmp host 10.1.0.10 host 10.2.0.10 echo",
+      "access-list 101 permit ip any any",
+      "int gi0/0",
+      "ip access-group 101 in",
+      "end",
+    ])
+      await command(c);
+    await page.waitForFunction(() =>
+      view.nodes[3].ports[0].acl?.includes("101 in"),
+    );
+    await device(0);
+    await command("ping 10.2.0.10");
+    assert.match(await page.innerText("#output"), /Received = 0/);
+    await device(3);
+    await command("show access-lists");
+    assert.match(await page.innerText("#output"), /echo \(4 matches\)/);
+    await click("events");
+    await page.selectOption("#filter", { label: "ACL" });
+    await page.waitForSelector(".row");
+    assert.match(await page.innerText("#trace"), /ACL 101 in 10 deny/);
+    if (process.env.ACL_SCREENSHOT)
+      await page.screenshot({ path: process.env.ACL_SCREENSHOT });
+    await click("activity");
+    assert.equal(await page.inputValue('[name="list"]'), "101");
+    assert.equal(await page.inputValue('[name="source"]'), "R0");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(
+      await page.innerText("dialog[open]"),
+      /explicitly denied 4\/4/,
+    );
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    const saveLab = page.waitForEvent("download");
+    await click("binary");
+    const rawLab = fs.readFileSync(await (await saveLab).path());
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", {
+      name: "graded.sbf",
+      mimeType: "application/octet-stream",
+      buffer: rawLab,
+    });
+    await page.waitForFunction(
+      () =>
+        view.activity?.best === 10 &&
+        view.nodes[3].ports[0].acl?.includes("101 in"),
+    );
+    await device(1);
+    await command("ping 10.2.0.10");
+    assert.match(await page.innerText("#output"), /Received = 4/);
     assert.deepEqual(errors, []);
     console.log(
       "Native/WASM parity, routed ping, assessment and file round trip passed",

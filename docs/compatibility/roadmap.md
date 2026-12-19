@@ -1,5 +1,16 @@
 # Compatibility & Development Roadmap
 
+## Next lab priorities
+
+1. Extend the common tree with rapid proposal and agreement, explicit
+   carrier notifications for administrative failures and per-VLAN instances.
+2. Build on the shared VLAN and routing tests with LACP, OSPFv2, IPv6
+   neighbor discovery and dual-stack checks. Exercise faults and recovery.
+3. Extend activity authoring to desktop, add revisioned initial states and
+   student restrictions, and design an optional independent grader.
+4. Grow the clean-room import corpus and measure heterogeneous SBF projects,
+   codec fuzz coverage and large canvas latency on lower-memory browsers.
+
 ## Phase 1 — Foundation ✅
 
 * Deterministic engine, fabric, wire formats, IPv4/ARP/ICMP, switching.
@@ -18,8 +29,8 @@
    `pkt-import.md` for exactly what is and is not mapped.
 3. **CLI corpus comparison** 📋: harvest PT's IOS responses (controlled
    observation) and align our error/help text.
-4. **STP (802.1D)** 📋: makes multi-switch topologies safe; prerequisite
-   for realistic labs.
+4. **Common spanning tree** 🔶 supports point-to-point elections and timed
+   failover. Full 802.1D interoperability and rapid transitions remain open.
 5. **TCP/UDP stacks + DHCP + DNS** 🔶: UDP service dispatch and DHCPv4/DNS
    applications are implemented on the shared IP stack; full TCP, relays,
    renewal timers, and a dedicated server device remain.
@@ -45,7 +56,7 @@ and checks reachability. It also compares the demo against native execution.
 Next priorities include native end-to-end input automation, matching the
 browser's graphical PC forms on desktop, Firefox and WebKit coverage,
 transactional startup-config persistence, and larger connected-lab profiling.
-STP remains necessary before redundant switch paths can be enabled.
+The [triangle lab](../../labs/README.md) tests redundant paths and restores.
 
 ## Standing rules
 
