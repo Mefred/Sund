@@ -26,11 +26,25 @@ const fs = require("node:fs");
   const device = (i) => page.click('[data-i="' + i + '"]');
   const command = async (line) => {
     await page.fill("#line", line);
+    // The same line can already occur in a restored device's history.
+    await page.evaluate((line) => {
+      const name = active;
+      window.commandComplete = false;
+      function reply({ data: { request } }) {
+        if (
+          request.op === "terminal" &&
+          request.name === name &&
+          request.line === line
+        ) {
+          worker.removeEventListener("message", reply);
+          window.commandComplete = true;
+        }
+      }
+      worker.addEventListener("message", reply);
+    }, line);
     await page.press("#line", "Enter");
-    await page.waitForFunction(
-      (line) => document.querySelector("#output").textContent.includes(line),
-      line,
-    );
+    await page.waitForFunction(() => window.commandComplete);
+    assert.ok((await page.innerText("#output")).includes(line), line);
   };
   try {
     await page.goto(process.env.SUND_URL || "http://localhost:8172");
@@ -459,7 +473,24 @@ const fs = require("node:fs");
     }
     await device(0);
     await command("ipconfig /auto6");
-    assert.match(await page.innerText("#output"), /SLAAC assigned/);
+    const assigned = (await page.innerText("#output")).match(
+      /SLAAC assigned (\S+\/64)/,
+    );
+    assert.ok(assigned);
+    for (const address of [assigned[1], "2001:db8:1::1/64"]) {
+      await device(2);
+      for (const c of ["conf t", "int gi0/0", "ipv6 address " + address, "end"])
+        await command(c);
+      await device(0);
+      await command("ipconfig /auto6");
+      const result = (await page.innerText("#output"))
+        .split("ipconfig /auto6")
+        .at(-1);
+      assert.match(
+        result,
+        address === assigned[1] ? /SLAAC duplicate address/ : /SLAAC assigned/,
+      );
+    }
     await command("ping 2001:db8:2::10");
     assert.match(await page.innerText("#output"), /ICMPv6.*Received = 4/);
     await click("activity");
