@@ -203,6 +203,16 @@ impl Frame {
             return ip.summary();
         }
         let b = &self.payload;
+        if let Some(a) = crate::pagp::Advertisement::decode(self) {
+            return format!(
+                "PAgP {} group {} port {} partner {} consistent {}",
+                if a.desirable { "desirable" } else { "auto" },
+                a.local.group,
+                a.local.port,
+                a.partner.device,
+                a.consistent
+            );
+        }
         if self.dst.0 == [1, 128, 194, 0, 0, 2]
             && self.ethertype == EtherType::Other(0x8809)
             && b.len() == 110

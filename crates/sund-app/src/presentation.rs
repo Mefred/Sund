@@ -26,7 +26,13 @@ impl Studio {
         let k = &self.net.device_as::<sund_devices::Switch>(id)?.kernel;
         let group = k.channels.config.get(&port).map(|(g, _)| format!("Po{g} "));
         let Some(i) = k.channels.logical(port) else {
-            return Some(format!("{}LACP suspended", group?));
+            let &(g, mode) = k.channels.config.get(&port)?;
+            let state = if k.channels.disabled.contains(&g) {
+                "shutdown"
+            } else {
+                "suspended"
+            };
+            return Some(format!("Po{g} {} {state}", mode.protocol()));
         };
         let mut parts = vec![];
         for tree in std::iter::once(&k.tree).chain(k.tree.instances.values()) {

@@ -1,6 +1,7 @@
-//! Point-to-point LACP with short timeout and one logical bridge port per bundle.
+//! Point-to-point EtherChannel. Protocols share partner selection, not wire messages.
 use crate::SwitchPort;
 use std::{collections::BTreeMap, time::Duration};
+use sund_packet::pagp::{Advertisement, Identity};
 use sund_packet::{EtherType, Frame, MacAddr};
 use sund_sim::NetCtx;
 pub const GROUP: MacAddr = MacAddr([1, 128, 194, 0, 0, 2]);
@@ -12,6 +13,21 @@ struct Actor {
     state: u8,
 }
 impl Actor {
+    fn identity(self) -> Identity {
+        Identity {
+            device: MacAddr(self.system),
+            port: self.port,
+            group: self.key,
+        }
+    }
+    fn from_identity(id: Identity) -> Self {
+        Self {
+            system: id.device.0,
+            port: id.port,
+            key: id.group,
+            state: 0,
+        }
+    }
     fn write(self, b: &mut [u8], kind: u8) {
         b[..4].copy_from_slice(&[kind, 20, 128, 0]);
         b[4..10].copy_from_slice(&self.system);
@@ -37,6 +53,8 @@ pub enum Mode {
     Active,
     Passive,
     On,
+    Auto,
+    Desirable,
 }
 impl Mode {
     pub fn name(self) -> &'static str {
@@ -44,10 +62,16 @@ impl Mode {
             Self::Active => "active",
             Self::Passive => "passive",
             Self::On => "on",
+            Self::Auto => "auto",
+            Self::Desirable => "desirable",
         }
     }
     pub fn protocol(self) -> &'static str {
-        if self == Self::On { "Static" } else { "LACP" }
+        match self {
+            Self::On => "Static",
+            Self::Auto | Self::Desirable => "PAgP",
+            _ => "LACP",
+        }
     }
 }
 
@@ -95,8 +119,24 @@ impl Channels {
         self.selected.retain(|&k, l| k != i && *l != i);
     }
     pub fn receive(&mut self, i: u16, f: &Frame, now: Duration) {
+        let Some(&(key, mode)) = self.config.get(&i) else {
+            return;
+        };
+        if self.disabled.contains(&key) {
+            return;
+        }
+        if matches!(mode, Mode::Auto | Mode::Desirable) {
+            if let Some(ad) = Advertisement::decode(f) {
+                let mut peer = Actor::from_identity(ad.local);
+                peer.state = 4 | u8::from(ad.desirable) | (u8::from(ad.consistent) << 3);
+                self.received
+                    .insert(i, (peer, Actor::from_identity(ad.partner), now));
+            }
+            return;
+        }
         let b = &f.payload;
-        if !matches!(self.config.get(&i), Some((_, Mode::Active | Mode::Passive)))
+        if f.dst != GROUP
+            || !matches!(mode, Mode::Active | Mode::Passive)
             || f.ethertype != EtherType::Other(0x8809)
             || !f.vlans.is_empty()
             || b.len() != 110
@@ -133,7 +173,7 @@ impl Channels {
                 }
                 continue;
             }
-            let active = mode == Mode::Active;
+            let active = matches!(mode, Mode::Active | Mode::Desirable);
             let system = ports[0].mac.0;
             let (peer, echo, _) = self.received.get(&i).copied().unwrap_or_default();
             if !active && peer.state & 1 == 0 {
@@ -169,6 +209,19 @@ impl Channels {
                         next.insert(i, *collecting.entry(key).or_insert(i));
                     }
                 }
+            }
+            if matches!(mode, Mode::Auto | Mode::Desirable) {
+                ctx.transmit(
+                    i,
+                    Advertisement {
+                        local: actor.identity(),
+                        partner: peer.identity(),
+                        desirable: active,
+                        consistent: actor.state & 8 != 0,
+                    }
+                    .frame(p.mac),
+                );
+                continue;
             }
             let mut data = vec![0; 110];
             data[..2].copy_from_slice(&[1, 1]);

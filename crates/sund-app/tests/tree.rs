@@ -540,3 +540,71 @@ fn port_channel_trunk_pruning_shutdown_and_replay() {
         assert_eq!(k.ports[1].path_cost, Some(7));
     }
 }
+
+fn negotiated_pair(left: &str, right: &str) -> Studio {
+    let mut doc = Studio::open("bundle.sund", include_bytes!("../../../labs/bundle.sund"))
+        .unwrap()
+        .0
+        .doc;
+    for (i, mode) in [left, right].iter().enumerate() {
+        let cfg = &mut doc.nodes[i].config;
+        cfg.truncate(1);
+        for port in [1, 2] {
+            cfg.extend([
+                format!("interface fa0/{port}"),
+                format!("channel-group {} mode {mode}", i + 1),
+                "exit".into(),
+            ]);
+        }
+    }
+    Studio::open("negotiation.sbf", &doc.to_sbf().unwrap())
+        .unwrap()
+        .0
+}
+
+#[test]
+fn pagp_negotiation_matrix_and_one_sided_timeout() {
+    for (a, b, expected) in [
+        ("auto", "auto", 0),
+        ("active", "desirable", 0),
+        ("desirable", "passive", 0),
+        ("desirable", "desirable", 2),
+        ("desirable", "auto", 2),
+        ("auto", "desirable", 2),
+    ] {
+        let mut s = negotiated_pair(a, b);
+        run(&mut s, 12);
+        for id in 0..2 {
+            let k = &s.net.device_as::<Switch>(NodeId(id)).unwrap().kernel;
+            assert_eq!(k.channels.count(0), expected, "{a} {b} {id}");
+        }
+        let ping = cmd(&mut s, "PC0", "ping 192.0.2.2");
+        assert!(
+            ping.ends_with(if expected == 2 {
+                "(0% loss)"
+            } else {
+                "(100% loss)"
+            }),
+            "{a} {b} {ping}"
+        );
+    }
+    let mut s = negotiated_pair("desirable", "auto");
+    run(&mut s, 12);
+    assert!(
+        cmd(&mut s, "SW0", "show etherchannel summary")
+            .contains("PAgP FastEthernet0/1 desirable bundled")
+    );
+    for line in ["enable", "conf t", "int Po1", "shutdown", "end"] {
+        cmd(&mut s, "SW0", line);
+    }
+    run(&mut s, 4);
+    assert!(cmd(&mut s, "SW1", "show interfaces Po2").contains("0/2 bundled"));
+    for line in ["conf t", "int Po1", "no shutdown", "end"] {
+        cmd(&mut s, "SW0", line);
+    }
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "SW1", "show interfaces Po2").contains("2/2 bundled"));
+    s.net.disconnect(NodeId(0), 0).unwrap();
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+}

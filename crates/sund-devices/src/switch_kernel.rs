@@ -276,7 +276,7 @@ impl SwitchKernel {
             return;
         }
 
-        if frame.dst == crate::lacp::GROUP {
+        if frame.dst == crate::lacp::GROUP || frame.dst == sund_packet::pagp::GROUP {
             self.channels.receive(port, &frame, now.as_duration());
             return;
         }

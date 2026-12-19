@@ -836,6 +836,8 @@ impl CliSession {
                 use sund_devices::lacp::Mode as ChannelMode;
                 let mode = match args.get(3).map(|a| a.as_str()) {
                     Some("active") => ChannelMode::Active,
+                    Some("auto") => ChannelMode::Auto,
+                    Some("desirable") => ChannelMode::Desirable,
                     Some("passive") => ChannelMode::Passive,
                     _ => ChannelMode::On,
                 };
@@ -847,7 +849,7 @@ impl CliSession {
                                 continue;
                             }
                             if mode.protocol() != m.protocol() {
-                                return Some("Cannot mix static and negotiated members");
+                                return Some("Cannot mix channel protocols in one group");
                             }
                             let port = &k.ports[i as usize];
                             let peer = &k.ports[j as usize];
