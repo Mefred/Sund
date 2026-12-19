@@ -1,0 +1,458 @@
+//! Single-area, numbered point-to-point OSPFv2. Database synchronization
+//! floods the current Router-LSAs directly on a new two-way relationship.
+use crate::{IpStack, Route, RouteKind};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+    net::Ipv4Addr as Ip,
+    time::Duration,
+};
+use sund_packet::{
+    EtherType, Frame,
+    ipv4::{Ipv4Packet, Ipv4Protocol},
+    ospf::{self, Link, Lsa, Message, Packet},
+};
+use sund_sim::{LogKind, NetCtx, device::DeviceTimerId};
+
+pub const TIMER: u16 = 15;
+type Prefix = (Ip, Ip);
+#[derive(Clone, Debug)]
+pub struct Neighbor {
+    pub id: Ip,
+    pub address: Ip,
+    pub seen: u64,
+    pub two_way: bool,
+    // Last send time by origin. A new instance replaces the old retransmission.
+    pending: BTreeMap<Ip, u64>,
+}
+#[derive(Clone, Debug)]
+struct Entry {
+    lsa: Lsa,
+    received: u64,
+}
+impl Entry {
+    fn age(&self, now: u64) -> u64 {
+        u64::from(self.lsa.age) + now.saturating_sub(self.received)
+    }
+}
+#[derive(Clone, Debug, Default)]
+pub struct Process {
+    pub number: u16,
+    pub configured_id: Option<Ip>,
+    pub id: Option<Ip>,
+    pub networks: BTreeMap<Prefix, u32>,
+    pub costs: BTreeMap<u16, u16>,
+    pub neighbors: BTreeMap<u16, Neighbor>,
+    db: BTreeMap<Ip, Entry>,
+    paths: BTreeMap<Prefix, (u32, Route)>,
+    hello: BTreeMap<u16, u64>,
+    dirty: bool,
+}
+impl Process {
+    pub fn database(&self, now: u64) -> impl Iterator<Item = (Ip, i32, u64)> + '_ {
+        self.db
+            .iter()
+            .map(move |(&id, e)| (id, e.lsa.sequence, e.age(now)))
+    }
+    pub fn cost(&self, net: Ip, mask: Ip) -> Option<u32> {
+        self.paths.get(&(net, mask)).map(|x| x.0)
+    }
+    pub fn routes<'a>(&'a self, s: &'a IpStack) -> impl Iterator<Item = Route> + 'a {
+        self.paths
+            .values()
+            .filter(move |(_, r)| {
+                self.active(s, r.out_iface)
+                    && s.interface(r.out_iface)
+                        .is_some_and(|p| p.on_subnet(r.gateway.unwrap()))
+            })
+            .map(|(_, r)| r.clone())
+    }
+    pub fn area(&self) -> Option<u32> {
+        self.networks.values().next().copied()
+    }
+    fn active(&self, s: &IpStack, i: u16) -> bool {
+        s.forwarding
+            && s.operational(i)
+            && s.interface(i).is_some_and(|p| {
+                p.is_usable()
+                    && self.networks.keys().any(|&(net, wild)| {
+                        (u32::from(p.ip.unwrap()) ^ u32::from(net)) & !u32::from(wild) == 0
+                    })
+            })
+    }
+    fn send(&self, s: &mut IpStack, c: &mut NetCtx, i: u16, message: Message) {
+        let Some(iface) = s.interface(i) else { return };
+        let (Some(router), Some(area), Some(src)) = (self.id, self.area(), iface.ip) else {
+            return;
+        };
+        let Some(bytes) = (Packet {
+            router,
+            area,
+            message,
+        })
+        .encode() else {
+            return;
+        };
+        let mut ip = Ipv4Packet::new(src, ospf::GROUP, Ipv4Protocol::Other(89), bytes);
+        ip.ttl = 1;
+        s.emit(
+            c,
+            i,
+            Frame::new(ospf::MAC, iface.mac, EtherType::Ipv4, ip.encode()),
+        );
+    }
+    fn install(&mut self, lsa: Lsa, now: u64, except: Option<u16>) {
+        for (&port, n) in &mut self.neighbors {
+            if n.two_way && Some(port) != except {
+                n.pending.insert(lsa.origin, 0);
+            }
+        }
+        self.db.insert(lsa.origin, Entry { lsa, received: now });
+        self.dirty = true;
+    }
+    fn receive(&mut self, s: &mut IpStack, c: &mut NetCtx, i: u16, ip: &Ipv4Packet) {
+        if !self.active(s, i)
+            || ip.ttl != 1
+            || ip.fragment_offset != 0
+            || ip.more_fragments
+            || s.owns_ip(ip.src)
+            || ip.src.is_multicast()
+            || ip.src.is_unspecified()
+        {
+            return;
+        }
+        let Some(p) = Packet::decode(&ip.payload) else {
+            return;
+        };
+        let Some(me) = self.id else { return };
+        let iface = s.interface(i).unwrap();
+        if p.router == me || Some(p.area) != self.area() || !iface.on_subnet(ip.src) {
+            return;
+        }
+        let now = c.now().as_duration().as_secs();
+        if let Message::Hello { mask, seen } = p.message {
+            if Some(mask) != iface.mask {
+                return;
+            }
+            if self
+                .neighbors
+                .get(&i)
+                .is_some_and(|n| n.id != p.router || n.address != ip.src)
+            {
+                c.log(
+                    LogKind::FrameDrop,
+                    Some(i),
+                    "OSPF multiple neighbors on point-to-point port",
+                );
+                return;
+            }
+            let first = !self.neighbors.contains_key(&i);
+            let n = self.neighbors.entry(i).or_insert_with(|| Neighbor {
+                id: p.router,
+                address: ip.src,
+                seen: now,
+                two_way: false,
+                pending: BTreeMap::new(),
+            });
+            n.seen = now;
+            let two = seen == Some(me);
+            if first || n.two_way != two {
+                n.two_way = two;
+                n.pending.clear();
+                if two {
+                    for &id in self.db.keys() {
+                        n.pending.insert(id, 0);
+                    }
+                }
+                self.hello.remove(&i);
+                self.dirty = true;
+                c.log(
+                    LogKind::Info,
+                    Some(i),
+                    format!(
+                        "OSPF neighbor {} {}",
+                        p.router,
+                        if two { "2-Way" } else { "Init" }
+                    ),
+                );
+            }
+            return;
+        }
+        let Some(n) = self
+            .neighbors
+            .get_mut(&i)
+            .filter(|n| n.two_way && n.id == p.router && n.address == ip.src)
+        else {
+            return;
+        };
+        match p.message {
+            Message::Ack(h) => {
+                let origin = Ip::from(<[u8; 4]>::try_from(&h[8..12]).unwrap());
+                if self
+                    .db
+                    .get(&origin)
+                    .and_then(|e| e.lsa.header())
+                    .is_some_and(|a| a[2..] == h[2..])
+                {
+                    n.pending.remove(&origin);
+                }
+            }
+            Message::Update(lsa) => {
+                let origin = lsa.origin;
+                if origin.is_unspecified() || origin.is_multicast() || origin.is_broadcast() {
+                    return;
+                }
+                let old = self.db.get(&origin).map(|e| e.lsa.sequence);
+                if old.is_none() && self.db.len() >= 512 {
+                    return;
+                }
+                self.send(s, c, i, Message::Ack(lsa.header().unwrap()));
+                if origin == me {
+                    if old.is_none_or(|seq| seq < lsa.sequence) && lsa.sequence < i32::MAX {
+                        if let Some(local) = self.db.get_mut(&me) {
+                            local.lsa.sequence = lsa.sequence;
+                            local.received = now;
+                            local.lsa.age = 1800;
+                        }
+                    }
+                } else if old.is_none_or(|seq| lsa.sequence > seq) {
+                    self.install(lsa, now, Some(i));
+                } else if old.is_some_and(|seq| seq > lsa.sequence) {
+                    self.neighbors
+                        .get_mut(&i)
+                        .unwrap()
+                        .pending
+                        .insert(origin, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn tick(&mut self, s: &mut IpStack, c: &mut NetCtx) {
+        let now = c.now().as_duration().as_secs();
+        let Some(id) = self.configured_id.or(self.id).or_else(|| {
+            s.configured_interfaces()
+                .filter(|p| p.is_usable())
+                .filter_map(|p| p.ip)
+                .max()
+        }) else {
+            return;
+        };
+        if self.id != Some(id) {
+            self.id = Some(id);
+            self.neighbors.clear();
+            self.db.clear();
+            self.hello.clear();
+            self.paths.clear();
+        }
+        let ports: Vec<_> = s
+            .configured_interfaces()
+            .filter(|p| self.active(s, p.port))
+            .map(|p| p.port)
+            .collect();
+        if ports.len() > ospf::MAX_LINKS / 2 {
+            c.log(
+                LogKind::Info,
+                None,
+                "OSPF process suspended: exceeds 59 active interfaces",
+            );
+            self.paths.clear();
+            self.neighbors.clear();
+            self.db.clear();
+            return;
+        }
+        self.neighbors.retain(|&i, n| {
+            let up = ports.contains(&i)
+                && now.saturating_sub(n.seen) < 40
+                && s.interface(i).is_some_and(|p| p.on_subnet(n.address));
+            if !up {
+                c.log(
+                    LogKind::Info,
+                    Some(i),
+                    format!("OSPF neighbor {} down", n.id),
+                );
+                self.dirty = true;
+            }
+            up
+        });
+        self.hello.retain(|i, _| ports.contains(i));
+        let mut links = vec![];
+        for i in ports {
+            let iface = s.interface(i).unwrap();
+            let (network, mask) = iface.network().unwrap();
+            let cost = self.costs.get(&i).copied().unwrap_or_else(|| {
+                (100_000_000 / iface.bandwidth_bps.max(1)).clamp(1, 65535) as u16
+            });
+            links.push(Link::Stub {
+                network,
+                mask,
+                cost,
+            });
+            if let Some(n) = self.neighbors.get(&i).filter(|n| n.two_way) {
+                links.push(Link::Peer {
+                    router: n.id,
+                    local: iface.ip.unwrap(),
+                    cost,
+                });
+            }
+            if self.hello.get(&i).is_none_or(|&due| now >= due) {
+                self.send(
+                    s,
+                    c,
+                    i,
+                    Message::Hello {
+                        mask,
+                        seen: self.neighbors.get(&i).map(|n| n.id),
+                    },
+                );
+                self.hello.insert(i, now + 10);
+            }
+        }
+        let len = self.db.len();
+        self.db
+            .retain(|&origin, e| origin == id || e.age(now) < 3600);
+        self.dirty |= len != self.db.len();
+        let local = self.db.get(&id);
+        if local.is_none_or(|e| e.lsa.links != links || e.age(now) >= 1800) {
+            let sequence = local.map_or(i32::MIN + 1, |e| e.lsa.sequence.saturating_add(1));
+            self.install(
+                Lsa {
+                    origin: id,
+                    age: 0,
+                    sequence,
+                    links,
+                },
+                now,
+                None,
+            );
+        }
+        for (&i, n) in &self.neighbors {
+            for (&origin, &due) in &n.pending {
+                if now < due {
+                    continue;
+                }
+                if let Some(e) = self.db.get(&origin) {
+                    let mut lsa = e.lsa.clone();
+                    lsa.age = (e.age(now) + 1).min(3600) as u16;
+                    self.send(s, c, i, Message::Update(lsa));
+                }
+            }
+        }
+        for n in self.neighbors.values_mut() {
+            n.pending.retain(|k, due| {
+                if *due <= now {
+                    *due = now + 5;
+                }
+                self.db.contains_key(k)
+            });
+        }
+        if self.dirty {
+            self.spf(s, id);
+            self.dirty = false;
+        }
+    }
+    // Dijkstra over reciprocal advertisements. Carry the first-hop adjacency
+    // along the path, with deterministic router ID and local port tie breaks.
+    fn spf(&mut self, s: &IpStack, id: Ip) {
+        self.paths.clear();
+        let mut queue = BinaryHeap::from([Reverse((0u32, Ip::UNSPECIFIED, 0u16, id))]);
+        let mut visited = std::collections::BTreeSet::new();
+        while let Some(Reverse((distance, via, port, current))) = queue.pop() {
+            if !visited.insert(current) {
+                continue;
+            }
+            let Some(entry) = self.db.get(&current) else {
+                continue;
+            };
+            for link in &entry.lsa.links {
+                match *link {
+                    Link::Peer {
+                        router,
+                        local,
+                        cost,
+                    } => {
+                        if visited.contains(&router)
+                            || !self.db.get(&router).is_some_and(|e| {
+                                e.lsa
+                                    .links
+                                    .iter()
+                                    .any(|l| matches!(l,Link::Peer{router,..} if *router==current))
+                            })
+                        {
+                            continue;
+                        }
+                        let (hop, out) = if current == id {
+                            let Some((&i, n)) = self.neighbors.iter().find(|(i, n)| {
+                                n.two_way
+                                    && n.id == router
+                                    && s.interface(**i).is_some_and(|p| p.ip == Some(local))
+                            }) else {
+                                continue;
+                            };
+                            (n.address, i)
+                        } else {
+                            (via, port)
+                        };
+                        queue.push(Reverse((distance + u32::from(cost), hop, out, router)));
+                    }
+                    Link::Stub {
+                        network,
+                        mask,
+                        cost,
+                    } if current != id => {
+                        let metric = distance + u32::from(cost);
+                        let key = (network, mask);
+                        if self.paths.get(&key).is_none_or(|(d, r)| {
+                            (metric, via, port) < (*d, r.gateway.unwrap(), r.out_iface)
+                        }) {
+                            self.paths.insert(
+                                key,
+                                (
+                                    metric,
+                                    Route {
+                                        dst: network,
+                                        mask,
+                                        gateway: Some(via),
+                                        out_iface: port,
+                                        distance: 110,
+                                        kind: RouteKind::Ospf,
+                                    },
+                                ),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+impl IpStack {
+    pub fn start_ospf(&mut self, c: &mut NetCtx, number: u16) {
+        self.ospf.get_or_insert_with(|| {
+            Box::new(Process {
+                number,
+                ..Default::default()
+            })
+        });
+        if !self.ospf_pending {
+            self.ospf_pending = true;
+            c.schedule_timer(Duration::ZERO, DeviceTimerId::new(TIMER, 0));
+        }
+    }
+    pub(crate) fn ospf_tick(&mut self, c: &mut NetCtx) {
+        let Some(mut p) = self.ospf.take() else {
+            self.ospf_pending = false;
+            return;
+        };
+        p.tick(self, c);
+        self.ospf = Some(p);
+        c.schedule_timer(Duration::from_secs(1), DeviceTimerId::new(TIMER, 0));
+    }
+    pub(crate) fn ospf_receive(&mut self, c: &mut NetCtx, i: u16, ip: &Ipv4Packet) {
+        if let Some(mut p) = self.ospf.take() {
+            p.receive(self, c, i, ip);
+            self.ospf = Some(p);
+        }
+    }
+}

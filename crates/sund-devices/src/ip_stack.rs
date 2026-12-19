@@ -243,6 +243,7 @@ pub enum RouteKind {
     /// Configured with `ip route`.
     Static,
     Rip,
+    Ospf,
 }
 
 /// Static routes configured on the device (connected routes are derived
@@ -474,6 +475,8 @@ pub struct Dot1q {
 pub struct IpStack {
     pub v6: Option<Box<crate::ipv6::V6>>,
     pub(crate) bridge_output: Option<Vec<(u16, Frame)>>,
+    pub ospf: Option<Box<crate::ospf::Process>>,
+    pub(crate) ospf_pending: bool,
     pub rip: Option<Box<crate::rip::Rip>>,
     pub(crate) rip_pending: bool,
     pub filters: Option<Box<crate::acl::Filters>>,
@@ -570,6 +573,8 @@ impl IpStack {
             dot1q: Default::default(),
             interfaces: (0..num_ports).map(|_| None).collect(),
             arp: ArpCache::default(),
+            ospf: None,
+            ospf_pending: false,
             rip: None,
             bridge_output: None,
             v6: None,
@@ -718,6 +723,7 @@ impl IpStack {
     pub fn lookup_route(&self, ip: Ipv4Addr) -> Option<Route> {
         self.connected_routes()
             .chain(self.reachable_statics())
+            .chain(self.ospf.iter().flat_map(|p| p.routes(self)))
             .chain(self.rip.iter().flat_map(|r| r.routes(self)))
             .filter(|r| r.matches(ip))
             .min_by_key(|r| (std::cmp::Reverse(r.prefix_len()), r.distance))
@@ -763,6 +769,7 @@ impl IpStack {
         let mut candidates: Vec<_> = self
             .connected_routes()
             .chain(self.reachable_statics())
+            .chain(self.ospf.iter().flat_map(|p| p.routes(self)))
             .chain(self.rip.iter().flat_map(|r| r.routes(self)))
             .collect();
         candidates.sort_by_key(|r| r.distance);
@@ -1047,6 +1054,9 @@ impl IpStack {
         }
         if !(frame.dst == my_mac
             || frame.dst.is_broadcast()
+            || (self.ospf.is_some()
+                && frame.dst == sund_packet::ospf::MAC
+                && frame.payload.get(16..20) == Some(&sund_packet::ospf::GROUP.octets()))
             || (self.rip.is_some()
                 && frame.dst == crate::rip::MAC
                 && frame.payload.get(16..20) == Some(&crate::rip::GROUP.octets())))
@@ -1178,6 +1188,12 @@ impl IpStack {
         }
         // Limited broadcast is delivered to local UDP services (DHCP) on
         // every host/router. Helpers originate a separate routed DHCP datagram.
+        if pkt.dst == sund_packet::ospf::GROUP {
+            if pkt.protocol == Ipv4Protocol::Other(89) {
+                self.ospf_receive(ctx, port, &pkt);
+            }
+            return;
+        }
         if pkt.dst == crate::rip::GROUP {
             if self.rip.is_some()
                 && pkt.protocol == Ipv4Protocol::Udp
@@ -2344,6 +2360,7 @@ impl IpStack {
     /// Handles an [`IpStack`] device timer.
     pub fn handle_timer(&mut self, ctx: &mut NetCtx, timer: sund_sim::device::DeviceTimerId) {
         match timer.kind {
+            crate::ospf::TIMER => self.ospf_tick(ctx),
             crate::rip::TIMER => self.rip_tick(ctx),
             crate::ipv6::DISCOVER
             | crate::ipv6::EXPIRE

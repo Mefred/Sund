@@ -17,6 +17,7 @@ pub mod ip_stack;
 pub mod ipv6;
 pub mod lacp;
 pub mod naming;
+pub mod ospf;
 pub mod pc;
 pub mod rip;
 pub mod router_dev;

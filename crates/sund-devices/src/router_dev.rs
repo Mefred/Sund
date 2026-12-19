@@ -202,6 +202,7 @@ impl Router {
         }
         // The scheduler retains the outstanding tick across a device reload.
         stack.rip_pending = self.stack.rip_pending;
+        stack.ospf_pending = self.stack.ospf_pending;
         self.stack = stack;
         self.enable_secret = None;
         self.enable_password = None;
