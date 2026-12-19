@@ -28,7 +28,7 @@ differences are validated by controlled observation where possible (see
 | VLANs (access + trunk, native) | ✅ | tagged/untagged classification |
 | Common spanning tree | 🔶 | Point-to-point switch links, BPDU exchange, priority and cost, alternate blocking and timed recovery. [Exercise](../../labs/README.md) |
 | RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. No mixed PVST/common boundary simulation |
-| EtherChannel | 🔶 | LACP active/passive, logical MAC learning, flow distribution and member loss. No PAgP, static bundles or separate interface Port-channel CLI |
+| EtherChannel | 🔶 | Layer 2 Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, flow distribution, aggregate STP cost and member failover. No routed bundles or hardware PAgP interoperability claim |
 | ARP | ✅ | RFC 826 processing order, hold queue, retransmit |
 | IPv4 forwarding, longest-prefix | ✅ | Connected and static, distance breaks ties |
 | Floating static routes | 🔶 | Directly reachable next hops, administrative failover. No recursive resolution or tracking |
@@ -111,7 +111,7 @@ differences are validated by controlled observation where possible (see
 | Validation | Rust tests, build and startup smoke check | [Chromium integration test](../../web/test.cjs) for static and standalone editions |
 
 Both editions support Ethernet rates limited by the selected hardware.
-Serial cabling, cable pinouts, PAgP and PT activity grading remain unsupported.
+Serial cabling, cable pinouts and PT activity grading remain unsupported.
 
 
 ## Hardware scope

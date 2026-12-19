@@ -68,8 +68,19 @@ show etherchannel summary
 
 Advance time with **+60s** and repeat the show command. Both members
 should report bundled. Ping 192.0.2.2 from PC0, shut down either member,
-advance time and repeat. Two passive ends should stay suspended. The
-connectivity score alone cannot prove both members joined.
+advance time and repeat. Two passive ends should stay suspended.
+Two active members in group 1 earn six points. Connectivity earns four.
+Use `show interfaces Po1` to see the operational count.
+
+### PAgP and logical interfaces
+
+Open [pagp.sund](pagp.sund) and repeat the commands above with
+`channel-group 1 mode desirable` on both ports. SW1 uses auto.
+Check for 2/2 bundled members and a score of 10/10. In global
+configuration on SW0 enter `interface port-channel 1`, then
+`shutdown`. Advance time and check the peer with `show interfaces Po2`.
+Restore SW0 with `no shutdown` on Po1, advance time and retry the ping.
+For a negative test, configure both SW0 members in auto mode.
 
 ## Three-hop branch
 

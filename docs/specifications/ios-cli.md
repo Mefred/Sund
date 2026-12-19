@@ -230,3 +230,18 @@ In OSPF router configuration, `passive-interface Gi0/0` keeps the selected
 prefix advertised while suppressing Hellos and neighbor formation.
 Use `show ip ospf` to list passive interfaces and
 `no passive-interface Gi0/0` to resume discovery.
+
+### Layer 2 EtherChannel
+
+Use `channel-group N mode active` or `passive` for LACP, `desirable` or
+`auto` for PAgP, and `on` for a static group. Remove membership with
+`no channel-group`. Members must share local protocol, speed and VLAN
+settings. Group numbers are local to each switch.
+
+Create the first member before entering `interface Port-channel1`,
+`interface port-channel 1` or `interface Po1`. Use that interface for
+switchport access, trunk, native and allowed VLAN settings or
+`spanning-tree cost`. Configuration is stored on the members so
+the surviving links retain it on failover. Group shutdown is independent
+of individual member shutdown. Removing the last member removes the group.
+Inspect state with `show interfaces Po1` and `show etherchannel summary`.

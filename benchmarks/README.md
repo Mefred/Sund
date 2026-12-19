@@ -107,12 +107,14 @@ Every run asserts identical event counts and virtual time, then zero ping loss.
 
 | Solved lab | Virtual time | Events | Median wall time | JSON bytes | Raw | SBF |
 |---|---:|---:|---:|---:|---:|---:|
-| Dual uplink | 8 s | 92 | 27.02 µs | 2270 | 403 | 297 |
+| LACP dual uplink | 8 s | 92 | 49.115 µs | 2592 | 469 | 327 |
+| PAgP dual uplink | 8 s | 92 | 62.585 µs | 2604 | 478 | 324 |
 | Three-hop branch | 1.000003008 s | 26 | 26.15 µs | 3094 | 692 | 363 |
 
 | Raw bytes | Header | Devices | Positions | Configuration | Links | Activity |
 |---|---:|---:|---:|---:|---:|---:|
-| Dual uplink | 17 | 4 | 13 | 147 | 16 | 206 |
+| LACP dual uplink | 17 | 4 | 13 | 147 | 16 | 272 |
+| PAgP dual uplink | 17 | 4 | 13 | 147 | 16 | 281 |
 | Three-hop branch | 22 | 4 | 13 | 417 | 15 | 221 |
 
 In this checkout the trees example measured 222.999 ms for 382,000 events

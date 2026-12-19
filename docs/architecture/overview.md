@@ -115,7 +115,7 @@ snapshot API remains available to headless callers.
 
 The fabric notifies bridge endpoints when point-to-point links attach or
 detach. Each switch elects a common root or independent VLAN roots from
-queued BPDUs. One bridge timer drives LACP selection before the tree
+queued BPDUs. One bridge timer drives LACP, PAgP and static member selection before the tree
 instances run. Selected physical members map to a logical representative
 for learning, flooding and tree state. Egress hashes the MAC pair onto
 one member. Router RIP state owns a separate virtual timer and exchanges

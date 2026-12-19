@@ -28,7 +28,7 @@ take down an uplink and verify recovery. Use **+60s** to fast-forward
 periodic protocol events, or step through the trace. The default common
 tree shares one forwarding topology across VLANs. Switches also support
 point-to-point rapid and per-VLAN modes. Try the [network labs](labs/README.md)
-for LACP member failure, DHCP snooping, RIPv2 route withdrawal and [single-area OSPF](labs/ospf.sund). Each
+for [LACP member failure](labs/bundle.sund), [PAgP negotiation](labs/pagp.sund), DHCP snooping, RIPv2 route withdrawal and [single-area OSPF](labs/ospf.sund). Each
 runs locally in the desktop and browser terminals.
 
 ## Build and grade a lab

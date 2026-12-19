@@ -69,14 +69,27 @@ has a separate priority vector and forwarding gate. Mixed common/PVST
 boundaries, shared segments and full standards interoperability are untested.
 Topology changes currently flush dynamic learning across all VLANs.
 
-### LACP and DHCP snooping
+### EtherChannel and DHCP snooping
 
 Active ports initiate one-second LACP exchanges. Passive ports answer an
 active peer. Selection checks echoed actor identity, peer system and key,
 local VLAN mode and speed. Missing information expires after three seconds.
 One representative per group participates in spanning tree and flooding.
-MAC-pair hashing chooses a physical member. The representative retains its
-individual path cost. PAgP and standalone port-channel configuration are open.
+MAC-pair hashing chooses a physical member. STP uses the selected capacity.
+Two 100 Mb/s members have automatic cost 12, dropping to one member
+raises the cost to 19. Two 1 Gb/s members have cost 3. Configured costs
+override those defaults. A static group selects connected compatible
+ports without verifying the peer. Check both ends before using mode on.
+
+The PAgP simulation follows the [desirable and auto initiation rules](https://www.cisco.com/c/en/us/td/docs/IIOT/switches/ie35xx/sw-config-guide/26-1-1/ie3500-262x-cg/configuring_etherchannels.pdf).
+Desirable initiates exchanges and auto waits. Both peers require a
+consistent group and echoed identity before distributing frames.
+The [public PAgP field reference](https://www.wireshark.org/docs/dfref/p/pagp.html)
+informs Sund's simplified advertisement. It uses SNAP 0x0104, a version,
+Sund-specific initiation and consistency flags, and local and partner
+identities. It uses the simulator's one-second interval and three-second
+expiry. Optional TLVs, hardware timing and wire interoperability are
+outside this profile.
 
 On selected VLANs, snooping rejects server replies on untrusted ports and
 checks client Ethernet identity. Requests correlate to trusted ACKs by

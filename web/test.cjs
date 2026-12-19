@@ -343,9 +343,53 @@ const fs = require("node:fs");
       await page.innerText("#output"),
       /FastEthernet0.2 active bundled/,
     );
+    for (const c of [
+      "conf t",
+      "interface port-channel 1",
+      "spanning-tree cost 7",
+      "end",
+      "show interfaces Po1",
+    ])
+      await command(c);
+    assert.match(
+      await page.innerText("#output"),
+      /Port-channel1 is up, 2\/2 bundled/,
+    );
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
     await device(2);
     await command("ping 192.0.2.2");
     assert.match(await page.innerText("#output"), /Received = 4/);
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/pagp.sund");
+    await page.waitForFunction(() => view.nodes.length === 4);
+    await device(0);
+    for (const c of [
+      "enable",
+      "conf t",
+      "int fa0/1",
+      "channel-group 1 mode des",
+      "exit",
+      "int fa0/2",
+      "channel-group 1 mode desirable",
+      "end",
+    ])
+      await command(c);
+    await click("skip");
+    await command("show etherchannel summary");
+    assert.match(
+      await page.innerText("#output"),
+      /PAgP FastEthernet0.2 desirable bundled/,
+    );
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
     await page.setInputFiles("#file", "labs/rip.sund");
