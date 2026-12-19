@@ -42,6 +42,18 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
                 b.extend(destination.octets());
                 b.extend(gateway.octets());
             }
+            Task::PatEcho {
+                device,
+                from,
+                to,
+                global,
+            } => {
+                b.push(15);
+                string(b, device);
+                string(b, from);
+                b.extend(to.octets());
+                b.extend(global.octets());
+            }
             Task::Dhcp6Lease { device, server } => {
                 b.push(14);
                 string(b, device);
@@ -170,6 +182,12 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            15 => Task::PatEcho {
+                device,
+                from: r.text()?,
+                to: r.ip()?,
+                global: r.ip()?,
+            },
             14 => Task::Dhcp6Lease {
                 device,
                 server: r.text()?,

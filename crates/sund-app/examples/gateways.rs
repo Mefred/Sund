@@ -74,4 +74,24 @@ fn main() {
     }
     s.terminal("PC0", "ipconfig /dhcp6", false).unwrap();
     report("DHCPv6", &s);
+    let mut s = Studio::open("nat.sund", include_bytes!("../../../labs/nat.sund"))
+        .unwrap()
+        .0;
+    for c in [
+        "enable",
+        "conf t",
+        "int gi0/0",
+        "ip nat inside",
+        "exit",
+        "int gi0/1",
+        "ip nat outside",
+        "exit",
+        "access-list 1 permit 10.1.0.0 0.0.0.255",
+        "ip nat inside source list 1 interface Gi0/1 overload",
+        "ip nat inside source static 10.1.0.10 198.51.100.20",
+        "end",
+    ] {
+        s.terminal("R0", c, false).unwrap();
+    }
+    report("NAT", &s);
 }

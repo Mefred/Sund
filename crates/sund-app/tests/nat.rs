@@ -159,3 +159,21 @@ fn dns_replies_return_through_pat_without_a_private_route() {
     assert_eq!(table.matches("UDP").count(), 2, "{table}");
     assert_eq!(table.matches("ICMP").count(), 2);
 }
+#[test]
+fn grading_requires_a_dynamic_binding_for_the_probe() {
+    let mut s = lab();
+    assert!(s.grade().unwrap().contains("Score 0/10"));
+    overload(&mut s);
+    assert!(s.grade().unwrap().contains("Score 5/10"));
+    assert!(!cmd(&mut s, "R0", "show ip nat translations").contains("ICMP"));
+    configure(
+        &mut s,
+        &[
+            "conf t",
+            "ip nat inside source static 10.1.0.20 198.51.100.30",
+            "end",
+        ],
+    );
+    ping(&mut s, "PC1", "198.51.100.10", true);
+    assert!(s.grade().unwrap().contains("Score 0/10"));
+}

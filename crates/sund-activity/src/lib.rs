@@ -21,6 +21,12 @@ pub enum Task {
         destination: Ipv4Addr,
         gateway: Ipv4Addr,
     },
+    PatEcho {
+        device: String,
+        from: String,
+        to: Ipv4Addr,
+        global: Ipv4Addr,
+    },
     Dhcp6Lease {
         device: String,
         server: String,
@@ -108,6 +114,51 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
     let mut results = Vec::new();
     for task in tasks {
         let result = match task {
+            Task::PatEcho {
+                device,
+                from,
+                to,
+                global,
+            } => {
+                let mut probe = || -> Option<bool> {
+                    let router = net.node_by_name(device)?;
+                    let node = net.node_by_name(from)?;
+                    let src = net.device_as::<Pc>(node)?.stack.interface(0)?.ip?;
+                    let session = net.act_on_device(node, |d, ctx| {
+                        d.as_any_mut().downcast_mut::<Pc>()?.ping(ctx, *to).ok()
+                    })??;
+                    if !net.run_until_done(100_000, |n| {
+                        n.device_as::<Pc>(node).is_some_and(|pc| {
+                            !pc.stack.ping_sessions.iter().any(|s| s.id == session)
+                        })
+                    }) {
+                        return None;
+                    }
+                    let result = net.device_as::<Pc>(node)?.stack.last_outcome_for(*to)?;
+                    let nat = net
+                        .device_as::<sund_devices::Router>(router)?
+                        .stack
+                        .nat
+                        .as_ref()?;
+                    Some(
+                        result.sent == 4
+                            && result.received == 4
+                            && nat.entries(net.now().as_duration()).any(|(_, b)| {
+                                b.global == *global
+                                    && b.flow.local == src
+                                    && b.flow.peer == *to
+                                    && b.flow.protocol == 1
+                                    && b.flow.port == session as u16
+                            }),
+                    )
+                };
+                TaskResult {
+                    passed: probe() == Some(true),
+                    detail: format!(
+                        "PAT {from} via {device} ({global}) to {to}, four replies and matching ICMP translation required"
+                    ),
+                }
+            }
             Task::Dhcp6Lease { device, server } => {
                 let now = net.now().as_duration();
                 let bound = (|| {

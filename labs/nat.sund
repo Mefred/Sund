@@ -118,10 +118,11 @@
         "title": "Reach PC2 from PC1",
         "points": 5,
         "check": {
-          "type": "connectivity",
+          "type": "pat-echo",
+          "device": "R0",
           "from": "PC1",
           "to": "198.51.100.10",
-          "min_success_pct": 100
+          "global": "198.51.100.1"
         }
       },
       {

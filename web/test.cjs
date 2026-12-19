@@ -533,6 +533,40 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/nat.sund");
+    await page.waitForFunction(() => view.nodes.length === 5);
+    await device(3);
+    for (const c of [
+      "enable",
+      "conf t",
+      "int gi0/0",
+      "ip nat inside",
+      "exit",
+      "int gi0/1",
+      "ip nat outside",
+      "exit",
+      "access-list 1 permit 10.1.0.0 0.0.0.255",
+      "ip nat inside source list 1 interface Gi0/1 overload",
+      "ip nat inside source static 10.1.0.10 198.51.100.20",
+      "end",
+    ])
+      await command(c);
+    await device(1);
+    await command("ping 198.51.100.10");
+    assert.match(await page.innerText("#output"), /Received = 4/);
+    await device(3);
+    await command("show ip nat translations");
+    assert.match(
+      await page.innerText("#output"),
+      /ICMP\s+198\.51\.100\.1:\d+\s+10\.1\.0\.20:/,
+    );
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
     await page.setInputFiles("#file", "labs/ospf.sund");
     await page.waitForFunction(() => view.nodes.length === 5);
     for (const i of [0, 1, 2]) {

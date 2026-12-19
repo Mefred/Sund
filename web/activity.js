@@ -28,6 +28,13 @@ function activityPanel() {
       ["interface", "Interface"],
       ["vlan", "VLAN", 1],
     ],
+    "pat-echo": [
+      "Ping through PAT",
+      "router",
+      ["from", "Inside PC"],
+      ["to", "Outside IPv4"],
+      ["global", "Expected global IPv4"],
+    ],
     "dhcp6-lease": ["DHCPv6 lease", "pc", ["server", "Router name"]],
     "ipv6-echo": ["IPv6 echo (4/4)", "pc", ["to", "Destination IPv6"]],
     "dhcp-lease": [
