@@ -123,13 +123,10 @@ impl Switch {
                 lines.push("exit".into());
             }
         }
-        for (&i, &(key, active)) in &self.kernel.channels.config {
+        for (&i, &(key, mode)) in &self.kernel.channels.config {
             lines.extend([
                 format!("interface {}", self.kernel.ports[i as usize].name),
-                format!(
-                    " channel-group {key} mode {}",
-                    if active { "active" } else { "passive" }
-                ),
+                format!(" channel-group {key} mode {}", mode.name()),
                 "exit".into(),
             ]);
         }

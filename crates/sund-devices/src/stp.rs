@@ -359,7 +359,24 @@ impl Tree {
         let mut best = (id, 0, id, 0, 0);
         let mut age = 0;
         for (&i, p) in &mut self.ports {
-            p.cost = ports[i as usize].path_cost.unwrap_or(p.automatic_cost);
+            p.cost = ports[i as usize].path_cost.unwrap_or_else(|| {
+                let n = channels.count(i);
+                if n < 2 {
+                    return p.automatic_cost;
+                }
+                let rate = ctx
+                    .link_bandwidth(i)
+                    .unwrap_or(0)
+                    .min(ports[i as usize].bandwidth_bps);
+                match rate.saturating_mul(n as u64) {
+                    10_000_000_000.. => 2,
+                    2_000_000_000.. => 3,
+                    1_000_000_000.. => 4,
+                    400_000_000.. => 8,
+                    200_000_000.. => 12,
+                    _ => p.automatic_cost,
+                }
+            });
             let Some((v, msg_age, received)) = p.peer else {
                 continue;
             };

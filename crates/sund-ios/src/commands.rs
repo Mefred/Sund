@@ -293,10 +293,10 @@ pub fn build_tables() -> ModeTables {
     let mut iface = Node::default();
     crate::ospf::interface(&mut iface);
     crate::ipv6::configure(&mut global, &mut iface);
-    for mode in ["active", "passive"] {
+    for mode in ["active", "passive", "on"] {
         iface.add(
             &[L("channel-group"), P(ParamKind::Number), L("mode"), L(mode)],
-            "Negotiate LACP membership",
+            "Join a static (on) or negotiated LACP bundle",
             CHANNEL,
         );
     }

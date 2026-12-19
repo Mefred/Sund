@@ -32,14 +32,36 @@ impl Actor {
         })
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Active,
+    Passive,
+    On,
+}
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Passive => "passive",
+            Self::On => "on",
+        }
+    }
+    pub fn protocol(self) -> &'static str {
+        if self == Self::On { "Static" } else { "LACP" }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Channels {
-    pub config: BTreeMap<u16, (u16, bool)>,
+    pub config: BTreeMap<u16, (u16, Mode)>,
     received: BTreeMap<u16, (Actor, Actor, Duration)>,
     // Map collecting physical ports to a single STP/FDB representative.
     selected: BTreeMap<u16, u16>,
 }
 impl Channels {
+    pub fn count(&self, leader: u16) -> usize {
+        self.selected.values().filter(|&&p| p == leader).count()
+    }
     pub fn logical(&self, i: u16) -> Option<u16> {
         if self.config.contains_key(&i) {
             self.selected.get(&i).copied()
@@ -67,7 +89,7 @@ impl Channels {
     }
     pub fn receive(&mut self, i: u16, f: &Frame, now: Duration) {
         let b = &f.payload;
-        if !self.config.contains_key(&i)
+        if !matches!(self.config.get(&i), Some((_, Mode::Active | Mode::Passive)))
             || f.ethertype != EtherType::Other(0x8809)
             || !f.vlans.is_empty()
             || b.len() != 110
@@ -87,11 +109,24 @@ impl Channels {
         });
         let mut groups = BTreeMap::new();
         let mut next = BTreeMap::new();
-        for (&i, &(key, active)) in &self.config {
+        let mut collecting = BTreeMap::new();
+        for (&i, &(key, mode)) in &self.config {
             let p = &ports[i as usize];
             if !p.is_forwarding() || ctx.link_on_port(i).is_none() {
                 continue;
             }
+            if mode == Mode::On {
+                let leader = *collecting.entry(key).or_insert(i);
+                let first = &ports[leader as usize];
+                if p.mode == first.mode
+                    && p.bandwidth_bps == first.bandwidth_bps
+                    && ctx.link_bandwidth(i) == ctx.link_bandwidth(leader)
+                {
+                    next.insert(i, leader);
+                }
+                continue;
+            }
+            let active = mode == Mode::Active;
             let system = ports[0].mac.0;
             let (peer, echo, _) = self.received.get(&i).copied().unwrap_or_default();
             if !active && peer.state & 1 == 0 {
@@ -123,7 +158,8 @@ impl Channels {
                     actor.state |= 8;
                     if peer.state & 8 != 0 {
                         actor.state |= 48;
-                        next.insert(i, leader);
+                        // The first candidate may still be waiting for synchronization.
+                        next.insert(i, *collecting.entry(key).or_insert(i));
                     }
                 }
             }

@@ -814,19 +814,44 @@ impl CliSession {
                     host.write_line("% Expected channel group 1-4096");
                     return;
                 }
-                with_switch(host, |s| {
-                    s.kernel.channels.invalidate(i);
-                    s.kernel.tree.invalidate(i);
-                    s.kernel.topology_change();
-                    if let Some(k) = key {
-                        s.kernel
-                            .channels
-                            .config
-                            .insert(i, (k, args[3].as_str() == "active"));
+                use sund_devices::lacp::Mode as ChannelMode;
+                let mode = match args.get(3).map(|a| a.as_str()) {
+                    Some("active") => ChannelMode::Active,
+                    Some("passive") => ChannelMode::Passive,
+                    _ => ChannelMode::On,
+                };
+                if let Some(err) = with_switch(host, |s| {
+                    let k = &mut s.kernel;
+                    if let Some(group) = key {
+                        for (&j, &(g, m)) in &k.channels.config {
+                            if j == i || group != g {
+                                continue;
+                            }
+                            if mode.protocol() != m.protocol() {
+                                return Some("Cannot mix static and negotiated members");
+                            }
+                            let port = &k.ports[i as usize];
+                            let peer = &k.ports[j as usize];
+                            if port.bandwidth_bps != peer.bandwidth_bps || port.mode != peer.mode {
+                                return Some("Incompatible member speed or VLAN configuration");
+                            }
+                        }
+                        if k.channels.config.get(&i) == Some(&(group, mode)) {
+                            return None;
+                        }
+                        k.channels.config.insert(i, (group, mode));
                     } else {
-                        s.kernel.channels.config.remove(&i);
+                        k.channels.config.remove(&i);
                     }
-                });
+                    k.channels.invalidate(i);
+                    k.tree.invalidate(i);
+                    k.topology_change();
+                    None
+                })
+                .flatten()
+                {
+                    host.write_line(&format!("% {err}"));
+                }
             }
             SHOW_CHANNEL => {
                 let rows = with_switch(host, |s| {
@@ -834,9 +859,10 @@ impl CliSession {
                     let mut rows = vec!["Group Port-channel Protocol Interface State".to_string()];
                     for (&i, &(k, a)) in &channels.config {
                         rows.push(format!(
-                            "{k} Po{k} LACP {} {} {}",
+                            "{k} Po{k} {} {} {} {}",
+                            a.protocol(),
                             s.kernel.ports[i as usize].name,
-                            if a { "active" } else { "passive" },
+                            a.name(),
                             if channels.logical(i).is_some() {
                                 "bundled"
                             } else {

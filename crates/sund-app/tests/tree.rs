@@ -400,3 +400,63 @@ fn rapid_pvst_pruning_changes_only_one_tree() {
     assert_eq!(root_port(&s, 20), Some(0));
     assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
 }
+
+#[test]
+fn static_bundle_tracks_capacity_and_rejects_mixed_protocols() {
+    let mut doc = Studio::open("bundle.sund", include_bytes!("../../../labs/bundle.sund"))
+        .unwrap()
+        .0
+        .doc;
+    for node in &mut doc.nodes[..2] {
+        node.config.truncate(1);
+        node.config.extend(
+            [
+                "int fa0/1",
+                "channel-group 1 mode on",
+                "exit",
+                "int fa0/2",
+                "channel-group 1 mode on",
+                "exit",
+            ]
+            .map(String::from),
+        );
+    }
+    let mut s = Studio::open("static.sbf", &doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    run(&mut s, 12);
+    let cost = |s: &Studio| {
+        (0..2)
+            .map(|i| {
+                s.net
+                    .device_as::<Switch>(NodeId(i))
+                    .unwrap()
+                    .kernel
+                    .tree
+                    .cost
+            })
+            .max()
+            .unwrap()
+    };
+    assert_eq!(cost(&s), 12);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    for line in ["enable", "conf t", "int fa0/2"] {
+        cmd(&mut s, "SW0", line);
+    }
+    let out = s
+        .terminal("SW0", "channel-group 1 mode active", false)
+        .unwrap()
+        .output;
+    assert!(out.last().unwrap().contains("Cannot mix"));
+    cmd(&mut s, "SW0", "end");
+    assert_eq!(
+        cmd(&mut s, "SW0", "show etherchannel summary")
+            .matches("Static")
+            .count(),
+        2
+    );
+    s.net.disconnect(NodeId(0), 0).unwrap();
+    run(&mut s, 12);
+    assert_eq!(cost(&s), 19);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+}
