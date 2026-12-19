@@ -22,11 +22,20 @@ pub(super) struct Exchange {
     offset: usize,
     last: Option<Description>,
     due: u64,
+    progress: u64,
     wanted: BTreeMap<Ip, i32>,
 }
 impl Exchange {
-    pub fn start(master: bool, sequence: u32, db: &BTreeMap<Ip, Entry>) -> Self {
+    pub fn stalled(&self, now: u64) -> bool {
+        !matches!(self.state, State::Init | State::Full) && now.saturating_sub(self.progress) >= 40
+    }
+    pub fn requested(&self) -> usize {
+        self.wanted.len()
+    }
+    pub fn start(master: bool, now: u64, db: &BTreeMap<Ip, Entry>) -> Self {
+        let sequence = now as u32;
         Self {
+            progress: now,
             state: State::ExStart,
             master,
             sequence,
@@ -94,6 +103,7 @@ impl Exchange {
                     .or_insert(seq);
             }
         }
+        self.progress = now;
         self.state = State::Exchange;
         let peer_done = d.flags & MORE == 0;
         let done = if self.master {
@@ -131,6 +141,7 @@ impl Exchange {
                 return None;
             }
             if count != self.wanted.len() {
+                self.progress = now;
                 self.due = 0;
             }
             if now >= self.due {
@@ -212,7 +223,7 @@ mod tests {
         for (left, right) in [(512, 1), (1, 512), (145, 145)] {
             let a = db(left, 1);
             let b = db(right, 1);
-            let mut master = Exchange::start(true, u32::MAX, &a);
+            let mut master = Exchange::start(true, u64::from(u32::MAX), &a);
             let mut slave = Exchange::start(false, 0, &b);
             let mut next = master.poll(0, &a);
             let mut rounds = 0;

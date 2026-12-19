@@ -129,3 +129,52 @@ fn changing_area_discards_old_database() {
     step(&mut n, 2);
     assert!(path(&n).is_none());
 }
+
+#[test]
+fn lossy_database_exchange_replays_identically() {
+    let mut n = triangle();
+    for i in 0..3 {
+        n.disconnect(NodeId(i), 0).unwrap();
+        let mut cfg = LinkConfig::ethernet(100_000_000);
+        cfg.reliability = 0.85;
+        n.connect((NodeId(i), 0), (NodeId((i + 1) % 3), 1), cfg)
+            .unwrap();
+    }
+    let mut start = Some(n.snapshot());
+    let mut reference = None;
+    for iteration in 0..2 {
+        if iteration == 1 {
+            n.restore(start.take().unwrap());
+        }
+        let cursor = n.log().total();
+        step(&mut n, 120);
+        let events = n
+            .log()
+            .since(cursor)
+            .map(|e| e.text.clone())
+            .collect::<Vec<_>>();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains("media loss") && e.contains("OSPF"))
+        );
+        assert!(events.iter().any(|e| e.contains("LS Request")));
+        assert!(events.iter().any(|e| e.contains("Database Description")));
+        assert_eq!(path(&n), Some((1, 2)));
+        for i in 0..3 {
+            let p = n
+                .device_as::<Router>(NodeId(i))
+                .unwrap()
+                .stack
+                .ospf
+                .as_ref()
+                .unwrap();
+            assert_eq!(p.neighbors.len(), 2);
+            for peer in p.neighbors.values() {
+                assert_eq!(peer.state(), "Full");
+                assert_eq!(peer.request_count(), 0);
+            }
+        }
+        assert_eq!(reference.get_or_insert_with(|| events.clone()), &events);
+    }
+}

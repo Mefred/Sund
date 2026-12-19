@@ -36,6 +36,12 @@ impl Neighbor {
             State::Full => "Full",
         }
     }
+    pub fn request_count(&self) -> usize {
+        self.exchange.requested()
+    }
+    pub fn retransmission_count(&self) -> usize {
+        self.pending.len()
+    }
     fn full(&self) -> bool {
         self.exchange.state == State::Full
     }
@@ -182,7 +188,7 @@ impl Process {
             if first || (n.exchange.state != State::Init) != two {
                 n.pending.clear();
                 n.exchange = if two {
-                    Exchange::start(me > p.router, now as u32, &self.db)
+                    Exchange::start(me > p.router, now, &self.db)
                 } else {
                     Exchange::default()
                 };
@@ -319,15 +325,24 @@ impl Process {
             return;
         }
         self.neighbors.retain(|&i, n| {
-            let up = !self.passive.contains(&i)
+            // A peer can keep sending Hellos after losing its exchange
+            // state. Restart with a one-way Hello if summaries stop advancing.
+            let stalled = n.exchange.stalled(now);
+            let up = !stalled
+                && !self.passive.contains(&i)
                 && ports.contains(&i)
                 && now.saturating_sub(n.seen) < 40
                 && s.interface(i).is_some_and(|p| p.on_subnet(n.address));
             if !up {
+                self.hello.remove(&i);
                 c.log(
                     LogKind::Info,
                     Some(i),
-                    format!("OSPF neighbor {} down", n.id),
+                    format!(
+                        "OSPF neighbor {} down{}",
+                        n.id,
+                        if stalled { " (exchange stalled)" } else { "" }
+                    ),
                 );
                 self.dirty = true;
             }

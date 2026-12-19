@@ -20,7 +20,8 @@ const NEIGHBORS: u16 = 287;
 const DATABASE: u16 = 288;
 pub const SHOW: u16 = 289;
 const PASSIVE: u16 = 290;
-pub const ACTIVE: u16 = 291;
+const ACTIVE: u16 = 291;
+pub const DETAIL: u16 = 292;
 pub fn register(global: &mut Node) -> Node {
     global.add(
         &[L("router"), L("ospf"), P(Number)],
@@ -85,8 +86,13 @@ pub fn show(n: &mut Node) {
     );
     n.add(
         &[L("show"), L("ip"), L("ospf"), L("neighbor")],
-        "Observed Hello relationships",
+        "Adjacency state and dead time",
         NEIGHBORS,
+    );
+    n.add(
+        &[L("show"), L("ip"), L("ospf"), L("neighbor"), L("detail")],
+        "Show outstanding link-state requests and retransmissions",
+        DETAIL,
     );
     n.add(
         &[L("show"), L("ip"), L("ospf"), L("database")],
@@ -190,7 +196,7 @@ pub fn execute(
                     p.costs.remove(&i);
                 }
             }
-            NEIGHBORS => {
+            NEIGHBORS | DETAIL => {
                 rows.push(
                     "Neighbor ID     State     Dead time  Address          Interface".to_owned(),
                 );
@@ -203,6 +209,13 @@ pub fn execute(
                         n.address,
                         s.interfaces[i as usize].as_ref().unwrap().name
                     ));
+                    if h == DETAIL {
+                        rows.push(format!(
+                            "  Request list {}  Retransmission queue {}",
+                            n.request_count(),
+                            n.retransmission_count()
+                        ));
+                    }
                 }
             }
             DATABASE => {
