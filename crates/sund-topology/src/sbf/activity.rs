@@ -15,6 +15,16 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
         put(b, o.points.into());
         put(b, o.requires.map_or(0, |i| i as u64 + 1));
         match &o.check {
+            Task::OspfRoute {
+                device,
+                destination,
+                gateway,
+            } => {
+                b.push(12);
+                string(b, device);
+                b.extend(destination.octets());
+                b.extend(gateway.octets());
+            }
             Task::Ipv6Echo { device, to } => {
                 b.push(11);
                 string(b, device);
@@ -138,6 +148,11 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            12 => Task::OspfRoute {
+                device,
+                destination: r.ip()?,
+                gateway: r.ip()?,
+            },
             11 => Task::Ipv6Echo {
                 device,
                 to: std::net::Ipv6Addr::from(<[u8; 16]>::try_from(r.take(16)?).unwrap()),

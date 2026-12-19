@@ -10,6 +10,11 @@ mod services;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Task {
+    OspfRoute {
+        device: String,
+        destination: Ipv4Addr,
+        gateway: Ipv4Addr,
+    },
     Ipv6Echo {
         device: String,
         to: std::net::Ipv6Addr,
@@ -148,20 +153,47 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                     ),
                 }
             }
-            Task::Route {
+            Task::OspfRoute {
+                device,
+                destination,
+                gateway,
+            }
+            | Task::Route {
                 device,
                 destination,
                 gateway,
             } => {
                 let route = net
                     .node_by_name(device)
-                    .and_then(|id| net.device_as::<sund_devices::Router>(id))
-                    .and_then(|r| r.stack.lookup_route(*destination));
+                    .and_then(|id| {
+                        net.act_on_device(id, |d, c| {
+                            if let Some(router) = d.as_any().downcast_ref::<sund_devices::Router>()
+                            {
+                                return router.stack.lookup_route(*destination);
+                            }
+                            let sw = d.as_any_mut().downcast_mut::<sund_devices::Switch>()?;
+                            sw.kernel.sync_svis(c);
+                            let stack = &sw.kernel.svis.as_ref()?.stack;
+                            if stack.forwarding {
+                                stack.lookup_route(*destination)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .flatten();
                 TaskResult {
-                    passed: route.as_ref().and_then(|r| r.gateway) == Some(*gateway),
+                    passed: route.as_ref().is_some_and(|r| {
+                        r.gateway == Some(*gateway)
+                            && (!matches!(task, Task::OspfRoute { .. })
+                                || r.kind == sund_devices::RouteKind::Ospf)
+                    }),
                     detail: format!(
                         "{device} → {destination}: {}",
-                        route.map_or_else(|| "no route".into(), |r| r.summary())
+                        route.map_or_else(
+                            || "no route".into(),
+                            |r| format!("{:?} {}", r.kind, r.summary())
+                        )
                     ),
                 }
             }

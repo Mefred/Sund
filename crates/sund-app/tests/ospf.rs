@@ -113,3 +113,29 @@ fn withdrawal_and_recovery() {
         RouteKind::Ospf
     );
 }
+#[test]
+fn acl_blocks_hellos_and_static_does_not_earn_protocol_credit() {
+    let mut s = configured();
+    for c in [
+        "conf t",
+        "access-list 110 deny ospf any any",
+        "access-list 110 permit ip any any",
+        "int gi0/1",
+        "ip access-group 110 in",
+        "end",
+    ] {
+        cmd(&mut s, "R0", c);
+    }
+    run(&mut s, 50);
+    assert!(cmd(&mut s, "R0", "show ip access-lists").contains("deny ospf any any"));
+    assert!(s.grade().unwrap().contains("Score 0/10"));
+    for c in ["conf t", "int gi0/1", "no ip access-group 110 in", "end"] {
+        cmd(&mut s, "R0", c);
+    }
+    assert!(s.grade().unwrap().contains("Score 10/10"));
+    for c in ["conf t", "ip route 10.2.0.0 255.255.255.0 192.0.2.2", "end"] {
+        cmd(&mut s, "R0", c);
+    }
+    let r = s.grade().unwrap();
+    assert!(r.contains("Score 4/10"), "{r}");
+}

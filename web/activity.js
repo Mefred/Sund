@@ -60,6 +60,12 @@ function activityPanel() {
       ["interface", "Interface"],
       ["maximum", "Secure maximum", 1],
     ],
+    "ospf-route": [
+      "OSPF route",
+      "router",
+      ["destination", "Destination IPv4"],
+      ["gateway", "Expected next hop"],
+    ],
     route: [
       "Active route",
       "router",

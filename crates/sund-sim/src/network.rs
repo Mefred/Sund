@@ -848,6 +848,21 @@ pub(crate) fn start_tx(
             use sund_packet::ipv4::Ipv4Protocol;
             summary.push_str(&format!(" {}", ip.summary()));
             match ip.protocol {
+                Ipv4Protocol::Other(89) => {
+                    if let Some(packet) = sund_packet::ospf::Packet::decode(&ip.payload) {
+                        let action = match packet.message {
+                            sund_packet::ospf::Message::Hello { .. } => "Hello".to_string(),
+                            sund_packet::ospf::Message::Ack(_) => "LS Ack".to_string(),
+                            sund_packet::ospf::Message::Update(l) => {
+                                format!("LS Update {} seq {:08x}", l.origin, l.sequence)
+                            }
+                        };
+                        summary.push_str(&format!(
+                            " OSPF {action} router {} area {}",
+                            packet.router, packet.area
+                        ));
+                    }
+                }
                 Ipv4Protocol::Icmp => {
                     if let Ok(icmp) = sund_packet::icmp::Icmpv4::decode(&ip.payload) {
                         summary.push_str(&format!(" {}", icmp.summary()));

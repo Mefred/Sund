@@ -866,7 +866,7 @@ function trace() {
     .map((e, i) =>
       f === "All events" ||
       e.kind === f ||
-      (["STP", "ACL", "RIP"].includes(f) && e.text.startsWith(f)) ||
+      (["STP", "ACL", "RIP", "OSPF"].includes(f) && e.text.startsWith(f)) ||
       (e.flight && e.text.toUpperCase().includes(f.toUpperCase()))
         ? '<button class="row" data-event="' +
           i +

@@ -127,11 +127,21 @@
     ]
   },
   "activity": {
-    "instructions": "Run one OSPFv2 process per router. Select the LAN and transit addresses in area 0. Verify the remote LAN appears as an O route, then ping PC1. The score tests reachability.",
+    "instructions": "Run one OSPFv2 process per router. Select the LAN and transit addresses in area 0. Verify the remote LAN appears as an O route, then ping PC1. The score checks both OSPF route selection and reachability.",
     "objectives": [
       {
+        "title": "Learn the branch LAN via OSPF",
+        "points": 6,
+        "check": {
+          "type": "ospf-route",
+          "device": "R0",
+          "destination": "10.2.0.10",
+          "gateway": "192.0.2.2"
+        }
+      },
+      {
         "title": "Reach branch PC",
-        "points": 10,
+        "points": 4,
         "check": {
           "type": "connectivity",
           "from": "PC0",
