@@ -39,7 +39,8 @@ differences are validated by controlled observation where possible (see
 | TCP/UDP stacks | 🔶 | TCP unimplemented; UDP decode/checksum and service dispatch done |
 | DHCP / DNS | 🔶 | DHCPv4 DORA + server pool, DNS `A`/NXDOMAIN on routers/hosts; one DHCP helper per ingress, VLAN snooping with trusted ports, positive DNS cache. No automatic renewal |
 | RIPv2 | 🔶 | Multicast responses, poison reverse, timeout and triggered updates. No ECMP or authentication |
-| OSPF / EIGRP / BGP | 📋 | No dynamic adjacencies |
+| OSPFv2 | 🔶 | Single-area point-to-point links, Router-LSAs, SPF, cost, timeout, ACLs and route grading. No DR election, multi-area or full database exchange |
+| EIGRP / BGP | 📋 | No dynamic adjacencies |
 | IPv4 ACLs | 🔶 | Numbered standard and extended lists, inbound and transit outbound, counters |
 | NAT/PAT | 📋 | No translation |
 | Wireless | 📋 | |

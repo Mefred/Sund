@@ -76,6 +76,7 @@ and compressor version. Readers reject unknown versions and trailing data.
 | 9 DHCP lease | IPv4 server, IPv4 gateway |
 | 10 DNS A answer | Domain string, IPv4 answer |
 | 11 IPv6 echo | 16 network-order address octets, requiring four successful probes |
+| 12 installed OSPF route | IPv4 destination and IPv4 gateway, four network-order bytes each. The winning route must be learned by OSPF |
 
 Multilayer profiles use existing switch profile records with IDs 16–18.
 IPv6 commands use the configuration string path. A PC requesting SLAAC

@@ -248,3 +248,18 @@ The client renews after 60 seconds. This subset expects the simulator's
 source link-layer and prefix option layout and one router. It omits DAD,
 full neighbor unreachability detection, unsolicited periodic advertisements,
 extension headers, fragmentation, DHCPv6 and dynamic IPv6 routing.
+
+### Single-area OSPFv2
+
+Sund implements a point-to-point subset of [RFC 2328](https://www.rfc-editor.org/rfc/rfc2328.html).
+Use one peer per transit interface and one numeric area per process.
+IPv4 protocol 89 carries multicast Hellos, updates containing one
+Router-LSA, and acknowledgments. Hello and dead intervals are 10 and
+40 virtual seconds. At 2-Way peers exchange their databases by flooding
+updates directly. Retransmission uses five seconds, refresh uses 1800
+seconds and expiry uses 3600 seconds. SPF requires reciprocal links
+and selects a single path. The database limit is 512 routers and the
+process supports up to 59 active interfaces.
+
+Database Description, Link State Request, Full adjacency, authentication,
+DR/BDR election, multiple areas and ECMP remain unsupported.

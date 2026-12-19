@@ -194,3 +194,11 @@ codec live in sund-packet. The sund-devices IPv6 module owns routing,
 neighbor queues, address lifetimes and echo correlation. Console and
 assessment probes use the same bounded event driver. Activity grading
 runs on a fork so acquired neighbor state cannot change the live lab.
+
+### OSPF data flow
+
+The packet crate encodes and validates OSPFv2 messages and Router-LSAs.
+The routed IP stack owns process state on routers and multilayer switches.
+A virtual one-second timer drives neighbor expiry and flooding. SPF results
+compete with connected, static and RIP routes in the forwarding lookup.
+The activity grader queries that same lookup for protocol and next hop.

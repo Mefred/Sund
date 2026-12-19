@@ -4,7 +4,7 @@
 
 1. Test mixed spanning-tree boundaries and add explicit port-channel interfaces,
    aggregate path cost, PAgP and member compatibility diagnostics.
-2. Build on the shared VLAN and routing tests with OSPFv2, duplicate address
+2. Build on the shared VLAN and routing tests with OSPF database synchronization, duplicate address
    detection, DHCPv6 and dual-stack SVIs. Exercise faults and recovery.
 3. Extend activity authoring to desktop, add revisioned initial states and
    student restrictions, and design an optional independent grader.
@@ -39,7 +39,7 @@
 
 ## Phase 3 — Depth
 
-* OSPF (single area first), OSPFv3, DHCPv6, NAT/PAT.
+* OSPF broadcast networks and multi-area routing, OSPFv3, DHCPv6, NAT/PAT.
 * Routed switch ports, dedicated server devices (HTTP/FTP/SSH plus richer DHCP/DNS),
   activity evaluation v2 against real state.
 * Broaden PT topology import (additional devices/features) only where the

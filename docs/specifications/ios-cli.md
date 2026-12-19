@@ -214,3 +214,14 @@ and global `ipv6 route NETWORK/LEN NEXT_HOP`. Use the corresponding
 PCs accept `ipconfig /ipv6 ADDRESS/LEN`, `ipconfig /gw6 ADDRESS` and
 `ipconfig /auto6`. Both support `ping ADDRESS`, `show ipv6 interface brief`,
 `show ipv6 route` and `show ipv6 neighbors`.
+
+### OSPFv2
+
+On routers and multilayer switches use `router ospf N`, then
+`router-id A.B.C.D` and `network ADDRESS WILDCARD area NUMBER`.
+Remove a network or process by prefixing its command with `no`.
+Configure the process before setting `ip ospf cost 1–65535` on an
+interface. Reset with `no ip ospf cost`. Inspect the process with
+`show ip ospf`, `show ip ospf neighbor` and `show ip ospf database`.
+Installed O routes have administrative distance 110. Extended ACLs
+accept `ospf` for IPv4 protocol 89.

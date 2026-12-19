@@ -138,3 +138,13 @@ The SLAAC case also advances virtual time for address acquisition.
 | Campus core | 17 | 5 | 12 | 294 | 12 | 201 |
 | IPv6 branch | 17 | 8 | 12 | 391 | 20 | 245 |
 | IPv6 branch with SLAAC | 17 | 8 | 12 | 345 | 20 | 245 |
+
+### Three-router OSPF branch
+
+Run `cargo run --release -p sund-app --example convergence`. In 21 local
+runs the solved OSPF lab reached bidirectional routing after 67 events
+and 4 virtual seconds every time. Median elapsed time was 62.938 µs
+excluding loading and the subsequent four successful ICMP probes.
+JSON used 3322 bytes and SBF used 389. Before compression the 736 bytes
+comprised 17 header, 4 devices, 13 positions, 404 configuration, 15 links
+and 283 activity bytes.

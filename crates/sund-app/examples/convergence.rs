@@ -10,6 +10,7 @@ fn main() {
             "bundle",
             include_bytes!("../../../labs/bundle.sund").as_slice(),
         ),
+        ("ospf", include_bytes!("../../../labs/ospf.sund").as_slice()),
         ("rip", include_bytes!("../../../labs/rip.sund").as_slice()),
     ] {
         let mut studio = Studio::open("lab.sund", bytes).unwrap().0;
@@ -22,6 +23,14 @@ fn main() {
                         "exit",
                         "interface Fa0/2",
                         "channel-group 1 mode active",
+                        "exit",
+                    ]
+                    .map(String::from),
+                ),
+                ("ospf", 0..=2) => node.config.extend(
+                    [
+                        "router ospf 1",
+                        "network 0.0.0.0 255.255.255.255 area 0",
                         "exit",
                     ]
                     .map(String::from),

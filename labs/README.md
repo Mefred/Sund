@@ -151,3 +151,22 @@ with `show ipv6 route` and repeat the ping. Saving preserves the automatic
 configuration request. Reopening schedules fresh discovery.
 
 Run `cargo test -p sund-app --test svi --test ipv6` for the automated versions.
+
+### [OSPF branch](ospf.sund)
+
+R0, R1 and R2 have addressed links. On each router enter the following.
+
+```
+enable
+configure terminal
+router ospf 1
+network 0.0.0.0 255.255.255.255 area 0
+end
+```
+
+Advance simulation by 60 seconds. On R1 check for two 2-Way neighbors
+with `show ip ospf neighbor`. On R0 check `show ip route` for
+`O    10.2.0.0/24 [110/3] via 192.0.2.2`. Ping 10.2.0.10 from PC0.
+The installed OSPF route earns six points and connectivity earns four.
+Remove the process with `no router ospf 1` in global configuration
+on R1, advance past the dead interval and check route withdrawal.
