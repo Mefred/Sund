@@ -342,6 +342,7 @@ pub fn build_tables() -> ModeTables {
         NO_HELPER,
     );
     crate::acl::register(&mut global, &mut iface, &mut priv_);
+    crate::nat::register(&mut global, &mut iface, &mut priv_);
     iface.add(
         &[L("spanning-tree"), L("cost"), P(ParamKind::Number)],
         "Override STP path cost (1-200000000)",

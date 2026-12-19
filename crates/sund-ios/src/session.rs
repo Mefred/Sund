@@ -65,7 +65,7 @@ fn switch_only(handler: u16) -> bool {
 fn router_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::ospf::START..=crate::ospf::DETAIL|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
+        crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::START..=crate::ospf::DETAIL|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
             | SHOW_ARP
             | SHOW_DHCP_BINDING
             | SHOW_IP_HOST
@@ -757,6 +757,11 @@ impl CliSession {
             }
         }
         match handler {
+            crate::nat::INSIDE..=crate::nat::CLEAR => {
+                if let Err(e) = crate::nat::execute(host, self.mode, handler, args) {
+                    host.write_line(&format!("% {e}"));
+                }
+            }
             crate::ipv6::ADDR..=crate::ipv6::CLIENT => {
                 if let Err(e) = crate::ipv6::execute(host, self.mode, handler, args, apply) {
                     host.write_line(&format!("% {e}"));
@@ -1967,6 +1972,15 @@ impl CliSession {
                     );
                     return;
                 }
+                if with_router(host, |r| {
+                    r.stack.nat.as_ref().is_some_and(|n| {
+                        n.statics.contains_key(&ip) || n.statics.values().any(|a| *a == ip)
+                    })
+                }) == Some(true)
+                {
+                    host.write_line("% Address conflicts with a static NAT mapping");
+                    return;
+                }
                 self.set_iface_ip(host, p, Some(ip), Some(mask));
             }
             IF_NO_IP_ADDRESS => {
@@ -2322,6 +2336,9 @@ impl CliSession {
         match device_kind(host) {
             DeviceKind::Router => {
                 with_router(host, |r| {
+                    if let Some(n) = r.stack.nat.as_mut() {
+                        n.clear();
+                    }
                     if let Some(i) = r.stack.interface_mut(port) {
                         i.ip = ip;
                         i.mask = mask;

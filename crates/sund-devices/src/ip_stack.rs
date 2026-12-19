@@ -2364,6 +2364,11 @@ impl IpStack {
     /// Handles an [`IpStack`] device timer.
     pub fn handle_timer(&mut self, ctx: &mut NetCtx, timer: sund_sim::device::DeviceTimerId) {
         match timer.kind {
+            crate::nat::TIMER => {
+                if let Some(n) = &mut self.nat {
+                    n.tick(ctx);
+                }
+            }
             crate::ospf::TIMER => self.ospf_tick(ctx),
             crate::rip::TIMER => self.rip_tick(ctx),
             crate::ipv6::dhcp::RETRY..=crate::ipv6::dhcp::ROUTER_EXPIRE

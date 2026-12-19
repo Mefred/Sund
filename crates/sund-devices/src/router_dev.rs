@@ -137,6 +137,14 @@ impl Router {
             {
                 lines.push(format!(" ipv6 dhcp server {}", pool.name));
             }
+            if let Some(role) = self
+                .stack
+                .nat
+                .as_ref()
+                .and_then(|n| n.roles.get(&iface.port))
+            {
+                lines.push(format!(" ip nat {}", role.name()));
+            }
             self.stack.binding_config(&mut lines, iface.port);
             if !iface.description.is_empty() {
                 lines.push(format!(" description {}", iface.description));
@@ -155,6 +163,19 @@ impl Router {
             lines.push("exit".to_string());
         }
         self.stack.rip_config(&mut lines);
+        if let Some(n) = &self.stack.nat {
+            for (local, global) in &n.statics {
+                lines.push(format!("ip nat inside source static {local} {global}"));
+            }
+            if let Some((id, i)) = n.overload
+                && let Some(iface) = self.stack.interface(i)
+            {
+                lines.push(format!(
+                    "ip nat inside source list {id} interface {} overload",
+                    iface.name
+                ));
+            }
+        }
         self.stack.static_config(&mut lines);
         if let Some(pool) = self.stack.dhcp_pool.as_ref() {
             let name = self

@@ -12,6 +12,7 @@ use sund_packet::{
 };
 use sund_sim::{LogKind, NetCtx};
 
+pub(crate) const TIMER: u16 = 21;
 const BASE: u16 = 40000;
 const LIMIT: u16 = 8192;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,10 +52,33 @@ pub struct Nat {
     forward: BTreeMap<Flow, u16>,
     expiry: BTreeSet<(Duration, u16)>,
     cursor: u16,
+    scheduled: Option<Duration>,
     pub hits: u64,
     pub expired: u64,
 }
 impl Nat {
+    fn schedule(&mut self, c: &mut NetCtx) {
+        let Some(&(due, _)) = self.expiry.first() else {
+            return;
+        };
+        if self.scheduled.is_some_and(|t| t <= due) {
+            return;
+        }
+        self.scheduled = Some(due);
+        c.schedule_timer(
+            due.saturating_sub(c.now().as_duration()),
+            sund_sim::device::DeviceTimerId::new(TIMER, 0),
+        );
+    }
+    pub(crate) fn tick(&mut self, c: &mut NetCtx) {
+        let now = c.now().as_duration();
+        if self.scheduled != Some(now) {
+            return;
+        }
+        self.scheduled = None;
+        self.expire(now);
+        self.schedule(c);
+    }
     pub fn clear(&mut self) {
         self.reverse.clear();
         self.forward.clear();
@@ -252,6 +276,7 @@ impl IpStack {
         } else {
             n.inbound(p, port, own, now)
         };
+        n.schedule(c);
         match result {
             Err(reason) => {
                 c.log(LogKind::FrameDrop, Some(port), format!("NAT {reason}"));

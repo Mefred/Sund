@@ -1,0 +1,139 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "Edge NAT and overload",
+  "positions": {
+    "PC0": [
+      60,
+      80
+    ],
+    "PC1": [
+      60,
+      360
+    ],
+    "SW0": [
+      300,
+      220
+    ],
+    "R0": [
+      580,
+      220
+    ],
+    "PC2": [
+      850,
+      220
+    ]
+  },
+  "nodes": [
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.1.0.10 255.255.255.0 /gw 10.1.0.1"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.1.0.20 255.255.255.0 /gw 10.1.0.1"
+      ]
+    },
+    {
+      "name": "SW0",
+      "kind": "switch"
+    },
+    {
+      "name": "R0",
+      "kind": "router",
+      "model": {
+        "type": "profile",
+        "id": 22
+      },
+      "config": [
+        "interface GigabitEthernet0/0",
+        "ip address 10.1.0.1 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface GigabitEthernet0/1",
+        "ip address 198.51.100.1 255.255.255.0",
+        "no shutdown",
+        "exit"
+      ]
+    },
+    {
+      "name": "PC2",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 198.51.100.10 255.255.255.0"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "PC1",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/2"
+      }
+    },
+    {
+      "a": {
+        "node": "SW0",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "R0",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R0",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "PC2",
+        "port": "Fa0"
+      }
+    }
+  ],
+  "activity": {
+    "instructions": "PC2 has no route to the private LAN. Configure R0 to overload both inside PCs on Gi0/1 using ACL 1. Map 10.1.0.10 to 198.51.100.20 with static NAT. Check pings in both directions and the translation table.",
+    "objectives": [
+      {
+        "title": "Reach PC2 from PC1",
+        "points": 5,
+        "check": {
+          "type": "connectivity",
+          "from": "PC1",
+          "to": "198.51.100.10",
+          "min_success_pct": 100
+        }
+      },
+      {
+        "title": "Reach PC0 via its global alias",
+        "points": 5,
+        "check": {
+          "type": "connectivity",
+          "from": "PC2",
+          "to": "198.51.100.20",
+          "min_success_pct": 100
+        }
+      }
+    ]
+  }
+}

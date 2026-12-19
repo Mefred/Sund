@@ -14,6 +14,7 @@ mod acl;
 mod channel;
 pub mod commands;
 mod ipv6;
+mod nat;
 mod ospf;
 pub mod parser;
 pub mod session;
