@@ -99,6 +99,15 @@ fn routed_vlan_acl_survives_reload() {
 }
 #[test]
 fn multilayer_relay_learns_return_path() {
+    relay_with(false);
+}
+
+#[test]
+fn ospf_advertises_passive_client_svi_to_dhcp_server() {
+    relay_with(true);
+}
+
+fn relay_with(ospf: bool) {
     let mut doc = Studio::relay_lab().unwrap().doc;
     doc.nodes.remove(2);
     doc.positions.remove("R0");
@@ -124,18 +133,27 @@ fn multilayer_relay_learns_return_path() {
         "no shut",
         "exit",
         "ip routing",
-        "router rip",
-        "version 2",
-        "network 10.0.0.0",
-        "network 192.0.2.0",
-        "exit",
     ]
     .map(String::from)
     .to_vec();
     doc.nodes[2].config.retain(|l| !l.starts_with("ip route "));
-    doc.nodes[2]
-        .config
-        .extend(["router rip", "version 2", "network 192.0.2.0", "exit"].map(String::from));
+    for i in 1..=2 {
+        let cfg = &mut doc.nodes[i].config;
+        if ospf {
+            cfg.extend(
+                ["router ospf 1", "network 0.0.0.0 255.255.255.255 area 0"].map(String::from),
+            );
+            if i == 1 {
+                cfg.push("passive-interface Vlan10".into());
+            }
+        } else {
+            cfg.extend(["router rip", "version 2", "network 192.0.2.0"].map(String::from));
+            if i == 1 {
+                cfg.push("network 10.0.0.0".into());
+            }
+        }
+        cfg.push("exit".into());
+    }
     doc.links.remove(1);
     doc.links[0].b.port = "Gi0/1".into();
     doc.links[1].a = sund_topology::Endpoint::new("SW0", "Gi0/2");
@@ -151,7 +169,11 @@ fn multilayer_relay_learns_return_path() {
         .output
         .join("\n");
     assert!(
-        routes.contains("10.10.0.0/24 [120/1] via 192.0.2.1"),
+        routes.contains(if ospf {
+            "10.10.0.0/24 [110/2] via 192.0.2.1"
+        } else {
+            "10.10.0.0/24 [120/1] via 192.0.2.1"
+        }),
         "{routes}"
     );
     assert!(run(&mut s, "show ip dhcp relay").contains("Vlan10 helper address"));
