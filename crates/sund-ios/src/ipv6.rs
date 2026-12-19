@@ -103,6 +103,13 @@ pub fn execute(
             if !net.run_bounded(std::time::Duration::from_secs(10), 10000) {
                 return Err("SLAAC event budget exceeded");
             }
+            if let Some(status) = net
+                .device_as::<Pc>(node)
+                .and_then(|pc| pc.stack.v6.as_ref()?.dad_status())
+            {
+                h.write_line(&status);
+                return Ok(());
+            }
             let address = net
                 .device_as::<Pc>(node)
                 .and_then(|pc| pc.stack.v6.as_ref()?.addresses.get(&0))
@@ -185,6 +192,11 @@ pub fn execute(
                         }
                     }
                     TABLE | BRIEF => {
+                        if id == BRIEF
+                            && let Some(status) = v.dad_status()
+                        {
+                            lines.push(status);
+                        }
                         if id == TABLE {
                             lines.push(format!(
                                 "IPv6 forwarding {}",

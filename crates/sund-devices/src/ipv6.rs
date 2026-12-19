@@ -41,9 +41,17 @@ struct Pending {
     attempt: u8,
     frames: Vec<Packet>,
 }
+#[derive(Clone, Debug)]
+struct Candidate {
+    addr: Ip,
+    router: Ip,
+    mac: MacAddr,
+}
 #[derive(Clone, Debug, Default)]
 pub struct V6 {
     pub auto: bool,
+    tentative: Option<Candidate>,
+    duplicate: Option<Ip>,
     discovery: u32,
     lease: u32,
     attempts: u8,
@@ -62,6 +70,10 @@ impl V6 {
         self.serial
     }
     pub fn set(&mut self, i: u16, prefix: Option<Prefix>) {
+        if i == 0 {
+            self.tentative = None;
+            self.duplicate = None;
+        }
         self.addresses.remove(&i);
         if let Some(p) = prefix {
             self.addresses.insert(i, p);
@@ -207,11 +219,18 @@ impl V6 {
             return;
         };
         let mac = s.interface(i).unwrap().mac;
-        if p.src.is_multicast() || p.src.is_unspecified() || p.hops == 0 || !f.src.is_unicast() {
+        if p.src.is_multicast() || p.hops == 0 || !f.src.is_unicast() {
             return;
         }
         if p.next == 58 && !p.valid_icmp() {
             c.log(LogKind::FrameDrop, Some(i), "Invalid ICMPv6 checksum");
+            return;
+        }
+        if p.next == 58 && matches!(p.data[0], 135 | 136) && self.dad_message(s, c, i, f, &p) {
+            return;
+        }
+        // Only optionless DAD solicitations may use an unspecified source.
+        if p.src.is_unspecified() {
             return;
         }
         if p.next == 58 && matches!(p.data[0], 133 | 134) {
@@ -326,6 +345,15 @@ impl IpStack {
             return;
         }
         self.with_v6(|v, s| match t.kind {
+            DAD if v.auto && v.lease == t.aux => {
+                if let Some(candidate) = v.tentative.take() {
+                    if s.operational(0) && c.link_on_port(0).is_some() {
+                        v.assign(s, c, candidate);
+                    } else {
+                        v.restart(c, 4);
+                    }
+                }
+            }
             DISCOVER if v.auto && v.discovery == t.aux => v.discover(s, c),
             EXPIRE if v.auto && v.lease == t.aux => {
                 v.set(0, None);
@@ -384,6 +412,9 @@ pub fn ping(
     }
     Ok(received)
 }
+pub const DAD: u16 = 16;
+const ALL_NODES: Ip = Ip::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
+const NODES_MAC: MacAddr = MacAddr([51, 51, 0, 0, 0, 1]);
 pub const DISCOVER: u16 = 13;
 pub const EXPIRE: u16 = 14;
 const ALL_ROUTERS: Ip = Ip::new(0xff02, 0, 0, 0, 0, 0, 0, 2);
@@ -396,7 +427,86 @@ fn link_local(mac: MacAddr) -> Ip {
     Ip::from((0xfe80u128 << 112) | eui64(mac))
 }
 impl V6 {
+    pub fn dad_status(&self) -> Option<String> {
+        if let Some(a) = &self.tentative {
+            return Some(format!("SLAAC tentative {}/64", a.addr));
+        }
+        self.duplicate
+            .map(|a| format!("SLAAC duplicate address {a}"))
+    }
+    fn assign(&mut self, s: &mut IpStack, c: &mut NetCtx, a: Candidate) {
+        if self.addresses.get(&0) != Some(&Prefix(a.addr, 64)) {
+            self.set(0, Some(Prefix(a.addr, 64)));
+        }
+        self.routes.insert(Prefix(Ip::UNSPECIFIED, 0), a.router);
+        self.learn(s, c, (0, a.router), a.mac);
+        c.log(
+            LogKind::Info,
+            Some(0),
+            format!("SLAAC assigned {}/64 via {}", a.addr, a.router),
+        );
+    }
+    // Consume DAD probes and all-nodes advertisements before normal NDP
+    // processing. Neither message should create a neighbor-cache entry.
+    fn dad_message(
+        &mut self,
+        s: &mut IpStack,
+        c: &mut NetCtx,
+        i: u16,
+        f: &Frame,
+        p: &Packet,
+    ) -> bool {
+        let probe = p.data[0] == 135 && p.src.is_unspecified();
+        let announcement = p.data[0] == 136 && p.dst == ALL_NODES;
+        if !probe && !announcement {
+            return false;
+        }
+        if p.hops != 255 || p.data[1] != 0 || p.data.len() < 24 {
+            return true;
+        }
+        let target = Ip::from(<[u8; 16]>::try_from(&p.data[8..24]).unwrap());
+        if target.is_multicast() || target.is_unspecified() {
+            return true;
+        }
+        if probe {
+            if p.data.len() != 24 || (p.dst, f.dst) != solicited(target) {
+                return true;
+            }
+        } else if f.dst != NODES_MAC
+            || p.data[4] & 64 != 0
+            || p.src != target
+            || !(p.data.len() == 24
+                || (p.data.len() == 32 && p.data[24..26] == [2, 1] && p.data[26..] == f.src.0))
+        {
+            return true;
+        }
+        if i == 0 && self.tentative.as_ref().is_some_and(|a| a.addr == target) {
+            self.tentative = None;
+            self.duplicate = Some(target);
+            self.lease = self.next_id();
+            self.discovery = self.next_id();
+            c.log(
+                LogKind::Info,
+                Some(i),
+                format!("SLAAC duplicate address {target}"),
+            );
+        } else if probe && self.addresses.get(&i).is_some_and(|a| a.0 == target) {
+            let mut body = vec![if self.routing { 160 } else { 32 }, 0, 0, 0];
+            body.extend(target.octets());
+            body.extend([2, 1]);
+            body.extend(s.interface(i).unwrap().mac.0);
+            Self::emit(
+                s,
+                c,
+                i,
+                NODES_MAC,
+                Packet::icmp(target, ALL_NODES, 255, 136, &body),
+            );
+        }
+        true
+    }
     pub fn autoconfigure(&mut self, c: &mut NetCtx) {
+        self.lease = self.next_id();
         self.set(0, None);
         self.routes.clear();
         self.auto = true;
@@ -496,11 +606,16 @@ impl V6 {
                 return;
             }
             let addr = Ip::from(u128::from(Prefix(prefix, 64).network().0) | eui64(mac));
-            if self.addresses.get(&0) != Some(&Prefix(addr, 64)) {
-                self.set(0, Some(Prefix(addr, 64)));
+            if self.duplicate == Some(addr)
+                || self.tentative.as_ref().is_some_and(|a| a.addr == addr)
+            {
+                return;
             }
-            self.routes.insert(Prefix(Ip::UNSPECIFIED, 0), p.src);
-            self.learn(s, c, (0, p.src), f.src);
+            let a = Candidate {
+                addr,
+                router: p.src,
+                mac: f.src,
+            };
             let lifetime = u64::from(valid.min(router.into()));
             self.lease = self.next_id();
             c.schedule_timer(
@@ -508,11 +623,25 @@ impl V6 {
                 DeviceTimerId::new(EXPIRE, self.lease),
             );
             self.restart(c, (lifetime.min(preferred.into()) / 2).max(1));
-            c.log(
-                LogKind::Info,
-                Some(i),
-                format!("SLAAC assigned {addr}/64 via {}", p.src),
-            );
+            if self.addresses.get(&0) == Some(&Prefix(addr, 64)) {
+                self.assign(s, c, a);
+            } else {
+                self.set(0, None);
+                self.routes.clear();
+                self.tentative = Some(a);
+                let (dst, ether) = solicited(addr);
+                let mut body = vec![0; 4];
+                body.extend(addr.octets());
+                Self::emit(
+                    s,
+                    c,
+                    0,
+                    ether,
+                    Packet::icmp(Ip::UNSPECIFIED, dst, 255, 135, &body),
+                );
+                c.schedule_timer(Duration::from_secs(1), DeviceTimerId::new(DAD, self.lease));
+                c.log(LogKind::Info, Some(0), format!("SLAAC tentative {addr}"));
+            }
         }
     }
 }

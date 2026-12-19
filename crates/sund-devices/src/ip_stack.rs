@@ -2362,7 +2362,8 @@ impl IpStack {
         match timer.kind {
             crate::ospf::TIMER => self.ospf_tick(ctx),
             crate::rip::TIMER => self.rip_tick(ctx),
-            crate::ipv6::DISCOVER
+            crate::ipv6::DAD
+            | crate::ipv6::DISCOVER
             | crate::ipv6::EXPIRE
             | crate::ipv6::RESOLVE
             | crate::ipv6::TIMEOUT => self.timer_v6(ctx, timer),

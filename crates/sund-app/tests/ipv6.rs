@@ -138,3 +138,73 @@ fn router_reload_restores_forwarding_and_rejects_bad_prefix() {
     assert!(err.output.last().unwrap().starts_with('%'));
     assert_eq!(s.doc.nodes[2].config, before);
 }
+
+#[test]
+fn slaac_detects_a_live_owner_and_recovers_after_readdressing() {
+    let mut s = lab();
+    enable(&mut s);
+    let assigned = cmd(&mut s, "PC0", "ipconfig /auto6");
+    let address = assigned.strip_prefix("SLAAC assigned ").unwrap();
+    for line in [
+        "conf t",
+        "int gi0/0",
+        &format!("ipv6 address {address}"),
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    let out = cmd(&mut s, "PC0", "ipconfig /auto6");
+    assert!(out.contains("SLAAC duplicate address"), "{out}");
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("duplicate"));
+    let pc = s
+        .net
+        .device_as::<sund_devices::Pc>(sund_core::NodeId(0))
+        .unwrap()
+        .stack
+        .v6
+        .as_ref()
+        .unwrap();
+    assert!(pc.addresses.is_empty() && pc.routes.is_empty() && pc.neighbors.is_empty());
+    let mut s = Studio::open("conflict.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    assert!(s.net.run_bounded(std::time::Duration::from_secs(10), 5000));
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("duplicate"));
+    for line in [
+        "enable",
+        "conf t",
+        "int gi0/0",
+        "ipv6 address 2001:db8:1::1/64",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    assert_eq!(cmd(&mut s, "PC0", "ipconfig /auto6"), assigned);
+    assert!(s.grade().unwrap().contains("Score 10/10"));
+}
+#[test]
+fn tentative_slaac_never_routes_and_manual_override_cancels_dad() {
+    let mut s = lab();
+    enable(&mut s);
+    cmd(&mut s, "PC0", "ipconfig /auto6");
+    let mut s = Studio::open("auto.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    assert!(
+        s.net
+            .run_bounded(std::time::Duration::from_millis(500), 5000)
+    );
+    let pc = s
+        .net
+        .device_as::<sund_devices::Pc>(sund_core::NodeId(0))
+        .unwrap()
+        .stack
+        .v6
+        .as_ref()
+        .unwrap();
+    assert!(pc.addresses.is_empty() && pc.routes.is_empty());
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("tentative"));
+    cmd(&mut s, "PC0", "ipconfig /ipv6 2001:db8:1::123/64");
+    assert!(s.net.run_bounded(std::time::Duration::from_secs(200), 5000));
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("2001:db8:1::123/64"));
+}
