@@ -104,8 +104,16 @@ impl Nat {
             }
             self.statics.insert(local, global);
             self.aliases.insert(global, local);
+            // Static precedence invalidates only this host's overload sessions.
+            self.reverse.retain(|key, binding| {
+                if binding.flow.local != local {
+                    return true;
+                }
+                self.forward.remove(&binding.flow);
+                self.expiry.remove(&(binding.expires, *key));
+                false
+            });
         }
-        self.clear();
         Ok(())
     }
     pub fn entries(&self, now: Duration) -> impl Iterator<Item = (u16, &Binding)> {

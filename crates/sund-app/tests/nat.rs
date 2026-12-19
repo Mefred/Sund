@@ -177,3 +177,25 @@ fn grading_requires_a_dynamic_binding_for_the_probe() {
     ping(&mut s, "PC1", "198.51.100.10", true);
     assert!(s.grade().unwrap().contains("Score 0/10"));
 }
+
+#[test]
+fn static_changes_preserve_other_hosts_sessions() {
+    let mut s = lab();
+    overload(&mut s);
+    for host in ["PC0", "PC1"] {
+        ping(&mut s, host, "198.51.100.10", true);
+    }
+    for command in [
+        "ip nat inside source static 10.1.0.10 198.51.100.20",
+        "no ip nat inside source static 10.1.0.10 198.51.100.20",
+    ] {
+        configure(&mut s, &["conf t", command, "end"]);
+        let table = cmd(&mut s, "R0", "show ip nat translations");
+        assert!(
+            table.contains("10.1.0.20:") && !table.contains("10.1.0.10:"),
+            "{table}"
+        );
+    }
+    assert!(s.net.run_bounded(Duration::from_secs(100), 10000));
+    assert!(!cmd(&mut s, "R0", "show ip nat translations").contains("ICMP"));
+}
