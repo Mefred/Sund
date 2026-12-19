@@ -71,6 +71,17 @@ impl Packet {
             && pseudo_header_checksum(&self.src.octets(), &self.dst.octets(), 58, &self.data) == 0
     }
     pub fn summary(&self) -> String {
+        if let Some(m) = crate::dhcp6::Message::decode(self) {
+            return format!(
+                "DHCPv6 {:?} xid {:06x} IAID {} {} -> {} address {}",
+                m.kind,
+                m.xid,
+                m.iaid,
+                self.src,
+                self.dst,
+                m.address.map_or_else(|| "none".into(), |a| a.to_string())
+            );
+        }
         let name = match (self.next, self.data.first()) {
             (58, Some(133)) => "NDP router solicitation",
             (58, Some(134)) => "NDP router advertisement",
