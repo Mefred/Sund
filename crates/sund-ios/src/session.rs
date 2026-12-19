@@ -65,7 +65,7 @@ fn switch_only(handler: u16) -> bool {
 fn router_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::START..=crate::ospf::DETAIL|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
+        crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::START..=crate::ospf::SINGLE|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
             | SHOW_ARP
             | SHOW_DHCP_BINDING
             | SHOW_IP_HOST
@@ -89,7 +89,7 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
     let (cache, exclude): (_, fn(u16) -> bool) = match kind {
         Some(DeviceKind::L3Switch) => (&MULTI, |h| {
             router_only(h)
-                && !matches!(h,crate::ospf::START..=crate::ospf::DETAIL|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
+                && !matches!(h,crate::ospf::START..=crate::ospf::SINGLE|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
         }),
         Some(DeviceKind::Switch) => (&SWITCH, |h| {
             router_only(h) || matches!(h, IP_ROUTING | NO_ROUTING | SVI)
@@ -136,7 +136,7 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
             prune(&mut t.interface_config, |h| {
                 matches!(
                     h,
-                    crate::ospf::COST | crate::ospf::RESET | HELPER | NO_HELPER | ACL_IN
+                    crate::ospf::MULTI | crate::ospf::SINGLE | crate::ospf::COST | crate::ospf::RESET | HELPER | NO_HELPER | ACL_IN
                         ..=ACL_NO_OUT
                 )
             });
@@ -1303,7 +1303,7 @@ impl CliSession {
                     ));
                 }
             }
-            crate::ospf::START..=crate::ospf::DETAIL => {
+            crate::ospf::START..=crate::ospf::SINGLE => {
                 match crate::ospf::execute(host, routed_mode, handler, args) {
                     Err(e) => host.write_line(&format!("% {e}")),
                     Ok(()) if handler == crate::ospf::START => self.mode = Mode::OspfConfig,

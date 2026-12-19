@@ -1,0 +1,182 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "OSPF shared transit",
+  "nodes": [
+    {
+      "name": "R0",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 10.1.0.1 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 192.0.2.1 255.255.255.0",
+        "no shutdown",
+        "exit"
+      ]
+    },
+    {
+      "name": "R1",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 192.0.2.2 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 10.3.0.1 255.255.255.0",
+        "no shutdown",
+        "exit"
+      ]
+    },
+    {
+      "name": "R2",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 192.0.2.3 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 10.2.0.1 255.255.255.0",
+        "no shutdown",
+        "exit"
+      ]
+    },
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.1.0.10 255.255.255.0",
+        "ipconfig /dg 10.1.0.1"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.2.0.10 255.255.255.0",
+        "ipconfig /dg 10.2.0.1"
+      ]
+    },
+    {
+      "name": "SW0",
+      "kind": "switch"
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "R0",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R2",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "PC1",
+        "port": "Fa0"
+      }
+    },
+    {
+      "a": {
+        "node": "R0",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "R1",
+        "port": "Gi0/0"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/2"
+      }
+    },
+    {
+      "a": {
+        "node": "R2",
+        "port": "Gi0/0"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/3"
+      }
+    }
+  ],
+  "positions": {
+    "R0": [
+      240,
+      180
+    ],
+    "R1": [
+      440,
+      40
+    ],
+    "R2": [
+      640,
+      180
+    ],
+    "PC0": [
+      40,
+      180
+    ],
+    "PC1": [
+      840,
+      180
+    ],
+    "SW0": [
+      440,
+      180
+    ]
+  },
+  "activity": {
+    "instructions": "Configure OSPF area 0 on all routers. Use point-to-multipoint on the shared transit interfaces. Verify two Full neighbors per router and ping PC1 from PC0.",
+    "objectives": [
+      {
+        "title": "Learn the branch LAN via OSPF",
+        "points": 3,
+        "check": {
+          "type": "ospf-route",
+          "device": "R0",
+          "destination": "10.2.0.10",
+          "gateway": "192.0.2.3"
+        }
+      },
+      {
+        "title": "Reach branch PC",
+        "points": 4,
+        "check": {
+          "type": "connectivity",
+          "from": "PC0",
+          "to": "10.2.0.10",
+          "min_success_pct": 100
+        }
+      },
+      {
+        "title": "Learn R1 LAN via OSPF",
+        "points": 3,
+        "check": {
+          "type": "ospf-route",
+          "device": "R0",
+          "destination": "10.3.0.10",
+          "gateway": "192.0.2.2"
+        }
+      }
+    ]
+  }
+}

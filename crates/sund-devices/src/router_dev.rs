@@ -348,6 +348,9 @@ impl IpStack {
 
 impl IpStack {
     pub(crate) fn binding_config(&self, lines: &mut Vec<String>, port: u16) {
+        if self.ospf.as_ref().is_some_and(|p| p.multipoint.contains(&port)) {
+            lines.push(" ip ospf network point-to-multipoint".into());
+        }
         if let Some(cost) = self.ospf.as_ref().and_then(|p| p.costs.get(&port)) {
             lines.push(format!(" ip ospf cost {cost}"));
         }

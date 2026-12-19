@@ -1,4 +1,4 @@
-//! RFC 2328 point-to-point subset. Null authentication, one Router-LSA per update.
+//! RFC 2328 point-to-point and multipoint subset. Null authentication, one Router-LSA per update.
 use crate::checksum::internet_checksum;
 use std::net::Ipv4Addr as Ip;
 
@@ -52,7 +52,7 @@ impl Description {
 pub enum Message {
     Description(Description),
     Request(Vec<Ip>),
-    Hello { mask: Ip, seen: Option<Ip> },
+    Hello { mask: Ip, seen: Vec<Ip> },
     Update(Lsa),
     Ack([u8; 20]),
 }
@@ -139,7 +139,7 @@ impl Lsa {
         let mut links = vec![];
         for item in b[24..].as_chunks::<12>().0 {
             let (id, data, cost) = (ip(item), ip(&item[4..]), short(&item[10..]));
-            if item[9] != 0 || cost == 0 {
+            if item[9] != 0 || (cost == 0 && !(item[8] == 3 && data == Ip::BROADCAST)) {
                 return None;
             }
             links.push(match item[8] {
@@ -180,7 +180,10 @@ impl Packet {
                 b.extend(mask.octets());
                 b.extend([0, 10, 2, 0, 0, 0, 0, 40]);
                 b.resize(44, 0);
-                if let Some(peer) = seen {
+                if seen.len() > MAX_LINKS {
+                    return None;
+                }
+                for peer in seen {
                     b.extend(peer.octets());
                 }
             }
@@ -239,13 +242,14 @@ impl Packet {
         }
         let area = u32::from_be_bytes(b[8..12].try_into().ok()?);
         let message = match b[1] {
-            1 if matches!(b.len(), 44 | 48)
+            1 if (44..=44 + 4 * MAX_LINKS).contains(&b.len())
+                && b.len().is_multiple_of(4)
                 && b[28..36] == [0, 10, 2, 0, 0, 0, 0, 40]
                 && b[36..44] == [0; 8] =>
             {
                 Message::Hello {
                     mask: ip(&b[24..]),
-                    seen: (b.len() == 48).then(|| ip(&b[44..])),
+                    seen: b[44..].chunks_exact(4).map(ip).collect(),
                 }
             }
             2 if b.len() >= 32
@@ -345,10 +349,10 @@ mod tests {
             );
         }
         for message in [
-            Message::Hello { mask, seen: None },
+            Message::Hello { mask, seen: vec![] },
             Message::Hello {
                 mask,
-                seen: Some(router),
+                seen: vec![router, Ip::new(10, 0, 0, 8)],
             },
             Message::Description(Description {
                 sequence: 31,

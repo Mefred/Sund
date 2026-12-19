@@ -22,6 +22,8 @@ pub const SHOW: u16 = 289;
 const PASSIVE: u16 = 290;
 const ACTIVE: u16 = 291;
 pub const DETAIL: u16 = 292;
+pub const MULTI: u16 = 293;
+pub const SINGLE: u16 = 294;
 pub fn register(global: &mut Node) -> Node {
     global.add(
         &[L("router"), L("ospf"), P(Number)],
@@ -67,6 +69,21 @@ pub fn register(global: &mut Node) -> Node {
     n
 }
 pub fn interface(n: &mut Node) {
+    n.add(
+        &[L("ip"), L("ospf"), L("network"), L("point-to-multipoint")],
+        "Discover multiple peers on one subnet",
+        MULTI,
+    );
+    n.add(
+        &[L("ip"), L("ospf"), L("network"), L("point-to-point")],
+        "Limit discovery to one neighbor",
+        SINGLE,
+    );
+    n.add(
+        &[L("no"), L("ip"), L("ospf"), L("network")],
+        "Restore point-to-point mode",
+        SINGLE,
+    );
     n.add(
         &[L("ip"), L("ospf"), L("cost"), P(Number)],
         "Outgoing cost (1-65535)",
@@ -186,11 +203,13 @@ pub fn execute(
                     p.networks.insert(pair, area);
                 }
             }
-            COST | RESET => {
+            COST | RESET | MULTI | SINGLE => {
                 let Mode::IfConfig(i) = mode else {
                     return Err("Select a routed interface");
                 };
-                if h == COST {
+                if matches!(h, MULTI | SINGLE) {
+                    p.set_multipoint(i, h == MULTI);
+                } else if h == COST {
                     p.costs.insert(i, number()?);
                 } else {
                     p.costs.remove(&i);
@@ -200,7 +219,7 @@ pub fn execute(
                 rows.push(
                     "Neighbor ID     State     Dead time  Address          Interface".to_owned(),
                 );
-                for (&i, n) in &p.neighbors {
+                for (&(i, _), n) in &p.neighbors {
                     let remaining = 40u64.saturating_sub(now.saturating_sub(n.seen));
                     rows.push(format!(
                         "{} {} {remaining}s {} {}",
@@ -225,13 +244,18 @@ pub fn execute(
                 }
             }
             SHOW => {
+                for &i in &p.multipoint {
+                    if let Some(iface) = s.interfaces.get(i as usize).and_then(Option::as_ref) {
+                        rows.push(format!("{} point-to-multipoint", iface.name));
+                    }
+                }
                 for &i in &p.passive {
                     if let Some(iface) = &s.interfaces[i as usize] {
                         rows.push(format!("Passive interface {}", iface.name));
                     }
                 }
                 rows.push(format!(
-                    "OSPF {} router ID {} area {} point-to-point, Hello 10s Dead 40s",
+                    "OSPF {} router ID {} area {} default point-to-point, Hello 10s Dead 40s",
                     p.number,
                     p.id.or(p.configured_id)
                         .map_or_else(|| "pending".into(), |i| i.to_string()),

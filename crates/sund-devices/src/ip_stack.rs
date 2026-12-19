@@ -1185,7 +1185,10 @@ impl IpStack {
         }
         // Limited broadcast is delivered to local UDP services (DHCP) on
         // every host/router. Helpers originate a separate routed DHCP datagram.
-        if pkt.dst == sund_packet::ospf::GROUP {
+        if pkt.dst == sund_packet::ospf::GROUP
+            || (pkt.protocol == Ipv4Protocol::Other(89)
+                && self.interface(port).and_then(|i| i.ip) == Some(pkt.dst))
+        {
             if pkt.protocol == Ipv4Protocol::Other(89) {
                 self.ospf_receive(ctx, port, &pkt);
             }

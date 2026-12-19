@@ -169,3 +169,60 @@ fn passive_lan_stays_advertised_and_transit_recovers() {
         );
     }
 }
+
+#[test]
+fn shared_transit_independent_adjacencies_and_recovery() {
+    let mut s = Studio::open(
+        "multipoint.sund",
+        include_bytes!("../../../labs/multipoint.sund"),
+    )
+    .unwrap()
+    .0;
+    for i in 0..3 {
+        let router = format!("R{i}");
+        for c in [
+            "enable",
+            "conf t",
+            "router ospf 1",
+            "network 0.0.0.0 255.255.255.255 area 0",
+            "exit",
+            if i == 0 { "int gi0/1" } else { "int gi0/0" },
+            "ip ospf network point-to-multipoint",
+            "end",
+        ] {
+            cmd(&mut s, &router, c);
+        }
+    }
+    let bytes = s.doc.to_sbf().unwrap();
+    let mut s = Studio::open("shared.sbf", &bytes).unwrap().0;
+    run(&mut s, 15);
+    for r in ["R0", "R1", "R2"] {
+        let table = cmd(&mut s, r, "show ip ospf neighbor");
+        assert_eq!(table.matches("Full").count(), 2, "{r} {table}");
+    }
+    let routes = cmd(&mut s, "R0", "show ip route");
+    assert!(routes.contains("192.0.2.3/32 [110/1]"), "{routes}");
+    let report = s.grade().unwrap();
+    assert!(report.contains("Score 10/10"), "{report}");
+    s.net.disconnect(NodeId(1), 0).unwrap();
+    run(&mut s, 45);
+    let routes = cmd(&mut s, "R0", "show ip route");
+    assert!(!routes.contains("10.3.0.0/24"), "{routes}");
+    assert!(routes.contains("via 192.0.2.3"), "{routes}");
+    assert!(cmd(&mut s, "PC0", "ping 10.2.0.10").contains("Received = 4"));
+    s.net
+        .connect(
+            (NodeId(1), 0),
+            (NodeId(5), 1),
+            sund_sim::LinkConfig::ethernet(100000000),
+        )
+        .unwrap();
+    run(&mut s, 20);
+    assert_eq!(
+        cmd(&mut s, "R0", "show ip ospf neighbor")
+            .matches("Full")
+            .count(),
+        2
+    );
+    assert!(cmd(&mut s, "R0", "show ip route").contains("via 192.0.2.2"));
+}
