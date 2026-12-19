@@ -161,6 +161,12 @@ address with `show ipv6 interface brief`, inspect the learned default route
 with `show ipv6 route` and repeat the ping. Saving preserves the automatic
 configuration request. Reopening schedules fresh discovery.
 
+To reproduce a conflict, copy the generated address with its /64 prefix.
+On R0, configure that address on Gi0/0 with `ipv6 address ADDRESS/64`.
+Repeat `ipconfig /auto6` on PC0. Verify the duplicate warning and the
+absence of a default route. Restore `ipv6 address 2001:db8:1::1/64` on
+R0 and repeat `ipconfig /auto6`. The ping to PC1 should succeed again.
+
 Run `cargo test -p sund-app --test svi --test ipv6` for the automated versions.
 
 ### [OSPF branch](ospf.sund)

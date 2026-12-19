@@ -203,3 +203,12 @@ Each adjacency tracks DD sequence, requests and retransmissions. A virtual
 one-second timer drives neighbor expiry, retries and flooding. SPF results
 compete with connected, static and RIP routes in the forwarding lookup.
 The activity grader queries that same lookup for protocol and next hop.
+
+### SLAAC address ownership
+
+The shared IPv6 stack keeps the tentative global address, router and MAC
+outside the forwarding tables. A virtual one-second timer commits the
+candidate only if its lease identifier still matches. A duplicate probe,
+an owner advertisement or manual configuration cancels that assignment.
+The file stores the automatic configuration request. Reopening repeats
+router discovery and checks the address on the current link.

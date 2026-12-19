@@ -254,11 +254,18 @@ learned entries are usable for 30 virtual seconds. Echo probes correlate
 addresses, identifier, sequence and payload and time out after four seconds.
 
 Automatic PC addressing uses router solicitations and solicited advertisements
-on /64 Ethernet LANs. The PC forms a modified EUI-64 address, learns the
-link-local router and refreshes by solicitation. The simulated router sends
+on /64 Ethernet LANs. The PC forms a modified EUI-64 address and runs
+[duplicate address detection](https://www.rfc-editor.org/rfc/rfc4862.html#section-5.4)
+before installing the global address or default route. One optionless
+Neighbor Solicitation from :: targets the solicited-node multicast group.
+During the next virtual second a competing probe or an owner's all-nodes
+advertisement rejects the candidate. An assigned owner replies without
+learning the unspecified source. A conflict requires a fresh request.
+An unchanged lease refresh skips the probe. Packet loss can hide conflicts. The simulated router sends
 180-second router and valid lifetimes and a 120-second preferred lifetime.
 The client renews after 60 seconds. This subset expects the simulator's
-source link-layer and prefix option layout and one router. It omits DAD,
+source link-layer and prefix option layout and one router. It omits
+duplicate detection for manual and link-local addresses,
 full neighbor unreachability detection, unsolicited periodic advertisements,
 extension headers, fragmentation, DHCPv6 and dynamic IPv6 routing.
 

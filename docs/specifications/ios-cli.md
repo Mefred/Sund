@@ -215,6 +215,10 @@ PCs accept `ipconfig /ipv6 ADDRESS/LEN`, `ipconfig /gw6 ADDRESS` and
 `ipconfig /auto6`. Both support `ping ADDRESS`, `show ipv6 interface brief`,
 `show ipv6 route` and `show ipv6 neighbors`.
 
+For an automatic address, `show ipv6 interface brief` reports tentative
+or duplicate status until the address is usable. After resolving a conflict,
+retry `ipconfig /auto6`.
+
 ### OSPFv2
 
 On routers and multilayer switches use `router ospf N`, then

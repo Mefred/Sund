@@ -35,7 +35,7 @@ differences are validated by controlled observation where possible (see
 | Router-on-a-stick | 🔶 | IPv4, ARP, tagged and native Ethernet subinterfaces. No QinQ |
 | Port security | 🔶 | Dynamic access port MAC limit, restrict and shutdown, administrative recovery. No sticky MACs |
 | ICMP echo/unreachable/TTL-exceeded | ✅ | correct quoting |
-| IPv6 / ND | 🔶 | PC and router echo, NDP, manual addresses, static routes and solicited SLAAC. No DHCPv6, DAD, OSPFv3 or IPv6 SVIs |
+| IPv6 / ND | 🔶 | PC and router echo, NDP, manual addresses, static routes and solicited SLAAC with global address duplicate detection. No manual or link-local DAD, DHCPv6, OSPFv3 or IPv6 SVIs |
 | TCP/UDP stacks | 🔶 | TCP unimplemented; UDP decode/checksum and service dispatch done |
 | DHCP / DNS | 🔶 | DHCPv4 DORA + server pool, DNS `A`/NXDOMAIN on routers/hosts; one DHCP helper per ingress, VLAN snooping with trusted ports, positive DNS cache. No automatic renewal |
 | RIPv2 | 🔶 | Multicast responses, poison reverse, timeout and triggered updates. No ECMP or authentication |

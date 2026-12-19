@@ -4,8 +4,8 @@
 
 1. Test mixed spanning-tree boundaries, add routed port-channels,
    standby member priorities and long LACP timers.
-2. Build on the shared VLAN and routing tests with OSPF broadcast adjacencies, duplicate address
-   detection, DHCPv6 and dual-stack SVIs. Exercise faults and recovery.
+2. Build on the shared VLAN and routing tests with OSPF broadcast adjacencies,
+   manual and link-local address conflict checks, DHCPv6 and dual-stack SVIs. Exercise faults and recovery.
 3. Extend activity authoring to desktop, add revisioned initial states and
    student restrictions, and design an optional independent grader.
 4. Grow the clean-room import corpus and measure heterogeneous SBF projects,
