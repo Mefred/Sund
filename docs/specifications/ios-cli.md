@@ -251,3 +251,9 @@ partner system, physical port number, group key, advertisement age and
 synchronization state. A silent link ages out after three virtual seconds.
 The spanning-tree, trunk, VLAN and MAC tables use the logical Po name
 while the member summary continues to list physical ports.
+
+On an LACP port-channel, `port-channel min-links 2` suspends local
+forwarding when fewer than two members synchronize. Negotiation continues
+so the bundle can recover. `no port-channel min-links` restores the default
+of one. The threshold takes effect on the next selection tick and persists
+in the saved configuration.

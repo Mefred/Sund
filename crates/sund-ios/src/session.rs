@@ -120,6 +120,8 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
             !matches!(
                 h,
                 EXIT | END
+                    | MIN_LINKS
+                    | NO_MIN_LINKS
                     | IF_SHUTDOWN
                     | IF_NO_SHUTDOWN
                     | TREE_COST
@@ -674,7 +676,10 @@ impl CliSession {
                 | TREE_COST
                 | NO_TREE_COST
         ) || (matches!(self.mode, Mode::Channel(_))
-            && matches!(handler, IF_SHUTDOWN | IF_NO_SHUTDOWN))
+            && matches!(
+                handler,
+                IF_SHUTDOWN | IF_NO_SHUTDOWN | MIN_LINKS | NO_MIN_LINKS
+            ))
         {
             if let Some(Err(e)) = with_switch(host, |s| {
                 crate::channel::configure(&mut s.kernel, self.mode, handler, args)
@@ -861,6 +866,11 @@ impl CliSession {
                     k.channels
                         .disabled
                         .retain(|g| k.channels.config.values().any(|(key, _)| key == g));
+                    k.channels.minimum.retain(|g, _| {
+                        k.channels.config.values().any(|(key, m)| {
+                            key == g && matches!(m, ChannelMode::Active | ChannelMode::Passive)
+                        })
+                    });
                     k.channels.invalidate(i);
                     k.tree.invalidate(i);
                     k.topology_change();

@@ -346,6 +346,7 @@ const fs = require("node:fs");
     for (const c of [
       "conf t",
       "interface port-channel 1",
+      "port-channel min-links 2",
       "spanning-tree cost 7",
       "end",
       "show interfaces Po1",

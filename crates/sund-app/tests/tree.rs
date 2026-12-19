@@ -686,3 +686,41 @@ fn show_channel_neighbor_and_bridge_tables_follow_member_loss() {
         }
     }
 }
+
+#[test]
+fn minimum_links_suspends_data_but_keeps_lacp_alive() {
+    let mut s = negotiated_pair("active", "passive");
+    for line in [
+        "enable",
+        "conf t",
+        "int Po1",
+        "port-channel min-links 2",
+        "end",
+    ] {
+        cmd(&mut s, "SW0", line);
+    }
+    let mut s = Studio::open("minimum.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "SW0", "show interfaces Po1").contains("minimum links 2"));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    for line in ["enable", "conf t", "int fa0/2", "shutdown", "end"] {
+        cmd(&mut s, "SW0", line);
+    }
+    run(&mut s, 10);
+    assert!(cmd(&mut s, "SW0", "show interfaces Po1").contains("Port-channel1 is down"));
+    assert!(cmd(&mut s, "SW0", "show lacp neighbor").contains("consistent"));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(100% loss)"));
+    for line in ["conf t", "int fa0/2", "no shut", "end"] {
+        cmd(&mut s, "SW0", line);
+    }
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+    for line in ["conf t", "int Po1", "no port-channel min-links", "end"] {
+        cmd(&mut s, "SW0", line);
+    }
+    s.net.disconnect(NodeId(0), 1).unwrap();
+    run(&mut s, 12);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
+}

@@ -3,7 +3,7 @@
 ## Next lab priorities
 
 1. Test mixed spanning-tree boundaries, add routed port-channels,
-   minimum active member limits and standby member priorities.
+   standby member priorities and long LACP timers.
 2. Build on the shared VLAN and routing tests with OSPF database synchronization, duplicate address
    detection, DHCPv6 and dual-stack SVIs. Exercise faults and recovery.
 3. Extend activity authoring to desktop, add revisioned initial states and

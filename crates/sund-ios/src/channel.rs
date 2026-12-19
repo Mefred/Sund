@@ -17,6 +17,7 @@ pub fn detail(k: &SwitchKernel, g: u16) -> Option<String> {
         .iter()
         .filter(|&&i| k.channels.logical(i).is_some())
         .count();
+    let minimum = k.channels.minimum.get(&g).copied().unwrap_or(1);
     let state = if k.channels.disabled.contains(&g) {
         "administratively down"
     } else if active == 0 {
@@ -37,7 +38,7 @@ pub fn detail(k: &SwitchKernel, g: u16) -> Option<String> {
         ),
     };
     Some(format!(
-        "Port-channel{g} is {state}, {active}/{} bundled, {vlan}, members: {names}",
+        "Port-channel{g} is {state}, {active}/{} bundled, {vlan}, members: {names}, minimum links {minimum}",
         members.len()
     ))
 }
@@ -48,6 +49,29 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
             let members = k.channels.members(g);
             if members.is_empty() {
                 return Err("Unknown port-channel".into());
+            }
+            if matches!(h, MIN_LINKS | NO_MIN_LINKS) {
+                use sund_devices::lacp::Mode::{Active, Passive};
+                if !matches!(k.channels.config[&members[0]].1, Active | Passive) {
+                    return Err("Minimum links requires LACP".into());
+                }
+                let n = if h == NO_MIN_LINKS {
+                    1
+                } else {
+                    args.last()
+                        .unwrap()
+                        .as_str()
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|&n| n > 0 && usize::from(n) <= k.ports.len())
+                        .ok_or("Expected a positive minimum within the switch port count")?
+                };
+                if n == 1 {
+                    k.channels.minimum.remove(&g);
+                } else {
+                    k.channels.minimum.insert(g, n);
+                }
+                return Ok(());
             }
             if matches!(h, IF_SHUTDOWN | IF_NO_SHUTDOWN) {
                 let changed = if h == IF_SHUTDOWN {

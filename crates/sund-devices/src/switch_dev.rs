@@ -154,6 +154,13 @@ impl Switch {
                 "exit".into(),
             ]);
         }
+        for (g, n) in &self.kernel.channels.minimum {
+            lines.extend([
+                format!("interface Port-channel{g}"),
+                format!(" port-channel min-links {n}"),
+                "exit".into(),
+            ]);
+        }
         for g in &self.kernel.channels.disabled {
             lines.extend([
                 format!("interface Port-channel{g}"),

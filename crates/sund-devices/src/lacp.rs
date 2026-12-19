@@ -89,6 +89,7 @@ impl Mode {
 
 #[derive(Clone, Debug, Default)]
 pub struct Channels {
+    pub minimum: BTreeMap<u16, u16>,
     pub disabled: std::collections::BTreeSet<u16>,
     pub config: BTreeMap<u16, (u16, Mode)>,
     received: BTreeMap<u16, (Actor, Actor, Duration)>,
@@ -160,9 +161,21 @@ impl Channels {
         let n = members.clone().count();
         members.map(|(&j, _)| j).nth(hash % n.max(1)).unwrap_or(i)
     }
+    fn enforce_minimum(
+        config: &BTreeMap<u16, (u16, Mode)>,
+        minimum: &BTreeMap<u16, u16>,
+        selected: &mut BTreeMap<u16, u16>,
+    ) {
+        for (&group, &n) in minimum {
+            if selected.keys().filter(|i| config[i].0 == group).count() < usize::from(n) {
+                selected.retain(|i, _| config[i].0 != group);
+            }
+        }
+    }
     pub fn invalidate(&mut self, i: u16) {
         self.received.remove(&i);
         self.selected.retain(|&k, l| k != i && *l != i);
+        Self::enforce_minimum(&self.config, &self.minimum, &mut self.selected);
     }
     pub fn receive(&mut self, i: u16, f: &Frame, now: Duration) {
         let Some(&(key, mode)) = self.config.get(&i) else {
@@ -202,6 +215,7 @@ impl Channels {
         });
         let mut groups = BTreeMap::new();
         let mut next = BTreeMap::new();
+        let mut advertisements = Vec::new();
         let mut collecting = BTreeMap::new();
         for (&i, &(key, mode)) in &self.config {
             let p = &ports[i as usize];
@@ -250,7 +264,6 @@ impl Channels {
                 {
                     actor.state |= 8;
                     if peer.state & 8 != 0 {
-                        actor.state |= 48;
                         // The first candidate may still be waiting for synchronization.
                         next.insert(i, *collecting.entry(key).or_insert(i));
                     }
@@ -269,6 +282,16 @@ impl Channels {
                 );
                 continue;
             }
+            advertisements.push((i, actor, peer));
+        }
+        // Keep synchronization alive below the threshold, but do not
+        // advertise collecting or distributing on a suspended bundle.
+        Self::enforce_minimum(&self.config, &self.minimum, &mut next);
+        for (i, mut actor, peer) in advertisements {
+            if next.contains_key(&i) {
+                actor.state |= 48;
+            }
+            let p = &ports[i as usize];
             let mut data = vec![0; 110];
             data[..2].copy_from_slice(&[1, 1]);
             actor.write(&mut data[2..], 1);

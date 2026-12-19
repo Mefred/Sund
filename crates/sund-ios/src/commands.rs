@@ -688,11 +688,22 @@ pub fn build_tables() -> ModeTables {
     );
     pc.add(&[L("exit")], "Close the console", EXIT);
 
+    let mut channel_config = iface.clone();
+    channel_config.add(
+        &[L("port-channel"), L("min-links"), P(ParamKind::Number)],
+        "Require synchronized LACP members before forwarding",
+        MIN_LINKS,
+    );
+    channel_config.add(
+        &[L("no"), L("port-channel"), L("min-links")],
+        "Allow one synchronized member",
+        NO_MIN_LINKS,
+    );
     ModeTables {
         user_exec: user,
         priv_exec: priv_,
         global_config: global,
-        channel_config: iface.clone(),
+        channel_config,
         interface_config: iface,
         ospf_config,
         rip_config: rip,
