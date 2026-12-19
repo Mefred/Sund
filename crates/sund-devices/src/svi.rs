@@ -60,6 +60,7 @@ impl Svis {
             }
             lines.push("exit".into());
         }
+        self.stack.passive_config(lines);
         self.stack.static_config(lines);
     }
 }

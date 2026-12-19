@@ -3,7 +3,7 @@
 use crate::{IpStack, Route, RouteKind};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap},
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
     net::Ipv4Addr as Ip,
     time::Duration,
 };
@@ -41,6 +41,7 @@ pub struct Process {
     pub configured_id: Option<Ip>,
     pub id: Option<Ip>,
     pub networks: BTreeMap<Prefix, u32>,
+    pub passive: BTreeSet<u16>,
     pub costs: BTreeMap<u16, u16>,
     pub neighbors: BTreeMap<u16, Neighbor>,
     db: BTreeMap<Ip, Entry>,
@@ -112,7 +113,8 @@ impl Process {
         self.dirty = true;
     }
     fn receive(&mut self, s: &mut IpStack, c: &mut NetCtx, i: u16, ip: &Ipv4Packet) {
-        if !self.active(s, i)
+        if self.passive.contains(&i)
+            || !self.active(s, i)
             || ip.ttl != 1
             || ip.fragment_offset != 0
             || ip.more_fragments
@@ -269,7 +271,8 @@ impl Process {
             return;
         }
         self.neighbors.retain(|&i, n| {
-            let up = ports.contains(&i)
+            let up = !self.passive.contains(&i)
+                && ports.contains(&i)
                 && now.saturating_sub(n.seen) < 40
                 && s.interface(i).is_some_and(|p| p.on_subnet(n.address));
             if !up {
@@ -282,7 +285,8 @@ impl Process {
             }
             up
         });
-        self.hello.retain(|i, _| ports.contains(i));
+        self.hello
+            .retain(|i, _| ports.contains(i) && !self.passive.contains(i));
         let mut links = vec![];
         for i in ports {
             let iface = s.interface(i).unwrap();
@@ -295,6 +299,9 @@ impl Process {
                 mask,
                 cost,
             });
+            if self.passive.contains(&i) {
+                continue;
+            }
             if let Some(n) = self.neighbors.get(&i).filter(|n| n.two_way) {
                 links.push(Link::Peer {
                     router: n.id,
@@ -443,6 +450,18 @@ impl IpStack {
             }
             for ((net, wild), area) in &p.networks {
                 lines.push(format!(" network {net} {wild} area {area}"));
+            }
+            lines.push("exit".into());
+        }
+    }
+    // Replay after interface creation, including SVIs and subinterfaces.
+    pub(crate) fn passive_config(&self, lines: &mut Vec<String>) {
+        if let Some(p) = self.ospf.as_ref().filter(|p| !p.passive.is_empty()) {
+            lines.push(format!("router ospf {}", p.number));
+            for &i in &p.passive {
+                if let Some(iface) = self.interface(i) {
+                    lines.push(format!(" passive-interface {}", iface.name));
+                }
             }
             lines.push("exit".into());
         }

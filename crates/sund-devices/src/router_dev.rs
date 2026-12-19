@@ -180,6 +180,7 @@ impl Router {
                 lines.push(format!("ip host {name} {address}"));
             }
         }
+        self.stack.passive_config(&mut lines);
         lines
     }
 

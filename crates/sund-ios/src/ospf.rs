@@ -1,7 +1,7 @@
 //! IOS configuration for Sund's single-area OSPFv2 process.
 use crate::{
     Arg, CliHost, Mode, Node,
-    ParamKind::{Ipv4, Number},
+    ParamKind::{Interface, Ipv4, Number},
     Token::{Lit as L, Param as P},
     commands::with_routing_stack,
     handlers::{END, EXIT},
@@ -19,6 +19,8 @@ pub const RESET: u16 = 286;
 const NEIGHBORS: u16 = 287;
 const DATABASE: u16 = 288;
 pub const SHOW: u16 = 289;
+const PASSIVE: u16 = 290;
+pub const ACTIVE: u16 = 291;
 pub fn register(global: &mut Node) -> Node {
     global.add(
         &[L("router"), L("ospf"), P(Number)],
@@ -31,6 +33,16 @@ pub fn register(global: &mut Node) -> Node {
         STOP,
     );
     let mut n = Node::default();
+    n.add(
+        &[L("passive-interface"), P(Interface)],
+        "Advertise prefix without OSPF neighbors",
+        PASSIVE,
+    );
+    n.add(
+        &[L("no"), L("passive-interface"), P(Interface)],
+        "Resume OSPF neighbor discovery",
+        ACTIVE,
+    );
     n.add(&[L("router-id"), P(Ipv4)], "Set unique OSPF router ID", ID);
     n.add(
         &[L("network"), P(Ipv4), P(Ipv4), L("area"), P(Number)],
@@ -123,8 +135,19 @@ pub fn execute(
     let now = host.network().now().as_duration().as_secs();
     let rows = with_routing_stack(host, |s| -> Result<Vec<String>, &'static str> {
         let mut rows = vec![];
+        let port = matches!(h, PASSIVE | ACTIVE)
+            .then(|| s.logical_port(last))
+            .flatten();
         let p = s.ospf.as_mut().ok_or("OSPF is not configured")?;
         match h {
+            PASSIVE | ACTIVE => {
+                let i = port.ok_or("Unknown routed interface")?;
+                if h == PASSIVE {
+                    p.passive.insert(i);
+                } else {
+                    p.passive.remove(&i);
+                }
+            }
             STOP => {
                 if p.number != number()? {
                     return Err("Process ID does not match");
@@ -189,6 +212,11 @@ pub fn execute(
                 }
             }
             SHOW => {
+                for &i in &p.passive {
+                    if let Some(iface) = &s.interfaces[i as usize] {
+                        rows.push(format!("Passive interface {}", iface.name));
+                    }
+                }
                 rows.push(format!(
                     "OSPF {} router ID {} area {} point-to-point, Hello 10s Dead 40s",
                     p.number,

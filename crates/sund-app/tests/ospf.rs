@@ -139,3 +139,33 @@ fn acl_blocks_hellos_and_static_does_not_earn_protocol_credit() {
     let r = s.grade().unwrap();
     assert!(r.contains("Score 4/10"), "{r}");
 }
+
+#[test]
+fn passive_lan_stays_advertised_and_transit_recovers() {
+    let mut s = configured();
+    for line in ["conf t", "router ospf 1", "passive-interface Gi0/0", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    let mut s = Studio::open("lab.sbf", &s.doc.to_sbf().unwrap()).unwrap().0;
+    cmd(&mut s, "R0", "enable");
+    assert!(cmd(&mut s, "R0", "show ip ospf").contains("Passive interface GigabitEthernet0/0"));
+    run(&mut s, 12);
+    assert!(s.grade().unwrap().contains("Score 10/10"));
+    for (command, up) in [
+        ("passive-interface Gi0/1", false),
+        ("no passive-interface Gi0/1", true),
+    ] {
+        for line in ["conf t", "router ospf 1", command, "end"] {
+            cmd(&mut s, "R0", line);
+        }
+        run(&mut s, 50);
+        assert_eq!(
+            cmd(&mut s, "R0", "show ip ospf neighbor").contains("2-Way"),
+            up
+        );
+        assert_eq!(
+            cmd(&mut s, "R0", "show ip route").contains("O    10.2.0.0/24"),
+            up
+        );
+    }
+}

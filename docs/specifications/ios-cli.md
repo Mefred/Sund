@@ -225,3 +225,8 @@ interface. Reset with `no ip ospf cost`. Inspect the process with
 `show ip ospf`, `show ip ospf neighbor` and `show ip ospf database`.
 Installed O routes have administrative distance 110. Extended ACLs
 accept `ospf` for IPv4 protocol 89.
+
+In OSPF router configuration, `passive-interface Gi0/0` keeps the selected
+prefix advertised while suppressing Hellos and neighbor formation.
+Use `show ip ospf` to list passive interfaces and
+`no passive-interface Gi0/0` to resume discovery.
