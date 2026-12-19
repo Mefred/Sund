@@ -852,6 +852,15 @@ pub(crate) fn start_tx(
                     if let Some(packet) = sund_packet::ospf::Packet::decode(&ip.payload) {
                         let action = match packet.message {
                             sund_packet::ospf::Message::Hello { .. } => "Hello".to_string(),
+                            sund_packet::ospf::Message::Description(d) => format!(
+                                "Database Description seq {} flags {:03b} headers {}",
+                                d.sequence,
+                                d.flags,
+                                d.headers.len()
+                            ),
+                            sund_packet::ospf::Message::Request(ids) => {
+                                format!("LS Request {ids:?}")
+                            }
                             sund_packet::ospf::Message::Ack(_) => "LS Ack".to_string(),
                             sund_packet::ospf::Message::Update(l) => {
                                 format!("LS Update {} seq {:08x}", l.origin, l.sequence)

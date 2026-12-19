@@ -18,7 +18,40 @@ pub struct Lsa {
     pub links: Vec<Link>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Description {
+    pub sequence: u32,
+    pub flags: u8,
+    pub headers: Vec<[u8; 20]>,
+}
+pub const PAGE: usize = 72;
+pub const INIT: u8 = 4;
+pub const MORE: u8 = 2;
+pub const MASTER: u8 = 1;
+fn valid_id(id: Ip) -> bool {
+    !id.is_unspecified() && !id.is_multicast() && !id.is_broadcast()
+}
+impl Description {
+    fn valid(&self) -> bool {
+        self.flags <= 7
+            && (self.flags & INIT == 0 || (self.flags == 7 && self.headers.is_empty()))
+            && self.headers.len() <= PAGE
+            && self.headers.iter().all(|h| {
+                let n = usize::from(short(&h[18..]));
+                h[2..4] == [2, 1]
+                    && h[4..8] == h[8..12]
+                    && valid_id(ip(&h[8..]))
+                    && short(h) <= 3600
+                    && short(&h[16..]) != 0
+                    && h[12..16] != i32::MIN.to_be_bytes()
+                    && (24..=24 + 12 * MAX_LINKS).contains(&n)
+                    && n % 12 == 0
+            })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
+    Description(Description),
+    Request(Vec<Ip>),
     Hello { mask: Ip, seen: Option<Ip> },
     Update(Lsa),
     Ack([u8; 20]),
@@ -151,6 +184,29 @@ impl Packet {
                     b.extend(peer.octets());
                 }
             }
+            Message::Description(d) => {
+                if !d.valid() {
+                    return None;
+                }
+                b[1] = 2;
+                b.extend(1500u16.to_be_bytes());
+                b.extend([2, d.flags]);
+                b.extend(d.sequence.to_be_bytes());
+                for h in &d.headers {
+                    b.extend(h);
+                }
+            }
+            Message::Request(ids) => {
+                if ids.is_empty() || ids.len() > 121 || !ids.iter().copied().all(valid_id) {
+                    return None;
+                }
+                b[1] = 3;
+                for id in ids {
+                    b.extend(1u32.to_be_bytes());
+                    b.extend(id.octets());
+                    b.extend(id.octets());
+                }
+            }
             Message::Update(lsa) => {
                 b[1] = 4;
                 b.extend(1u32.to_be_bytes());
@@ -191,6 +247,35 @@ impl Packet {
                     mask: ip(&b[24..]),
                     seen: (b.len() == 48).then(|| ip(&b[44..])),
                 }
+            }
+            2 if b.len() >= 32
+                && (b.len() - 32) % 20 == 0
+                && short(&b[24..]) <= 1500
+                && b[26] == 2 =>
+            {
+                let d = Description {
+                    sequence: u32::from_be_bytes(b[28..32].try_into().ok()?),
+                    flags: b[27],
+                    headers: b[32..]
+                        .chunks_exact(20)
+                        .map(|h| h.try_into().unwrap())
+                        .collect(),
+                };
+                if !d.valid() {
+                    return None;
+                }
+                Message::Description(d)
+            }
+            3 if b.len() > 24 && (b.len() - 24) % 12 == 0 => {
+                let mut ids = Vec::new();
+                for r in b[24..].chunks_exact(12) {
+                    let id = ip(&r[4..]);
+                    if r[..4] != 1u32.to_be_bytes() || r[4..8] != r[8..12] || !valid_id(id) {
+                        return None;
+                    }
+                    ids.push(id);
+                }
+                Message::Request(ids)
             }
             4 if b.get(24..28)? == [0, 0, 0, 1] => Message::Update(Lsa::decode(&b[28..])?),
             5 if b.len() == 44 => Message::Ack(b[24..].try_into().ok()?),
@@ -239,11 +324,41 @@ mod tests {
         assert!(lsa.encode().is_none());
         lsa.links.clear();
         for message in [
+            Message::Request(vec![]),
+            Message::Request(vec![router; 122]),
+            Message::Description(Description {
+                sequence: 0,
+                flags: 7,
+                headers: vec![lsa.header().unwrap()],
+            }),
+            Message::Description(Description {
+                sequence: 0,
+                flags: 0,
+                headers: vec![lsa.header().unwrap(); PAGE + 1],
+            }),
+        ] {
+            assert!(
+                Packet {
+                    router,
+                    area: 0,
+                    message
+                }
+                .encode()
+                .is_none()
+            );
+        }
+        for message in [
             Message::Hello { mask, seen: None },
             Message::Hello {
                 mask,
                 seen: Some(router),
             },
+            Message::Description(Description {
+                sequence: 31,
+                flags: MASTER | MORE,
+                headers: vec![lsa.header().unwrap(); PAGE],
+            }),
+            Message::Request(vec![router; 121]),
             Message::Ack(lsa.header().unwrap()),
         ] {
             let p = Packet {
