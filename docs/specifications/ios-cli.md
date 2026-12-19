@@ -232,6 +232,12 @@ retransmission queue. Both should drain after convergence.
 Installed O routes have administrative distance 110. Extended ACLs
 accept `ospf` for IPv4 protocol 89.
 
+After enabling the process, use interface command
+`ip ospf network point-to-multipoint` for a shared subnet.
+`ip ospf network point-to-point` or `no ip ospf network` restores the default.
+A mode change restarts neighbor discovery on that interface.
+`show ip ospf` lists multipoint interfaces.
+
 In OSPF router configuration, `passive-interface Gi0/0` keeps the selected
 prefix advertised while suppressing Hellos and neighbor formation.
 Use `show ip ospf` to list passive interfaces and

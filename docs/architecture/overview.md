@@ -199,7 +199,9 @@ runs on a fork so acquired neighbor state cannot change the live lab.
 
 The packet crate encodes and validates OSPFv2 messages and Router-LSAs.
 The routed IP stack owns process state on routers and multilayer switches.
-Each adjacency tracks DD sequence, requests and retransmissions. A virtual
+The process keys adjacencies by logical interface and source IPv4 address.
+Each adjacency tracks DD sequence, requests and retransmissions. Flooding
+excludes only the source peer so updates can reach peers on the same port. A virtual
 one-second timer drives neighbor expiry, retries and flooding. SPF results
 compete with connected, static and RIP routes in the forwarding lookup.
 The activity grader queries that same lookup for protocol and next hop.

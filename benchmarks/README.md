@@ -154,3 +154,12 @@ excluding loading and the subsequent four successful ICMP probes.
 JSON used 3322 bytes and SBF used 389. Before compression the 736 bytes
 comprised 17 header, 4 devices, 13 positions, 404 configuration, 15 links
 and 283 activity bytes.
+
+### OSPF shared transit
+
+The same convergence example opens the solved six-node multipoint lab
+21 times. Both LAN routes were available after 373 events and four virtual
+seconds in every run. Median elapsed time to that point was 633.835 µs.
+Each run then verified four ping replies. JSON occupied 4,075 bytes and
+SBF occupied 407 bytes. The 791 uncompressed bytes comprised 25 header,
+6 devices, 18 positions, 446 configuration, 24 links and 272 activity bytes.

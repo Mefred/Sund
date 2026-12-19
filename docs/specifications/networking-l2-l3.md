@@ -271,8 +271,12 @@ extension headers, fragmentation, DHCPv6 relay and dynamic IPv6 routing.
 
 ### Single-area OSPFv2
 
-Sund implements a point-to-point subset of [RFC 2328](https://www.rfc-editor.org/rfc/rfc2328.html).
-Use one peer per transit interface and one numeric area per process.
+Sund implements a single-area subset of [RFC 2328](https://www.rfc-editor.org/rfc/rfc2328.html).
+Interfaces default to point-to-point with a single peer. In explicit
+point-to-multipoint mode, each Hello lists all known peers on that port.
+Subsequent exchanges use unicast over ARP. Each Full peer contributes a
+separate link and the local transit address contributes a zero-cost /32 stub.
+Configure the same mode on every router sharing the transit subnet.
 IPv4 protocol 89 carries multicast Hellos, Database Descriptions, Link
 State Requests, single Router-LSA updates and acknowledgments. Hello and dead intervals are 10 and
 40 virtual seconds. After bidirectional Hellos, the higher router ID
@@ -283,7 +287,7 @@ The responder repeats its last answer when a duplicate poll arrives.
 An exchange with no progress for 40 seconds restarts neighbor discovery. Retransmission uses five seconds, refresh uses 1800
 seconds and expiry uses 3600 seconds. SPF requires reciprocal links
 and selects a single path. The database limit is 512 routers and the
-process supports up to 59 active interfaces.
+process supports up to 59 active interfaces and 59 total neighbors.
 
 Authentication, other LSA types, variable MTU negotiation,
 DR/BDR election, multiple areas and ECMP remain unsupported.

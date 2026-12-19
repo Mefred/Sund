@@ -253,3 +253,30 @@ for 10/10. The second check scores reachability of the alias. Inspect ARP
 and NAT events to see R0 answer for the alias and translate the destination.
 Use `clear ip nat translation *` to remove dynamic sessions while keeping
 the static mapping. Save as SBF and reopen to repeat with empty session tables.
+
+### [OSPF shared transit](multipoint.sund)
+
+R0, R1 and R2 share a single switched subnet. On each router, enter the
+commands below. Select Gi0/1 on R0 and Gi0/0 on R1 and R2.
+
+```text
+enable
+configure terminal
+router ospf 1
+ network 0.0.0.0 255.255.255.255 area 0
+ exit
+interface Gi0/1
+ ip ospf network point-to-multipoint
+ end
+show ip ospf neighbor detail
+show ip route
+```
+
+Advance simulation time until both neighbors reach Full on each router.
+On R0, check for 10.2.0.0/24 via 192.0.2.3 and 10.3.0.0/24 via 192.0.2.2.
+Each OSPF route earns three points. Pinging 10.2.0.10 from PC0 earns four.
+
+Disconnect R1 from SW0 and advance 45 seconds. R0 should lose the route
+to 10.3.0.0/24 while PC0 can still ping PC1. Reconnect R1 and watch its
+adjacency and route return. Try removing multipoint mode on R0 to see
+the single-peer limit and restore it before grading again.
