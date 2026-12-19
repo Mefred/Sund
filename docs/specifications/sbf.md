@@ -77,6 +77,7 @@ and compressor version. Readers reject unknown versions and trailing data.
 | 10 DNS A answer | Domain string, IPv4 answer |
 | 11 IPv6 echo | 16 network-order address octets, requiring four successful probes |
 | 12 installed OSPF route | IPv4 destination and IPv4 gateway, four network-order bytes each. The winning route must be learned by OSPF |
+| 13 EtherChannel | Group varint (1–4096), mode byte (0 active, 1 passive, 2 on, 3 auto, 4 desirable), positive minimum bundled member count as varint |
 
 Multilayer profiles use existing switch profile records with IDs 16–18.
 IPv6 commands use the configuration string path. A PC requesting SLAAC

@@ -13,5 +13,5 @@
   {"a":{"node":"PC0","port":"Fa0"},"b":{"node":"SW0","port":"Fa0/3"}},
   {"a":{"node":"PC1","port":"Fa0"},"b":{"node":"SW1","port":"Fa0/3"}}
  ],
- "activity":{"instructions":"Bundle Fa0/1 and Fa0/2 on SW0 using active LACP. Inspect both ends with show etherchannel summary. Test ping with either uplink disconnected. The score checks connectivity only.","objectives":[{"title":"Reach PC1","points":10,"check":{"type":"connectivity","from":"PC0","to":"192.0.2.2","min_success_pct":100}}]}
+ "activity":{"instructions":"Bundle Fa0/1 and Fa0/2 on SW0 using active LACP. Inspect both ends with show etherchannel summary. Test ping with either uplink disconnected. Use group 1. Both active members must negotiate for full credit.","objectives":[{"title":"Bundle two active members","points":6,"check":{"type":"ether-channel","device":"SW0","group":1,"mode":"active","members":2}},{"title":"Reach PC1","points":4,"check":{"type":"connectivity","from":"PC0","to":"192.0.2.2","min_success_pct":100}}]}
 }

@@ -608,3 +608,20 @@ fn pagp_negotiation_matrix_and_one_sided_timeout() {
     run(&mut s, 12);
     assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
 }
+
+#[test]
+fn channel_grade_requires_operational_members_in_the_requested_mode() {
+    for (a, b, score) in [
+        ("desirable", "auto", 4),
+        ("active", "passive", 10),
+        ("passive", "passive", 0),
+    ] {
+        let mut s = negotiated_pair(a, b);
+        assert!(s.grade().unwrap().contains(&format!("Score {score}/10")));
+        if score == 10 {
+            s.net.disconnect(NodeId(0), 0).unwrap();
+            let result = s.grade().unwrap();
+            assert!(result.contains("Score 4/10"), "{result}");
+        }
+    }
+}

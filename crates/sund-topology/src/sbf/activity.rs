@@ -15,6 +15,23 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
         put(b, o.points.into());
         put(b, o.requires.map_or(0, |i| i as u64 + 1));
         match &o.check {
+            Task::EtherChannel {
+                device,
+                group,
+                mode,
+                members,
+            } => {
+                b.push(13);
+                string(b, device);
+                put(b, (*group).into());
+                b.push(
+                    sund_devices::lacp::Mode::ALL
+                        .iter()
+                        .position(|m| m.name() == mode)
+                        .ok_or("invalid channel mode")? as u8,
+                );
+                put(b, (*members).into());
+            }
             Task::OspfRoute {
                 device,
                 destination,
@@ -148,6 +165,16 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            13 => Task::EtherChannel {
+                device,
+                group: r.count(4096)? as u16,
+                mode: sund_devices::lacp::Mode::ALL
+                    .get(r.byte()? as usize)
+                    .ok_or("invalid channel mode")?
+                    .name()
+                    .into(),
+                members: r.count(65535)? as u16,
+            },
             12 => Task::OspfRoute {
                 device,
                 destination: r.ip()?,

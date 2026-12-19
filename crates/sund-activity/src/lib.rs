@@ -10,6 +10,12 @@ mod services;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Task {
+    EtherChannel {
+        device: String,
+        group: u16,
+        mode: String,
+        members: u16,
+    },
     OspfRoute {
         device: String,
         destination: Ipv4Addr,
@@ -127,6 +133,29 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                 from,
                 to,
             } => acl_probe(net, device, *list, from, *to),
+            Task::EtherChannel {
+                device,
+                group,
+                mode,
+                members,
+            } => {
+                let count = net
+                    .node_by_name(device)
+                    .and_then(|id| net.device_as::<sund_devices::Switch>(id))
+                    .map_or(0, |s| {
+                        let ch = &s.kernel.channels;
+                        ch.members(*group)
+                            .into_iter()
+                            .filter(|&i| ch.config[&i].1.name() == mode && ch.logical(i).is_some())
+                            .count()
+                    });
+                TaskResult {
+                    passed: count >= usize::from(*members),
+                    detail: format!(
+                        "{device} Po{group} {mode} · {count}/{members} required members bundled"
+                    ),
+                }
+            }
             Task::StpRoot { device } => {
                 let tree = net
                     .node_by_name(device)
@@ -440,6 +469,21 @@ impl Activity {
                 return Err("A prerequisite must be an earlier objective");
             }
             match &o.check {
+                Task::EtherChannel {
+                    group,
+                    mode,
+                    members,
+                    ..
+                } => {
+                    if !(1..=4096).contains(group)
+                        || *members == 0
+                        || sund_devices::lacp::Mode::named(mode).is_none()
+                    {
+                        return Err(
+                            "Expected a valid channel group, mode and positive member count",
+                        );
+                    }
+                }
                 Task::AclDeny { list, .. } => {
                     sund_devices::acl::extended(*list)?;
                 }

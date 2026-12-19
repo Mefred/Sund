@@ -57,6 +57,18 @@ pub enum Mode {
     Desirable,
 }
 impl Mode {
+    /// Stable SBF order. Append new modes without renumbering existing ones.
+    pub const ALL: [Self; 5] = [
+        Self::Active,
+        Self::Passive,
+        Self::On,
+        Self::Auto,
+        Self::Desirable,
+    ];
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Active => "active",

@@ -834,16 +834,10 @@ impl CliSession {
                     return;
                 }
                 use sund_devices::lacp::Mode as ChannelMode;
-                let mode = match args.get(3).map(|a| a.as_str()) {
-                    Some("active") => ChannelMode::Active,
-                    Some("auto") => ChannelMode::Auto,
-                    Some("desirable") => ChannelMode::Desirable,
-                    Some("passive") => ChannelMode::Passive,
-                    _ => ChannelMode::On,
-                };
+                let mode = args.get(3).and_then(|a| ChannelMode::named(a.as_str()));
                 if let Some(err) = with_switch(host, |s| {
                     let k = &mut s.kernel;
-                    if let Some(group) = key {
+                    if let (Some(group), Some(mode)) = (key, mode) {
                         for (&j, &(g, m)) in &k.channels.config {
                             if j == i || group != g {
                                 continue;

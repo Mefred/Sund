@@ -1,0 +1,17 @@
+{
+ "format":"sund","format_version":1,"name":"PAgP uplink",
+ "positions":{"SW0":[260,180],"SW1":[540,180],"PC0":[40,180],"PC1":[760,180]},
+ "nodes":[
+  {"name":"SW0","kind":"switch","config":["spanning-tree mode rstp"]},
+  {"name":"SW1","kind":"switch","config":["spanning-tree mode rstp","interface Fa0/1","channel-group 2 mode auto","exit","interface Fa0/2","channel-group 2 mode auto","exit"]},
+  {"name":"PC0","kind":"pc","config":["ipconfig /ip 192.0.2.1 255.255.255.0"]},
+  {"name":"PC1","kind":"pc","config":["ipconfig /ip 192.0.2.2 255.255.255.0"]}
+ ],
+ "links":[
+  {"a":{"node":"SW0","port":"Fa0/1"},"b":{"node":"SW1","port":"Fa0/2"}},
+  {"a":{"node":"SW0","port":"Fa0/2"},"b":{"node":"SW1","port":"Fa0/1"}},
+  {"a":{"node":"PC0","port":"Fa0"},"b":{"node":"SW0","port":"Fa0/3"}},
+  {"a":{"node":"PC1","port":"Fa0"},"b":{"node":"SW1","port":"Fa0/3"}}
+ ],
+ "activity":{"instructions":"Bundle Fa0/1 and Fa0/2 on SW0 using desirable PAgP. Inspect both ends with show etherchannel summary. Test ping with either uplink disconnected. Use group 1. Both desirable members must negotiate for full credit.","objectives":[{"title":"Bundle two desirable members","points":6,"check":{"type":"ether-channel","device":"SW0","group":1,"mode":"desirable","members":2}},{"title":"Reach PC1","points":4,"check":{"type":"connectivity","from":"PC0","to":"192.0.2.2","min_success_pct":100}}]}
+}

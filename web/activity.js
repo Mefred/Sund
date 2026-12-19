@@ -60,6 +60,13 @@ function activityPanel() {
       ["interface", "Interface"],
       ["maximum", "Secure maximum", 1],
     ],
+    "ether-channel": [
+      "Bundled members",
+      "switch",
+      ["group", "Channel group", 1],
+      ["mode", "Member mode", "active"],
+      ["members", "Minimum bundled members", 2],
+    ],
     "ospf-route": [
       "OSPF route",
       "router",
@@ -103,14 +110,23 @@ function activityPanel() {
       for (const [key, label, initial] of fields) {
         const box = document.createElement("label");
         box.textContent = label;
-        const el = document.createElement("input");
+        const el = document.createElement(key === "mode" ? "select" : "input");
+        if (key === "mode")
+          for (const mode of ["active", "passive", "on", "auto", "desirable"])
+            el.add(new Option(mode, mode));
         el.name = key;
         el.required = true;
         if (typeof initial === "number") {
           el.type = "number";
           el.min = 1;
           el.max =
-            key === "list" ? 2699 : key === "min_success_pct" ? 100 : 4094;
+            key === "group"
+              ? 4096
+              : key === "list"
+                ? 2699
+                : key === "min_success_pct"
+                  ? 100
+                  : 4094;
         }
         el.value = c[key] ?? initial ?? "";
         box.append(el);
@@ -159,7 +175,9 @@ function activityPanel() {
         type,
         [type === "connectivity" ? "from" : "device"]: v("source"),
       };
-      for (const input of item.querySelectorAll(".parameters input"))
+      for (const input of item.querySelectorAll(
+        ".parameters input, .parameters select",
+      ))
         check[input.name] =
           input.type === "number" ? +input.value : input.value.trim();
       return {
