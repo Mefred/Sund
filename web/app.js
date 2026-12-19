@@ -175,7 +175,8 @@ worker.onmessage = ({ data: r }) => {
         "reset",
         "new",
         "triangle",
-        "access","relay",
+        "access",
+        "relay",
         "demo",
       ].includes(q.op)
     )
@@ -663,7 +664,9 @@ function inspect() {
       hint.textContent = view.activity.instructions;
       el.prepend(hint);
     }
-    on("relay",()=>{if(confirmChange())send("relay")});
+    on("relay", () => {
+      if (confirmChange()) send("relay");
+    });
     on("access", () => {
       if (confirmChange()) send("access");
     });
@@ -705,7 +708,7 @@ function inspect() {
               '"></label>',
           )
           .join("") +
-        '<button id="apply" class="primary">Apply</button><button id="dhcp">DHCP</button><h4>Diagnostics</h4><input id="target" placeholder="Address or hostname"><button id="ping">Ping</button><button id="lookup">DNS lookup</button><button id="cache">DNS cache</button><button id="flush">Flush DNS</button><button id="queue" title="Schedule a ping for Step or Play">Queue ping</button><button id="assess" title="Evaluate 100% IPv4 reachability">Assess reachability</button>'
+        '<button id="apply" class="primary">Apply</button><button id="dhcp">DHCP</button><h4>IPv6 addressing</h4><button id="auto6">SLAAC</button><button id="dhcp6">DHCPv6</button><button id="lease6">Lease details</button><h4>Diagnostics</h4><input id="target" placeholder="Address or hostname"><button id="ping">Ping</button><button id="lookup">DNS lookup</button><button id="cache">DNS cache</button><button id="flush">Flush DNS</button><button id="queue" title="Schedule a ping for Step or Play">Queue ping</button><button id="assess" title="Evaluate 100% IPv4 reachability">Assess reachability</button>'
       : "<p>Configure with IOS commands in the terminal. Serial cabling is unsupported.</p>") +
     "<h4>Interfaces</h4>" +
     n.ports
@@ -741,6 +744,9 @@ function inspect() {
       if (d) run("ipconfig /dns " + d);
     });
     on("dhcp", () => run("ipconfig /dhcp"));
+    on("dhcp6", () => run("ipconfig /dhcp6"));
+    on("auto6", () => run("ipconfig /auto6"));
+    on("lease6", () => run("show ipv6 dhcp interface"));
     on("ping", () => run("ping " + $("target").value));
     on("queue", () =>
       send("queue", { name: n.name, target: $("target").value }),

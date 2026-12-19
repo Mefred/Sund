@@ -500,6 +500,39 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/dhcp6.sund");
+    await page.waitForFunction(() => view.nodes.length === 5);
+    await device(2);
+    for (const c of [
+      "enable",
+      "conf t",
+      "ipv6 dhcp pool LAN",
+      "address prefix 2001:db8:1::/64",
+      "exit",
+      "int gi0/0",
+      "ipv6 dhcp server LAN",
+      "end",
+    ])
+      await command(c);
+    await device(0);
+    await click("dhcp6");
+    await page.waitForFunction(() =>
+      document.querySelector("#output").textContent.includes("DHCPv6 assigned"),
+    );
+    await click("lease6");
+    await page.waitForFunction(() =>
+      document.querySelector("#output").textContent.includes("remaining"),
+    );
+    await device(2);
+    await command("show ipv6 dhcp binding");
+    assert.match(await page.innerText("#output"), /2001:db8:1::100/);
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
     await page.setInputFiles("#file", "labs/ospf.sund");
     await page.waitForFunction(() => view.nodes.length === 5);
     for (const i of [0, 1, 2]) {

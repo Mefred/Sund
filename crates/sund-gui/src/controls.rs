@@ -381,11 +381,19 @@ impl SundApp {
                             c.notify()
                         }));
                     }
-                    panel = panel.child(self.tool_button(cx, "DHCP", move |a, c| {
-                        a.open_console(id);
-                        a.console_input = "ipconfig /dhcp".into();
-                        a.console_submit(c)
-                    }));
+                    for (label, cmd) in [
+                        ("DHCP", "ipconfig /dhcp"),
+                        ("SLAAC", "ipconfig /auto6"),
+                        ("DHCPv6", "ipconfig /dhcp6"),
+                        ("IPv6 lease", "show ipv6 dhcp interface"),
+                    ] {
+                        panel = panel.child(self.tool_button(cx, label, move |a, c| {
+                            a.bottom = true;
+                            a.open_console(id);
+                            a.console_input = cmd.into();
+                            a.console_submit(c)
+                        }));
+                    }
                 }
                 panel = panel.child("Connect interface");
                 for (i, p) in device.ports().iter().enumerate() {
