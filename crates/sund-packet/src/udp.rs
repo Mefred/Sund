@@ -39,15 +39,17 @@ impl UdpDatagram {
         let mut buf = Vec::with_capacity(8 + self.payload.len());
         buf.extend_from_slice(&self.encode_header());
         buf.extend_from_slice(&self.payload);
-        match (src, dst) {
+        let sum = match (src, dst) {
             (IpAddr::V4(s), IpAddr::V4(d)) => {
                 pseudo_header_checksum(&s.octets(), &d.octets(), 17, &buf)
             }
             (IpAddr::V6(s), IpAddr::V6(d)) => {
                 pseudo_header_checksum(&s.octets(), &d.octets(), 17, &buf)
             }
-            _ => 0,
-        }
+            _ => return 0,
+        };
+        // RFC 768 reserves the all-zero wire field for an omitted checksum.
+        if sum == 0 { u16::MAX } else { sum }
     }
 
     fn encode_header(&self) -> [u8; 8] {
@@ -103,7 +105,7 @@ impl UdpDatagram {
     /// checksum of zero means "not set" (allowed by RFC 768 for IPv4).
     pub fn verify_checksum(&self, src: IpAddr, dst: IpAddr) -> bool {
         if self.checksum == 0 {
-            return true;
+            return src.is_ipv4() && dst.is_ipv4();
         }
         self.compute_checksum(src, dst) == self.checksum
     }
@@ -150,6 +152,18 @@ mod tests {
         assert!(UdpDatagram::new(1, 2, vec![]).verify_checksum(src, dst));
     }
 
+    #[test]
+    fn ipv6_requires_checksum_and_maps_computed_zero_to_all_ones() {
+        let src = "fe80::1".parse().unwrap();
+        let dst = "ff02::1:2".parse().unwrap();
+        let mut d = UdpDatagram::new(546, 547, vec![0, 0]);
+        assert!(!d.verify_checksum(src, dst));
+        // Complete the ones-complement sum to 0xffff.
+        d.payload = d.compute_checksum(src, dst).to_be_bytes().to_vec();
+        let d = d.with_checksum(src, dst);
+        assert_eq!(d.checksum, u16::MAX);
+        assert!(d.verify_checksum(src, dst));
+    }
     #[test]
     fn truncated_header_rejected() {
         assert!(UdpDatagram::decode(&[0u8; 7]).is_err());
