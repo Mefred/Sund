@@ -1,6 +1,8 @@
 //! IPv6 forwarding, static routes, ICMPv6 and Ethernet neighbor resolution.
 pub mod dhcp;
+mod fragments;
 mod redirect;
+pub use fragments::EXPIRE_PARTS;
 mod routers;
 mod udp;
 use crate::IpStack;
@@ -56,6 +58,7 @@ pub struct V6 {
     pub pool: Option<dhcp::Pool>,
     tentative: Option<Candidate>,
     duplicate: Option<Ip>,
+    parts: fragments::Queue,
     feedback: udp::Feedback,
     udp: BTreeMap<std::net::SocketAddrV6, crate::sockets::Socket<std::net::SocketAddrV6>>,
     redirects: BTreeMap<Key, (Ip, u32)>,
@@ -324,7 +327,8 @@ impl V6 {
             return;
         }
         if let Some(q) = self.pending.get_mut(&key) {
-            if q.frames.len() < 8 {
+            // A maximum IPv6 datagram takes 54 fragments at minimum MTU.
+            if q.frames.len() < 8 || (p.next == 44 && q.frames.len() < 64 && p.data.len() <= 1460) {
                 q.frames.push(p);
             }
             return;
@@ -446,6 +450,13 @@ impl V6 {
         if p.src.is_unspecified()
             || p.src.is_multicast()
             || p.dst.is_multicast()
+            || (p.next == 44
+                && p.data.first() == Some(&58)
+                && (p.data.len() < 9
+                    || p.data[2] != 0
+                    || p.data[3] & 0xf8 != 0
+                    || p.data[8] < 128
+                    || p.data[8] == 137))
             || (p.next == 58 && p.data.first().is_none_or(|&k| k < 128 || k == 137))
         {
             return;
@@ -466,6 +477,16 @@ impl V6 {
         let mac = s.interface(i).unwrap().mac;
         if p.src.is_multicast() || p.hops == 0 || !f.src.is_unicast() {
             return;
+        }
+        if p.next == 44
+            && f.dst == mac
+            && (p.dst == link_local(mac)
+                || self.active().any(|(j, a)| a.0 == p.dst && s.operational(j)))
+        {
+            let Some(full) = self.reassemble(s, c, p) else {
+                return;
+            };
+            p = full;
         }
         if p.next == 17
             && p.src.is_unicast_link_local()
@@ -590,7 +611,12 @@ impl V6 {
                     f.src,
                     Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..]),
                 ),
-                128 => self.send(s, c, Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..])),
+                128 => self.send_fragmentable(
+                    s,
+                    c,
+                    Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..]),
+                    1280,
+                ),
                 129 => {
                     let id = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
                     if self.probe == Some((id, p.dst, p.src)) && p.data[8..].starts_with(b"Sund") {
@@ -635,15 +661,16 @@ impl V6 {
         hops: u8,
         size: u16,
     ) -> Result<(), &'static str> {
-        if hops == 0 || !(52..=1500).contains(&size) {
+        if hops == 0 || size < 52 {
             return Err("Invalid hop limit or packet size");
         }
         if dst.is_multicast() || dst.is_unspecified() {
             return Err("Expected a unicast address");
         }
         let (i, _) = self.lookup(s, dst).ok_or("No IPv6 route")?;
-        if size > self.mtu.get(&i).copied().unwrap_or(1500) {
-            return Err("Exceeds outgoing IPv6 MTU");
+        let link = self.mtu.get(&i).copied().unwrap_or(1500);
+        if dst.is_unicast_link_local() && size > link {
+            return Err("Exceeds link-local MTU");
         }
         self.reply = None;
         let src = if dst.is_unicast_link_local() {
@@ -657,7 +684,12 @@ impl V6 {
         let mut body = id.to_be_bytes().to_vec();
         body.extend(b"Sund");
         body.resize(usize::from(size) - 44, 0);
-        self.send(s, c, Packet::icmp(src, dst, hops, 128, &body));
+        self.send_fragmentable(
+            s,
+            c,
+            Packet::icmp(src, dst, hops, 128, &body),
+            if size > link { 1280 } else { link },
+        );
         c.schedule_timer(Duration::from_secs(4), DeviceTimerId::new(TIMEOUT, id));
         Ok(())
     }
@@ -690,6 +722,7 @@ impl IpStack {
                     c.schedule_timer(Duration::from_millis(1001), t);
                 }
             }
+            EXPIRE_PARTS => v.expire_parts(s, c, t.aux),
             REDIRECT_EXPIRE => v.redirects.retain(|_, entry| entry.1 != t.aux),
             ADVERTISE => {
                 if let Some((&i, &(period, _))) = v.periodic.iter().find(|(_, x)| x.1 == t.aux) {

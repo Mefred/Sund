@@ -914,3 +914,35 @@ fn tcp6_routed_stream_resegments_and_half_closes() {
     advance(&mut s, 1);
     assert!(host(&mut s, 0, |ip, _| ip.tcp_status(reset)).is_none());
 }
+
+#[test]
+fn maximum_fragmented_udp6_and_large_echo_cross_two_routers() {
+    let mut s = lab();
+    enable(&mut s);
+    advance(&mut s, 2);
+    host(&mut s, 4, |ip, _| {
+        ip.udp6_echo("[::]:7".parse().unwrap()).unwrap()
+    });
+    let remote = "[2001:db8:2::10]:7".parse().unwrap();
+    let bytes = (0..65527).map(|i| i as u8).collect::<Vec<_>>();
+    let local = host(&mut s, 0, |ip, c| {
+        let a = ip.udp6_bind("[::]:0".parse().unwrap()).unwrap();
+        assert!(
+            ip.udp6_send_fragmented(c, a, Some(remote), vec![1; 65528])
+                .is_err()
+        );
+        ip.udp6_send_fragmented(c, a, Some(remote), bytes.clone())
+            .unwrap();
+        a
+    });
+    advance(&mut s, 3);
+    let received = host(&mut s, 0, |ip, _| ip.udp6_recv_from(local)).unwrap();
+    assert_eq!(received.payload, bytes);
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:2::10 size 16384").contains("Echo reply"));
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("IPv6 fragment"))
+    );
+}

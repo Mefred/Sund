@@ -48,7 +48,7 @@ pub fn show(n: &mut Node, pc: bool) {
     );
     n.add(
         &[L("ping"), P(Ipv6), L("size"), P(Number)],
-        "IPv6 probe size 52-1500",
+        "IPv6 probe size 52-65535",
         SIZED,
     );
     n.add(

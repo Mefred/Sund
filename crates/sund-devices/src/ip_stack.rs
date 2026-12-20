@@ -2569,7 +2569,7 @@ impl IpStack {
             crate::ospf::TIMER => self.ospf_tick(ctx),
             crate::rip::TIMER => self.rip_tick(ctx),
             crate::ipv6::dhcp::RETRY..=crate::ipv6::dhcp::ROUTER_EXPIRE
-            | crate::ipv6::CHECK..=crate::ipv6::REDIRECT_EXPIRE
+            | crate::ipv6::CHECK..=crate::ipv6::EXPIRE_PARTS
             | crate::ipv6::DAD
             | crate::ipv6::DISCOVER
             | crate::ipv6::EXPIRE

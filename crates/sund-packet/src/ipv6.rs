@@ -92,6 +92,33 @@ impl Packet {
                 m.address.map_or_else(|| "none".into(), |a| a.to_string())
             );
         }
+        if self.next == 44 && self.data.len() >= 8 {
+            let field = u16::from_be_bytes([self.data[2], self.data[3]]);
+            let id = u32::from_be_bytes(self.data[4..8].try_into().unwrap());
+            return format!(
+                "IPv6 fragment {id} offset {} more {} {} -> {}",
+                field & !7,
+                field & 1,
+                self.src,
+                self.dst
+            );
+        }
+        if self.next == 6
+            && let Ok(seg) = crate::tcp::TcpSegment::decode(&self.data)
+        {
+            return format!(
+                "TCP [{}]:{} -> [{}]:{} flags {:#x} seq {} ack {} window {} len {}",
+                self.src,
+                seg.src_port,
+                self.dst,
+                seg.dst_port,
+                seg.flags,
+                seg.seq,
+                seg.ack,
+                seg.window,
+                seg.payload.len()
+            );
+        }
         let name = match (self.next, self.data.first()) {
             (58, Some(133)) => "NDP router solicitation",
             (58, Some(134)) => "NDP router advertisement",

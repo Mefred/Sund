@@ -353,3 +353,67 @@ fn ipv6_rejects_bad_udp_checksums_and_suppresses_recursive_errors() {
     run(&mut n, 100);
     assert_eq!(errors(&n, "ICMPv6 time exceeded"), 0);
 }
+
+#[test]
+fn ipv6_reassembly_out_of_order_atomic_overlap_and_timeout() {
+    use sund_devices::ipv6::Prefix;
+    use sund_packet::{EtherType, Frame, ipv6::Packet, udp::UdpDatagram};
+    let mut n = lab();
+    let src = "2001:db8::1".parse().unwrap();
+    let dst = "2001:db8::2".parse().unwrap();
+    let router = &mut n.device_as_mut::<Router>(NodeId(0)).unwrap().stack;
+    router.with_v6(|v, _| v.set(0, Some(Prefix(src, 64))));
+    let mac = router.interface(0).unwrap().mac;
+    let (host_mac, socket) = pc(&mut n, 1, |s, _| {
+        s.with_v6(|v, _| v.set(0, Some(Prefix(dst, 64))));
+        (
+            s.interface(0).unwrap().mac,
+            s.udp6_bind("[::]:9999".parse().unwrap()).unwrap(),
+        )
+    });
+    let wire = UdpDatagram::new(8888, 9999, vec![17; 40])
+        .with_checksum(src.into(), dst.into())
+        .encode();
+    let inject = |n: &mut Network, id: u32, start: usize, end: usize, more: bool| {
+        let mut data = vec![17, 0];
+        data.extend(((start as u16) | u16::from(more)).to_be_bytes());
+        data.extend(id.to_be_bytes());
+        data.extend(&wire[start..end]);
+        let p = Packet {
+            src,
+            dst,
+            next: 44,
+            class_flow: 0,
+            hops: 64,
+            data,
+        };
+        n.handle_frame_at(
+            NodeId(1),
+            0,
+            Frame::new(host_mac, mac, EtherType::Ipv6, p.encode().unwrap()),
+        );
+    };
+    let recv = |n: &mut Network| pc(n, 1, |s, _| s.udp6_recv_from(socket).map(|d| d.payload));
+    inject(&mut n, 7, 24, 48, false);
+    inject(&mut n, 7, 0, 48, false);
+    assert_eq!(recv(&mut n), Some(vec![17; 40]));
+    inject(&mut n, 7, 0, 24, true);
+    assert_eq!(recv(&mut n), Some(vec![17; 40]));
+    inject(&mut n, 8, 0, 24, true);
+    inject(&mut n, 8, 16, 48, false);
+    assert!(recv(&mut n).is_none());
+    inject(&mut n, 9, 0, 24, true);
+    run(&mut n, 61000);
+    inject(&mut n, 9, 24, 48, false);
+    assert!(recv(&mut n).is_none());
+    assert!(
+        n.log()
+            .entries()
+            .any(|e| e.text.contains("IPv6 reassembly timeout"))
+    );
+    assert!(
+        n.log()
+            .entries()
+            .any(|e| e.text.contains("ICMPv6 time exceeded"))
+    );
+}

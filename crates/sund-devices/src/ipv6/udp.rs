@@ -86,7 +86,17 @@ impl IpStack {
         peer: Option<Addr>,
         payload: Vec<u8>,
     ) -> Result<(), &'static str> {
-        self.with_v6(|v, s| v.send_udp(s, c, addr, peer, payload))
+        self.with_v6(|v, s| v.send_udp(s, c, addr, peer, payload, false))
+    }
+    /// Permit source fragmentation at the IPv6 minimum MTU.
+    pub fn udp6_send_fragmented(
+        &mut self,
+        c: &mut NetCtx,
+        addr: Addr,
+        peer: Option<Addr>,
+        payload: Vec<u8>,
+    ) -> Result<(), &'static str> {
+        self.with_v6(|v, s| v.send_udp(s, c, addr, peer, payload, true))
     }
     pub fn udp6_echo(&mut self, addr: Addr) -> Result<Addr, &'static str> {
         if addr.port() != 7 {
@@ -108,6 +118,7 @@ impl V6 {
         addr: Addr,
         peer: Option<Addr>,
         payload: Vec<u8>,
+        fragment: bool,
     ) -> Result<(), &'static str> {
         let peer = self.udp.get(&addr).ok_or("not bound")?.destination(peer)?;
         if !global(peer) || peer.port() == 0 {
@@ -123,7 +134,7 @@ impl V6 {
             .get(&dst)
             .filter(|(_, until)| *until > now)
             .map_or(link, |(m, _)| link.min(*m));
-        if payload.len() > usize::from(mtu) - 48 {
+        if payload.len() > 65527 || (!fragment && payload.len() > usize::from(mtu) - 48) {
             return Err("exceeds IPv6 MTU");
         }
         let src = if addr.ip().is_unspecified() {
@@ -146,7 +157,7 @@ impl V6 {
             header: data[..8].try_into().unwrap(),
             until: now + Duration::from_secs(60),
         });
-        self.send(
+        self.send_fragmentable(
             s,
             c,
             Packet {
@@ -157,6 +168,7 @@ impl V6 {
                 class_flow: 0,
                 data,
             },
+            if fragment { 1280 } else { mtu },
         );
         Ok(())
     }
@@ -225,7 +237,7 @@ impl V6 {
         };
         if socket.echo {
             if source.port() != 7 && source.ip() != destination.ip() {
-                let _ = self.send_udp(s, c, bound, Some(source), udp.payload);
+                let _ = self.send_udp(s, c, bound, Some(source), udp.payload, true);
             }
         } else {
             socket.deliver(
