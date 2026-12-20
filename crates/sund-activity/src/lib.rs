@@ -16,6 +16,12 @@ pub enum Task {
         mode: String,
         members: u16,
     },
+    OspfElection {
+        device: String,
+        interface: String,
+        dr: Ipv4Addr,
+        bdr: Ipv4Addr,
+    },
     OspfRoute {
         device: String,
         destination: Ipv4Addr,
@@ -114,6 +120,53 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
     let mut results = Vec::new();
     for task in tasks {
         let result = match task {
+            Task::OspfElection {
+                device,
+                interface,
+                dr,
+                bdr,
+            } => {
+                let observe = || {
+                    let id = net.node_by_name(device)?;
+                    let stack = if let Some(r) = net.device_as::<sund_devices::Router>(id) {
+                        &r.stack
+                    } else {
+                        &net.device_as::<sund_devices::Switch>(id)?
+                            .kernel
+                            .svis
+                            .as_ref()?
+                            .stack
+                    };
+                    let port = stack.logical_port(interface)?;
+                    let p = stack.ospf.as_ref()?;
+                    let state = p.elections.get(&port)?;
+                    let local = stack.interface(port)?.ip?;
+                    let full = |addr| {
+                        addr == local
+                            || p.neighbors
+                                .get(&(port, addr))
+                                .is_some_and(|n| n.state() == "Full")
+                    };
+                    let attached = p.network_database().any(|(d, _, members)| {
+                        d == state.dr && members.contains(&p.id.unwrap_or(Ipv4Addr::UNSPECIFIED))
+                    });
+                    Some((
+                        state.dr,
+                        state.bdr,
+                        !state.waiting && full(state.dr) && full(state.bdr) && attached,
+                    ))
+                };
+                let actual = observe();
+                TaskResult {
+                    passed: actual == Some((*dr, *bdr, true)),
+                    detail: match actual {
+                        Some((d, b, ready)) => format!(
+                            "{device} {interface} DR {d} BDR {b}, adjacencies and transit membership {ready} (expected {dr} and {bdr})"
+                        ),
+                        None => format!("{device} {interface} has no active broadcast election"),
+                    },
+                }
+            }
             Task::PatEcho {
                 device,
                 from,
@@ -551,6 +604,18 @@ impl Activity {
                 return Err("A prerequisite must be an earlier objective");
             }
             match &o.check {
+                Task::OspfElection {
+                    dr, bdr, interface, ..
+                } if dr == bdr
+                    || interface.trim().is_empty()
+                    || [dr, bdr]
+                        .iter()
+                        .any(|a| a.is_broadcast() || a.is_multicast() || a.is_unspecified()) =>
+                {
+                    return Err(
+                        "Expected an interface and two distinct unicast election addresses",
+                    );
+                }
                 Task::EtherChannel {
                     group,
                     mode,

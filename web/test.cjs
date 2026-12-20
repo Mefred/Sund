@@ -624,6 +624,41 @@ const fs = require("node:fs");
       assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
       await clickDialog();
     }
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/broadcast.sund");
+    await page.waitForFunction(() => view.nodes.length === 7);
+    for (const i of [0, 1, 2, 6]) {
+      await device(i);
+      for (const c of [
+        "enable",
+        "conf t",
+        "router ospf 1",
+        "network 0.0.0.0 255.255.255.255 area 0",
+        "exit",
+        i === 0 ? "int gi0/1" : "int gi0/0",
+        "ip ospf network broadcast",
+        "ip ospf priority " + (i === 1 ? 100 : i === 6 ? 50 : 0),
+        "ip ospf hello-interval 2",
+        "ip ospf dead-interval 8",
+        "end",
+      ])
+        await command(c);
+    }
+    await click("skip");
+    await device(0);
+    await command("show ip ospf");
+    assert.match(
+      await page.innerText("#output"),
+      /DR 192\.0\.2\.2 BDR 192\.0\.2\.4/,
+    );
+    await command("show ip ospf database");
+    assert.match(await page.innerText("#output"), /Network-LSA 192\.0\.2\.2/);
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
     assert.deepEqual(errors, []);
     console.log(
       "Native/WASM parity, routed ping, assessment and file round trip passed",

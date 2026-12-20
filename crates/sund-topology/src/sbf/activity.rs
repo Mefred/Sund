@@ -32,6 +32,18 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
                 );
                 put(b, (*members).into());
             }
+            Task::OspfElection {
+                device,
+                interface,
+                dr,
+                bdr,
+            } => {
+                b.push(16);
+                string(b, device);
+                string(b, interface);
+                b.extend(dr.octets());
+                b.extend(bdr.octets());
+            }
             Task::OspfRoute {
                 device,
                 destination,
@@ -182,6 +194,12 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            16 => Task::OspfElection {
+                device,
+                interface: r.text()?,
+                dr: r.ip()?,
+                bdr: r.ip()?,
+            },
             15 => Task::PatEcho {
                 device,
                 from: r.text()?,

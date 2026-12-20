@@ -75,6 +75,13 @@ function activityPanel() {
       ["mode", "Member mode", "active"],
       ["members", "Minimum bundled members", 2],
     ],
+    "ospf-election": [
+      "OSPF election",
+      "router",
+      ["interface", "Interface"],
+      ["dr", "DR address"],
+      ["bdr", "Backup DR address"],
+    ],
     "ospf-route": [
       "OSPF route",
       "router",

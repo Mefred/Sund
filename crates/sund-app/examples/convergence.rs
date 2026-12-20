@@ -15,6 +15,10 @@ fn main() {
             "multipoint",
             include_bytes!("../../../labs/multipoint.sund").as_slice(),
         ),
+        (
+            "broadcast",
+            include_bytes!("../../../labs/broadcast.sund").as_slice(),
+        ),
         ("ospf", include_bytes!("../../../labs/ospf.sund").as_slice()),
         ("rip", include_bytes!("../../../labs/rip.sund").as_slice()),
     ] {
@@ -38,7 +42,7 @@ fn main() {
                     ]
                     .map(String::from),
                 ),
-                ("ospf" | "multipoint", 0..=2) => {
+                ("ospf" | "multipoint", 0..=2) | ("broadcast", 0..=2 | 6) => {
                     node.config.extend(
                         [
                             "router ospf 1",
@@ -47,6 +51,27 @@ fn main() {
                         ]
                         .map(String::from),
                     );
+                    if lab == "broadcast" {
+                        node.config.extend(
+                            [
+                                if i == 0 {
+                                    "interface Gi0/1"
+                                } else {
+                                    "interface Gi0/0"
+                                },
+                                "ip ospf network broadcast",
+                                match i {
+                                    1 => "ip ospf priority 100",
+                                    6 => "ip ospf priority 50",
+                                    _ => "ip ospf priority 0",
+                                },
+                                "ip ospf hello-interval 2",
+                                "ip ospf dead-interval 8",
+                                "exit",
+                            ]
+                            .map(String::from),
+                        );
+                    }
                     if lab == "multipoint" {
                         node.config.extend(
                             [

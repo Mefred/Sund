@@ -365,4 +365,30 @@ fn broadcast_election_transit_and_promotion() {
     let state = cmd(&mut s, "R0", "show ip ospf");
     assert!(state.contains("DR 192.0.2.4 BDR 192.0.2.2"), "{state}");
     assert!(cmd(&mut s, "R0", "show ip route").contains("10.3.0.0/24"));
+
+    let score = s.grade().unwrap();
+    assert!(score.contains("Score 6/10"), "{score}");
+}
+
+#[test]
+fn priority_zero_and_router_id_tie_break() {
+    let mut s = broadcast_lab();
+    for i in [1, 3] {
+        for c in ["enable", "conf t", "int gi0/0", "ip ospf priority 0", "end"] {
+            cmd(&mut s, &format!("R{i}"), c);
+        }
+    }
+    run(&mut s, 20);
+    let table = cmd(&mut s, "R0", "show ip ospf neighbor");
+    assert_eq!(table.matches("2-Way").count(), 3, "{table}");
+    assert!(!cmd(&mut s, "R0", "show ip ospf database").contains("Network-LSA"));
+    assert!(s.grade().unwrap().contains("Score 0/10"));
+    for i in [1, 3] {
+        for c in ["conf t", "int gi0/0", "no ip ospf priority", "end"] {
+            cmd(&mut s, &format!("R{i}"), c);
+        }
+    }
+    run(&mut s, 25);
+    let state = cmd(&mut s, "R0", "show ip ospf");
+    assert!(state.contains("DR 192.0.2.4 BDR 192.0.2.2"), "{state}");
 }

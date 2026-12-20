@@ -169,11 +169,22 @@
     ]
   },
   "activity": {
-    "instructions": "Configure OSPF area 0 on all four routers with broadcast transit, Hello 2 and Dead 8. Set R1 priority 100, R3 priority 50, R0 and R2 priority 0. Check the election and direct next hops. The score checks routes and reachability.",
+    "instructions": "Configure OSPF area 0 on all four routers with broadcast transit, Hello 2 and Dead 8. Set R1 priority 100, R3 priority 50, R0 and R2 priority 0. Check the election and direct next hops. The score checks election, routes and reachability.",
     "objectives": [
       {
+        "title": "Elect R1 and R3 on the shared segment",
+        "points": 4,
+        "check": {
+          "type": "ospf-election",
+          "device": "R0",
+          "interface": "Gi0/1",
+          "dr": "192.0.2.2",
+          "bdr": "192.0.2.4"
+        }
+      },
+      {
         "title": "Learn the branch LAN via OSPF",
-        "points": 3,
+        "points": 2,
         "check": {
           "type": "ospf-route",
           "device": "R0",
@@ -183,7 +194,7 @@
       },
       {
         "title": "Reach branch PC",
-        "points": 4,
+        "points": 2,
         "check": {
           "type": "connectivity",
           "from": "PC0",
@@ -193,7 +204,7 @@
       },
       {
         "title": "Learn R1 LAN via OSPF",
-        "points": 3,
+        "points": 2,
         "check": {
           "type": "ospf-route",
           "device": "R0",
