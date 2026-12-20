@@ -510,6 +510,28 @@ const fs = require("node:fs");
     await page.waitForSelector("dialog[open]");
     assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
     await clickDialog();
+    await command("ping 2001:db8:2::10 size 8192");
+    assert.match(
+      (await page.innerText("#output")).split("size 8192").at(-1),
+      /Echo reply/,
+    );
+    await device(2);
+    for (const c of [
+      "conf t",
+      "int gi0/0",
+      "ipv6 address 2001:db8:3::1/64",
+      "ipv6 nd prefix 2001:db8:3::/64 240 120",
+      "end",
+    ])
+      await command(c);
+    await device(0);
+    await command("ipconfig /auto6");
+    await command("show ipv6 interface brief");
+    const addresses = (await page.innerText("#output"))
+      .split("show ipv6 interface brief")
+      .at(-1);
+    assert.match(addresses, /2001:db8:1:.*preferred/);
+    assert.match(addresses, /2001:db8:3:.*preferred/);
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
     await page.setInputFiles("#file", "labs/dhcp6.sund");
