@@ -8,6 +8,20 @@ mod slaac;
 pub use slaac::INVALIDATE;
 mod udp;
 use crate::IpStack;
+use std::net::SocketAddrV6;
+/// Zone zero is reserved for unscoped addresses.
+pub fn endpoint_on(i: u16, ip: Ip, port: u16) -> SocketAddrV6 {
+    SocketAddrV6::new(
+        ip,
+        port,
+        0,
+        if ip.is_unicast_link_local() {
+            u32::from(i) + 1
+        } else {
+            0
+        },
+    )
+}
 use std::{collections::BTreeMap, net::Ipv6Addr as Ip, time::Duration};
 use sund_packet::{
     EtherType, Frame, MacAddr,
@@ -318,10 +332,43 @@ impl V6 {
             s.emit(c, i, Frame::new(mac, src, EtherType::Ipv6, data));
         }
     }
-    pub(crate) fn tcp_path(&self, s: &IpStack, dst: Ip) -> Option<(Ip, usize)> {
+
+    pub(crate) fn local_endpoint(&self, s: &IpStack, a: SocketAddrV6) -> bool {
+        if a.flowinfo() != 0 {
+            return false;
+        }
+        if a.ip().is_unicast_link_local() {
+            return self.socket_path(s, a).is_some_and(|(_, ip)| ip == *a.ip());
+        }
+        a.scope_id() == 0
+            && (a.ip().is_unspecified()
+                || self
+                    .active()
+                    .any(|(i, x)| s.operational(i) && x.0 == *a.ip()))
+    }
+    fn socket_path(&self, s: &IpStack, a: SocketAddrV6) -> Option<(u16, Ip)> {
+        let dst = *a.ip();
+        if a.flowinfo() != 0 || dst.is_multicast() || dst.is_loopback() || dst.is_unspecified() {
+            return None;
+        }
+        if dst.is_unicast_link_local() {
+            let i = u16::try_from(a.scope_id().checked_sub(1)?).ok()?;
+            let src = link_local(s.interface(i)?.mac);
+            return (self.addresses.contains_key(&i)
+                && s.operational(i)
+                && self.state(i, src) == "preferred")
+                .then_some((i, src));
+        }
+        if a.scope_id() != 0 {
+            return None;
+        }
         let (i, _) = self.lookup(s, dst)?;
+        Some((i, self.source_for(i, dst).0))
+    }
+    pub(crate) fn tcp_path(&self, s: &IpStack, dst: SocketAddrV6) -> Option<(Ip, usize)> {
+        let (i, src) = self.socket_path(s, dst)?;
         Some((
-            self.source_for(i, dst).0,
+            src,
             usize::from(self.mtu.get(&i).copied().unwrap_or(1500)) - 60,
         ))
     }
@@ -330,24 +377,38 @@ impl V6 {
         s: &mut IpStack,
         c: &mut NetCtx,
         src: Ip,
-        dst: Ip,
+        peer: SocketAddrV6,
         data: Vec<u8>,
     ) {
-        self.send(
+        let Some((i, local)) = self.socket_path(s, peer) else {
+            return;
+        };
+        if peer.ip().is_unicast_link_local() && local != src {
+            return;
+        }
+        self.send_on(
             s,
             c,
             Packet {
                 src,
-                dst,
+                dst: *peer.ip(),
                 data,
                 hops: 64,
                 next: 6,
                 class_flow: 0,
             },
+            Some(i),
         )
     }
     fn send(&mut self, s: &mut IpStack, c: &mut NetCtx, p: Packet) {
-        let Some(key) = self.lookup(s, p.dst) else {
+        self.send_on(s, c, p, None)
+    }
+    fn send_on(&mut self, s: &mut IpStack, c: &mut NetCtx, p: Packet, zone: Option<u16>) {
+        let Some(key) = zone
+            .filter(|_| p.dst.is_unicast_link_local())
+            .map(|i| (i, p.dst))
+            .or_else(|| self.lookup(s, p.dst))
+        else {
             c.log(
                 LogKind::FrameDrop,
                 None,
@@ -507,14 +568,27 @@ impl V6 {
         {
             return;
         }
-        let Some((port, _)) = self.lookup(s, p.src) else {
+        let zone = self.active().map(|x| x.0).find(|&i| {
+            p.src.is_unicast_link_local()
+                && s.interface(i).is_some_and(|a| link_local(a.mac) == p.dst)
+        });
+        let Some((port, _)) = zone.map(|i| (i, p.src)).or_else(|| self.lookup(s, p.src)) else {
             return;
         };
         let Ok(raw) = p.encode() else { return };
         let mut quote = info.to_be_bytes().to_vec();
         quote.extend(raw.iter().take(1232));
-        let src = self.source_for(port, p.src).0;
-        self.send(s, c, Packet::icmp_code(src, p.src, 64, kind, code, &quote));
+        let src = if zone.is_some() {
+            p.dst
+        } else {
+            self.source_for(port, p.src).0
+        };
+        self.send_on(
+            s,
+            c,
+            Packet::icmp_code(src, p.src, 64, kind, code, &quote),
+            zone,
+        );
     }
     fn receive(&mut self, s: &mut IpStack, c: &mut NetCtx, i: u16, f: &Frame) {
         let Ok(mut p) = Packet::decode(&f.payload) else {
@@ -529,7 +603,7 @@ impl V6 {
             && (p.dst == link_local(mac)
                 || self.active().any(|(j, a)| a.0 == p.dst && s.operational(j)))
         {
-            let Some(full) = self.local_payload(s, c, p) else {
+            let Some(full) = self.local_payload(s, c, i, p) else {
                 return;
             };
             p = full;
@@ -609,8 +683,8 @@ impl V6 {
         if ours {
             if p.next != 58 {
                 match p.next {
-                    17 => self.receive_udp(s, c, &p),
-                    6 => self.tcp_receive(s, c, &p),
+                    17 => self.receive_udp(s, c, i, &p),
+                    6 => self.tcp_receive(s, c, i, &p),
                     0 | 43 | 44 | 50 | 51 | 59 | 60 => {}
                     _ => self.error(s, c, &p, 4, 1, 6),
                 }
@@ -621,7 +695,7 @@ impl V6 {
                     return self.tcp_error(s, c, &p);
                 }
                 if p.data.get(14) == Some(&17) {
-                    self.udp_error(c, &p);
+                    self.udp_error(c, i, &p);
                     return;
                 }
                 if let Some((id, src, dst)) = self.probe
@@ -662,6 +736,7 @@ impl V6 {
                     c,
                     Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..]),
                     1280,
+                    None,
                 ),
                 129 => {
                     let id = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
@@ -735,6 +810,7 @@ impl V6 {
             c,
             Packet::icmp(src, dst, hops, 128, &body),
             if size > link { 1280 } else { link },
+            Some(i),
         );
         c.schedule_timer(Duration::from_secs(4), DeviceTimerId::new(TIMEOUT, id));
         Ok(())

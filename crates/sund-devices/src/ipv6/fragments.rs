@@ -2,7 +2,7 @@
 use super::*;
 
 pub const EXPIRE_PARTS: u16 = 29;
-type Identity = (Ip, Ip, u32);
+type Identity = (Ip, Ip, u32, u32);
 #[derive(Clone, Debug, Default)]
 pub(super) struct Queue(BTreeMap<Identity, Assembly>);
 
@@ -49,9 +49,10 @@ impl V6 {
         c: &mut NetCtx,
         p: Packet,
         mtu: u16,
+        zone: Option<u16>,
     ) {
         if p.data.len() + 40 <= mtu as usize {
-            return self.send(s, c, p);
+            return self.send_on(s, c, p, zone);
         }
         let id = self.next_id();
         let size = (mtu as usize - 48) & !7;
@@ -63,7 +64,7 @@ impl V6 {
             data.extend(((offset as u16) | u16::from(more)).to_be_bytes());
             data.extend(id.to_be_bytes());
             data.extend(part);
-            self.send(
+            self.send_on(
                 s,
                 c,
                 Packet {
@@ -71,6 +72,7 @@ impl V6 {
                     data,
                     ..p
                 },
+                zone,
             );
         }
     }
@@ -78,6 +80,7 @@ impl V6 {
         &mut self,
         s: &mut IpStack,
         c: &mut NetCtx,
+        i: u16,
         mut p: Packet,
         prefix_len: usize,
     ) -> Option<Packet> {
@@ -89,7 +92,12 @@ impl V6 {
         let start = usize::from(field & !7);
         let more = field & 1 != 0;
         let id = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
-        let key = (p.src, p.dst, id);
+        let key = (
+            p.src,
+            p.dst,
+            id,
+            endpoint_on(i, p.src, 0).scope_id() | endpoint_on(i, p.dst, 0).scope_id(),
+        );
         let len = p.data.len() - 8;
         if next == 44
             || len == 0
@@ -260,6 +268,7 @@ impl V6 {
         &mut self,
         s: &mut IpStack,
         c: &mut NetCtx,
+        i: u16,
         mut p: Packet,
     ) -> Option<Packet> {
         let (next, skip) = match options(p.next, &p.data, false) {
@@ -275,7 +284,7 @@ impl V6 {
         if next != 44 {
             return Some(p);
         }
-        let mut packet = self.reassemble(s, c, p, skip)?;
+        let mut packet = self.reassemble(s, c, i, p, skip)?;
         let (protocol, n) = options(packet.next, &packet.data, true).ok()?;
         packet.next = protocol;
         packet.data.drain(..n);

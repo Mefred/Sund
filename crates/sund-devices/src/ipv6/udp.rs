@@ -7,6 +7,7 @@ use sund_packet::udp::UdpDatagram;
 #[derive(Clone, Debug)]
 struct Sent {
     addr: Addr,
+    zone: u32,
     src: Ip,
     dst: Ip,
     header: [u8; 8],
@@ -16,15 +17,14 @@ struct Sent {
 pub(super) struct Feedback {
     recent: std::collections::VecDeque<Sent>,
     errors: BTreeMap<Addr, Reply>,
-    mtu: BTreeMap<Ip, (u16, Duration)>,
+    mtu: BTreeMap<(Ip, u32), (u16, Duration)>,
 }
 fn endpoint(ip: Ip, port: u16) -> Addr {
     Addr::new(ip, port, 0, 0)
 }
-fn global(a: Addr) -> bool {
-    a.scope_id() == 0
+fn valid(a: Addr) -> bool {
+    (a.scope_id() != 0) == a.ip().is_unicast_link_local()
         && a.flowinfo() == 0
-        && !a.ip().is_unicast_link_local()
         && !a.ip().is_multicast()
         && !a.ip().is_loopback()
         && !a.ip().is_unspecified()
@@ -32,9 +32,7 @@ fn global(a: Addr) -> bool {
 impl IpStack {
     pub fn udp6_bind(&mut self, mut addr: Addr) -> Result<Addr, &'static str> {
         self.with_v6(|v, s| {
-            if addr != endpoint(Ip::UNSPECIFIED, addr.port())
-                && !(global(addr) && v.owns(s, *addr.ip()))
-            {
+            if !v.local_endpoint(s, addr) {
                 return Err("address unavailable");
             }
             if v.udp.len() >= 256 {
@@ -46,7 +44,7 @@ impl IpStack {
                         a.port() == port
                             && (a.ip().is_unspecified()
                                 || addr.ip().is_unspecified()
-                                || a.ip() == addr.ip())
+                                || (a.ip() == addr.ip() && a.scope_id() == addr.scope_id()))
                     })
             })?;
             addr.set_port(port);
@@ -55,7 +53,17 @@ impl IpStack {
         })
     }
     pub fn udp6_connect(&mut self, addr: Addr, peer: Option<Addr>) -> Result<(), &'static str> {
-        if peer.is_some_and(|p| !global(p) || p.port() == 0) {
+        if peer.is_some_and(|p| {
+            !valid(p)
+                || (!addr.ip().is_unspecified() && addr.scope_id() != p.scope_id())
+                || (p.scope_id() > 0
+                    && self
+                        .v6
+                        .as_ref()
+                        .and_then(|v| v.socket_path(self, p))
+                        .is_none())
+                || p.port() == 0
+        }) {
             return Err("invalid IPv6 peer");
         }
         let v = self.v6.as_mut().ok_or("not bound")?;
@@ -108,9 +116,6 @@ impl IpStack {
     }
 }
 impl V6 {
-    fn owns(&self, s: &IpStack, ip: Ip) -> bool {
-        self.active().any(|(i, a)| s.operational(i) && a.0 == ip)
-    }
     fn send_udp(
         &mut self,
         s: &mut IpStack,
@@ -121,25 +126,25 @@ impl V6 {
         fragment: bool,
     ) -> Result<(), &'static str> {
         let peer = self.udp.get(&addr).ok_or("not bound")?.destination(peer)?;
-        if !global(peer) || peer.port() == 0 {
+        if !valid(peer) || peer.port() == 0 {
             return Err("invalid IPv6 peer");
         }
         let dst = *peer.ip();
-        let (i, _) = self.lookup(s, dst).ok_or("no IPv6 route")?;
+        let (i, local) = self.socket_path(s, peer).ok_or("no IPv6 route")?;
         let now = c.now().as_duration();
         let link = self.mtu.get(&i).copied().unwrap_or(1500);
         let mtu = self
             .feedback
             .mtu
-            .get(&dst)
+            .get(&(dst, peer.scope_id()))
             .filter(|(_, until)| *until > now)
             .map_or(link, |(m, _)| link.min(*m));
         if payload.len() > 65527 || (!fragment && payload.len() > usize::from(mtu) - 48) {
             return Err("exceeds IPv6 MTU");
         }
         let src = if addr.ip().is_unspecified() {
-            self.source_for(i, dst).0
-        } else if self.owns(s, *addr.ip()) {
+            local
+        } else if addr.scope_id() == peer.scope_id() && self.local_endpoint(s, addr) {
             *addr.ip()
         } else {
             return Err("address unavailable");
@@ -151,6 +156,7 @@ impl V6 {
             self.feedback.recent.pop_front();
         }
         self.feedback.recent.push_back(Sent {
+            zone: peer.scope_id(),
             addr,
             src,
             dst,
@@ -169,19 +175,24 @@ impl V6 {
                 data,
             },
             if fragment { 1280 } else { mtu },
+            Some(i),
         );
         Ok(())
     }
     // Quotes may be truncated after the UDP header and the hop limit is
     // decremented in flight. Match both addresses, ports, length and checksum.
-    pub(super) fn udp_error(&mut self, c: &NetCtx, p: &Packet) {
+    pub(super) fn udp_error(&mut self, c: &NetCtx, i: u16, p: &Packet) {
         let q = &p.data[8..];
         if q.len() < 48 || q[0] >> 4 != 6 || q[4..6] != q[44..46] || p.dst.octets() != q[8..24] {
             return;
         }
         let now = c.now().as_duration();
         let Some(index) = self.feedback.recent.iter().position(|r| {
-            r.until > now && r.src == p.dst && r.dst.octets() == q[24..40] && r.header == q[40..48]
+            r.zone == endpoint_on(i, p.dst, 0).scope_id()
+                && r.until > now
+                && r.src == p.dst
+                && r.dst.octets() == q[24..40]
+                && r.header == q[40..48]
         }) else {
             return;
         };
@@ -198,11 +209,13 @@ impl V6 {
         let sent = self.feedback.recent.remove(index).unwrap();
         if kind == 2 {
             self.feedback.mtu.retain(|_, (_, until)| *until > now);
-            if self.feedback.mtu.len() < 256 || self.feedback.mtu.contains_key(&sent.dst) {
+            if self.feedback.mtu.len() < 256
+                || self.feedback.mtu.contains_key(&(sent.dst, sent.zone))
+            {
                 let entry = self
                     .feedback
                     .mtu
-                    .entry(sent.dst)
+                    .entry((sent.dst, sent.zone))
                     .or_insert((info as u16, now + Duration::from_secs(600)));
                 entry.0 = entry.0.min(info as u16);
             }
@@ -217,7 +230,7 @@ impl V6 {
             },
         );
     }
-    pub(super) fn receive_udp(&mut self, s: &mut IpStack, c: &mut NetCtx, p: &Packet) {
+    pub(super) fn receive_udp(&mut self, s: &mut IpStack, c: &mut NetCtx, i: u16, p: &Packet) {
         let Ok(udp) = UdpDatagram::decode(&p.data) else {
             return;
         };
@@ -225,8 +238,8 @@ impl V6 {
             c.log(LogKind::FrameDrop, None, "invalid IPv6 UDP checksum");
             return;
         }
-        let source = endpoint(p.src, udp.src_port);
-        let destination = endpoint(p.dst, udp.dst_port);
+        let source = endpoint_on(i, p.src, udp.src_port);
+        let destination = endpoint_on(i, p.dst, udp.dst_port);
         let bound = if self.udp.contains_key(&destination) {
             destination
         } else {

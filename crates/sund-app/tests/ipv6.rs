@@ -1064,3 +1064,67 @@ fn better_router_redirect_scoped_route_replay_and_gateway_change() {
         "2001:db8:1::1".parse::<std::net::Ipv6Addr>().unwrap()
     );
 }
+
+fn router_stack<T>(
+    s: &mut Studio,
+    id: u32,
+    f: impl FnOnce(&mut sund_devices::IpStack, &mut sund_sim::NetCtx) -> T,
+) -> T {
+    s.net
+        .act_on_device(sund_core::NodeId(id), |d, c| {
+            f(
+                &mut d
+                    .as_any_mut()
+                    .downcast_mut::<sund_devices::Router>()
+                    .unwrap()
+                    .stack,
+                c,
+            )
+        })
+        .unwrap()
+}
+
+#[test]
+fn link_local_transport_uses_each_routers_own_zone() {
+    use sund_devices::ipv6::{endpoint_on, link_local};
+    let mut s = lab();
+    enable(&mut s);
+    advance(&mut s, 3);
+    let peer = router_stack(&mut s, 3, |ip, _| {
+        let addr = endpoint_on(0, link_local(ip.interface(0).unwrap().mac), 7);
+        ip.udp6_echo(addr).unwrap();
+        ip.tcp6_listen(addr, 2).unwrap();
+        addr
+    });
+    let (udp, tcp) = router_stack(&mut s, 2, |ip, c| {
+        let dst = endpoint_on(1, *peer.ip(), 7);
+        let src = endpoint_on(1, link_local(ip.interface(1).unwrap().mac), 8000);
+        assert!(ip.udp6_bind(endpoint_on(0, *src.ip(), 8000)).is_err());
+        let udp = ip.udp6_bind(src).unwrap();
+        assert!(ip.udp6_connect(udp, Some(peer)).is_err());
+        ip.udp6_connect(udp, Some(dst)).unwrap();
+        ip.udp6_send_fragmented(c, udp, None, vec![9; 3000])
+            .unwrap();
+        let mut unscoped = dst;
+        unscoped.set_scope_id(0);
+        assert!(ip.tcp6_connect(c, 0, unscoped).is_err());
+        (udp, ip.tcp6_connect(c, 0, dst).unwrap())
+    });
+    advance(&mut s, 2);
+    router_stack(&mut s, 2, |ip, c| {
+        let msg = ip.udp6_recv_from(udp).unwrap();
+        assert_eq!(msg.source, tcp.peer);
+        assert_eq!(msg.destination, udp);
+        assert_eq!(msg.payload, vec![9; 3000]);
+        assert_eq!(tcp.local.scope_id(), 2);
+        assert!(ip.tcp_status(tcp).unwrap().timestamps);
+        ip.tcp_write(c, tcp, b"zones").unwrap();
+    });
+    advance(&mut s, 1);
+    router_stack(&mut s, 3, |ip, c| {
+        let b = ip.tcp6_accept(peer).unwrap();
+        assert_eq!(b.peer.scope_id(), 1);
+        assert_eq!(b.local, peer);
+        assert_eq!(ip.tcp_read(c, b, 10).unwrap(), b"zones");
+    });
+}

@@ -1,15 +1,14 @@
 //! IPv6 adapter for the shared transport engine.
 use super::*;
-use crate::ipv6::V6;
+use crate::ipv6::{V6, endpoint_on};
 use sund_packet::ipv6::Packet;
 
 impl V6 {
-    pub(crate) fn tcp_receive(&mut self, s: &mut IpStack, c: &mut NetCtx, p: &Packet) {
-        let Some((_, mss)) = self.tcp_path(s, p.src) else {
+    pub(crate) fn tcp_receive(&mut self, s: &mut IpStack, c: &mut NetCtx, i: u16, p: &Packet) {
+        let Some((_, mss)) = self.tcp_path(s, endpoint_on(i, p.src, 0)) else {
             return;
         };
-        if p.src.is_unicast_link_local()
-            || p.dst.is_unicast_link_local()
+        if p.src.is_unicast_link_local() != p.dst.is_unicast_link_local()
             || sund_packet::checksum::pseudo_header_checksum(
                 &p.src.octets(),
                 &p.dst.octets(),
@@ -28,8 +27,8 @@ impl V6 {
             return;
         };
         let key = Key {
-            local: Addr::new(p.dst.into(), seg.dst_port),
-            peer: Addr::new(p.src.into(), seg.src_port),
+            local: endpoint_on(i, p.dst, seg.dst_port).into(),
+            peer: endpoint_on(i, p.src, seg.src_port).into(),
         };
         let out = s.tcp_input(c, key, seg, mss);
         self.emit_segments(s, c, key, out);
@@ -40,7 +39,7 @@ impl V6 {
         };
         for mut seg in out {
             seg.checksum = seg.compute_checksum(key.local.ip(), key.peer.ip());
-            self.tcp_emit(s, c, *local.ip(), *peer.ip(), seg.encode());
+            self.tcp_emit(s, c, *local.ip(), peer, seg.encode());
         }
     }
     pub(crate) fn tcp_error(&mut self, s: &mut IpStack, c: &mut NetCtx, p: &Packet) {

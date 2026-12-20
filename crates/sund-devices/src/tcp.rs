@@ -607,7 +607,7 @@ impl IpStack {
         self.listen(addr.into(), backlog)
     }
     pub fn tcp6_listen(&mut self, addr: SocketAddrV6, backlog: usize) -> Result<(), &'static str> {
-        if addr.scope_id() != 0 || addr.flowinfo() != 0 || addr.ip().is_unicast_link_local() {
+        if addr.flowinfo() != 0 || (addr.scope_id() != 0) != addr.ip().is_unicast_link_local() {
             return Err("unsupported IPv6 endpoint");
         }
         self.listen(addr.into(), backlog)
@@ -618,10 +618,10 @@ impl IpStack {
             || !addr.ip().is_unspecified()
                 && !match addr.ip() {
                     IpAddr::V4(ip) => self.owns_ip(ip),
-                    IpAddr::V6(ip) => self
+                    IpAddr::V6(_) => self
                         .v6
                         .as_ref()
-                        .is_some_and(|v| v.active().any(|(i, a)| a.0 == ip && self.operational(i))),
+                        .is_some_and(|v| matches!(addr,Addr::V6(a) if v.local_endpoint(self,a))),
                 }
         {
             return Err("invalid listener");
@@ -704,22 +704,20 @@ impl IpStack {
         let dst = *peer.ip();
         if peer.port() == 0
             || peer.flowinfo() != 0
-            || peer.scope_id() != 0
             || dst.is_multicast()
             || dst.is_unspecified()
             || dst.is_loopback()
-            || dst.is_unicast_link_local()
         {
             return Err("invalid IPv6 endpoint");
         }
         let (src, mss) = self
             .v6
             .as_ref()
-            .and_then(|v| v.tcp_path(self, dst))
+            .and_then(|v| v.tcp_path(self, peer))
             .ok_or("no IPv6 route")?;
         let key = self.connect(c, port, src.into(), peer.into(), mss)?;
         Ok(Stream {
-            local: SocketAddrV6::new(src, key.local.port(), 0, 0),
+            local: SocketAddrV6::new(src, key.local.port(), 0, peer.scope_id()),
             peer,
         })
     }
@@ -733,12 +731,25 @@ impl IpStack {
     ) -> Result<Key, &'static str> {
         let now = c.now().as_duration();
         let t = self.tcp.get_or_insert_with(Default::default);
+        let local = |port| match peer {
+            Addr::V6(a) => Addr::V6(SocketAddrV6::new(
+                if let IpAddr::V6(ip) = src {
+                    ip
+                } else {
+                    unreachable!()
+                },
+                port,
+                0,
+                a.scope_id(),
+            )),
+            _ => Addr::new(src, port),
+        };
         let available = |port| {
             !t.listeners
                 .keys()
                 .any(|a| a.port() == port && a.is_ipv4() == peer.is_ipv4())
                 && !t.streams.contains_key(&Stream {
-                    local: Addr::new(src, port),
+                    local: local(port),
                     peer,
                 })
         };
@@ -755,7 +766,7 @@ impl IpStack {
             return Err("connection limit");
         }
         let key = Stream {
-            local: Addr::new(src, port),
+            local: local(port),
             peer,
         };
         let mut x = Connection::new(key, t.iss(), mss);
@@ -853,7 +864,10 @@ impl IpStack {
                         c.log(LogKind::FrameDrop, None, format!("TCP send failed {e:?}"));
                     }
                 }
-                (IpAddr::V6(src), IpAddr::V6(dst)) => {
+                (IpAddr::V6(src), IpAddr::V6(_)) => {
+                    let Addr::V6(dst) = key.peer else {
+                        unreachable!()
+                    };
                     self.with_v6(|v, s| v.tcp_emit(s, c, src, dst, packet.encode()))
                 }
                 _ => unreachable!("mixed IP families"),
