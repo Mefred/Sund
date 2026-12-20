@@ -33,7 +33,11 @@ impl Connection {
             if let Some(i) = ranges.iter().position(|&(l, r)| l <= recent && recent < r) {
                 ranges.swap(0, i)
             }
-            ranges.truncate(4);
+            // Leave room for the TCP option even on a minimum-MTU IPv4 path.
+            ranges.truncate(4.min(self.mss.saturating_sub(4) / 8));
+            if ranges.is_empty() {
+                return;
+            }
             seg.options.extend([5, (2 + 8 * ranges.len()) as u8]);
             for (l, r) in ranges {
                 seg.options
@@ -75,7 +79,7 @@ impl Connection {
                 break;
             }
             if kind == 5 && (n - 2).is_multiple_of(8) {
-                for pair in opts[2..n].chunks_exact(8) {
+                for pair in opts[2..n].as_chunks::<8>().0 {
                     let l =
                         u32::from_be_bytes(pair[..4].try_into().unwrap()).wrapping_sub(self.una);
                     let r =

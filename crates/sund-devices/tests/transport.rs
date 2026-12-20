@@ -394,6 +394,30 @@ fn ipv6_reassembly_out_of_order_atomic_overlap_and_timeout() {
         );
     };
     let recv = |n: &mut Network| pc(n, 1, |s, _| s.udp6_recv_from(socket).map(|d| d.payload));
+    // Hop-by-Hop options precede the Fragment header on every fragment.
+    // Destination Options and UDP start inside the reassembled portion.
+    let mut payload = vec![17, 0, 1, 4, 0, 0, 0, 0];
+    payload.extend(&wire);
+    for (offset, end, more) in [(32usize, 56, false), (0, 32, true)] {
+        let mut data = vec![44, 0, 1, 4, 0, 0, 0, 0, 60, 0];
+        data.extend(((offset as u16) | u16::from(more)).to_be_bytes());
+        data.extend(85u32.to_be_bytes());
+        data.extend(&payload[offset..end]);
+        let p = Packet {
+            src,
+            dst,
+            next: 0,
+            class_flow: 0,
+            hops: 64,
+            data,
+        };
+        n.handle_frame_at(
+            NodeId(1),
+            0,
+            Frame::new(host_mac, mac, EtherType::Ipv6, p.encode().unwrap()),
+        );
+    }
+    assert_eq!(recv(&mut n), Some(vec![17; 40]));
     inject(&mut n, 7, 24, 48, false);
     inject(&mut n, 7, 0, 48, false);
     assert_eq!(recv(&mut n), Some(vec![17; 40]));

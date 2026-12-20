@@ -10,6 +10,7 @@ pub(super) struct Queue(BTreeMap<Identity, Assembly>);
 struct Assembly {
     token: u32,
     next: u8,
+    prefix_len: usize,
     first: Option<Packet>,
     parts: BTreeMap<usize, Vec<u8>>,
     end: Option<usize>,
@@ -78,6 +79,7 @@ impl V6 {
         s: &mut IpStack,
         c: &mut NetCtx,
         mut p: Packet,
+        prefix_len: usize,
     ) -> Option<Packet> {
         if p.data.len() < 8 || p.src.is_unspecified() {
             return None;
@@ -89,16 +91,36 @@ impl V6 {
         let id = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
         let key = (p.src, p.dst, id);
         let len = p.data.len() - 8;
-        if next == 44 || len == 0 || (more && !len.is_multiple_of(8)) || start + len > 65535 {
-            let ptr = if start + len > 65535 { 42 } else { 4 };
+        if next == 44
+            || len == 0
+            || (more && !len.is_multiple_of(8))
+            || prefix_len + start + len > 65535
+        {
+            let ptr = if prefix_len + start + len > 65535 {
+                42
+            } else {
+                4
+            };
             self.error(s, c, &p, 4, 0, ptr);
             return None;
         }
         if start == 0 {
-            let min = match next {
+            let (protocol, offset) = match options(next, &p.data[8..], true) {
+                Ok(header) => header,
+                Err(None) => return None,
+                Err(Some((code, ptr))) => {
+                    if code == 2 {
+                        self.error(s, c, &p, 4, 2, 48 + prefix_len as u32 + ptr as u32)
+                    } else {
+                        self.error(s, c, &p, 4, 3, 0)
+                    }
+                    return None;
+                }
+            };
+            let min = match protocol {
                 6 => {
-                    if len >= 20 {
-                        usize::from(p.data[20] >> 4) * 4
+                    if len >= offset + 20 {
+                        (usize::from(p.data[20 + offset] >> 4) * 4).max(20)
                     } else {
                         20
                     }
@@ -106,12 +128,12 @@ impl V6 {
                 17 | 58 => 8,
                 _ => 0,
             };
-            if len < min {
+            if len < offset + min {
                 self.error(s, c, &p, 4, 3, 0);
                 return None;
             }
             // Neighbor Discovery cannot legally use Fragment headers (RFC 6980).
-            if next == 58 && (133..=137).contains(&p.data[8]) {
+            if protocol == 58 && (133..=137).contains(&p.data[8 + offset]) {
                 return None;
             }
             if !more {
@@ -136,12 +158,17 @@ impl V6 {
                 Assembly {
                     token,
                     next,
+                    prefix_len,
                     first: None,
                     parts: BTreeMap::new(),
                     end: None,
                     received: 0,
                 },
             );
+        }
+        if self.parts.0.get(&key)?.prefix_len != prefix_len {
+            self.parts.0.remove(&key);
+            return None;
         }
         match self.parts.0.get_mut(&key)?.insert(p, start, more) {
             Err(()) => {
@@ -174,5 +201,84 @@ impl V6 {
             self.error(s, c, &p, 3, 1, 0);
         }
         c.log(LogKind::FrameDrop, None, "IPv6 reassembly timeout");
+    }
+}
+
+// Walk Hop-by-Hop and Destination Options without interpreting opaque
+// extension payloads as transport data. A fragmentable chain must fit in
+// fragment zero, including the complete upper-layer header.
+fn options(
+    mut next: u8,
+    data: &[u8],
+    after_fragment: bool,
+) -> Result<(u8, usize), Option<(u8, usize)>> {
+    let mut pos = 0;
+    for _ in 0..8 {
+        if !matches!(next, 0 | 60) {
+            if after_fragment && next == 44 {
+                return Err(None);
+            }
+            return Ok((next, pos));
+        }
+        if next == 0 && (after_fragment || pos != 0) {
+            return Err(None);
+        }
+        let Some(&units) = data.get(pos + 1) else {
+            return Err(Some((0, pos)));
+        };
+        let end = pos + (usize::from(units) + 1) * 8;
+        if end > data.len() {
+            return Err(Some((0, pos + 1)));
+        }
+        next = data[pos];
+        pos += 2;
+        while pos < end {
+            let kind = data[pos];
+            if kind == 0 {
+                pos += 1;
+                continue;
+            }
+            if pos + 1 >= end {
+                return Err(Some((0, pos)));
+            }
+            let n = usize::from(data[pos + 1]) + 2;
+            if pos + n > end {
+                return Err(Some((0, pos + 1)));
+            }
+            match kind >> 6 {
+                0 => pos += n,
+                1 => return Err(None),
+                _ => return Err(Some((2, pos))),
+            }
+        }
+    }
+    Err(None)
+}
+
+impl V6 {
+    pub(super) fn local_payload(
+        &mut self,
+        s: &mut IpStack,
+        c: &mut NetCtx,
+        mut p: Packet,
+    ) -> Option<Packet> {
+        let (next, skip) = match options(p.next, &p.data, false) {
+            Ok(header) => header,
+            Err(Some((code, ptr))) => {
+                self.error(s, c, &p, 4, code, 40 + ptr as u32);
+                return None;
+            }
+            Err(None) => return None,
+        };
+        p.next = next;
+        p.data.drain(..skip);
+        if next != 44 {
+            return Some(p);
+        }
+        let mut packet = self.reassemble(s, c, p, skip)?;
+        let (protocol, n) = options(packet.next, &packet.data, true).ok()?;
+        packet.next = protocol;
+        packet.data.drain(..n);
+        Some(packet)
     }
 }

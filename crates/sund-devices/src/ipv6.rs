@@ -524,12 +524,12 @@ impl V6 {
         if p.src.is_multicast() || p.hops == 0 || !f.src.is_unicast() {
             return;
         }
-        if p.next == 44
+        if matches!(p.next, 0 | 44 | 60)
             && f.dst == mac
             && (p.dst == link_local(mac)
                 || self.active().any(|(j, a)| a.0 == p.dst && s.operational(j)))
         {
-            let Some(full) = self.reassemble(s, c, p) else {
+            let Some(full) = self.local_payload(s, c, p) else {
                 return;
             };
             p = full;
