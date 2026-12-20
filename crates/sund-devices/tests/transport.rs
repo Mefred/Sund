@@ -244,3 +244,48 @@ fn simultaneous_open_and_close() {
         );
     }
 }
+
+#[test]
+fn udp_peer_filter_and_unconnected_delivery_preserve_boundaries() {
+    let mut n = lab();
+    let service = Addr::new(B, 5000);
+    let (a, b) = pc(&mut n, 1, |s, _| {
+        let a = s.udp_bind(Addr::new(A, 0)).unwrap();
+        let b = s.udp_bind(Addr::new(A, 0)).unwrap();
+        assert_ne!(a, b);
+        (a, b)
+    });
+    let wildcard = pc(&mut n, 2, |s, _| {
+        let addr = s.udp_bind(Addr::new(Ip::UNSPECIFIED, 5000)).unwrap();
+        assert!(s.udp_bind(service).is_err());
+        s.udp_connect(addr, Some(a)).unwrap();
+        addr
+    });
+    pc(&mut n, 1, |s, c| {
+        for (from, data) in [
+            (b, b"filtered".to_vec()),
+            (a, vec![]),
+            (a, b"payload".to_vec()),
+        ] {
+            s.udp_send_to(c, from, Some(service), data).unwrap();
+        }
+    });
+    run(&mut n, 100);
+    pc(&mut n, 2, |s, _| {
+        let first = s.udp_recv_from(wildcard).unwrap();
+        assert_eq!((first.source, first.destination), (a, service));
+        assert!(first.payload.is_empty());
+        assert_eq!(s.udp_recv_from(wildcard).unwrap().payload, b"payload");
+        assert!(s.udp_recv_from(wildcard).is_none());
+        s.udp_connect(wildcard, None).unwrap();
+    });
+    pc(&mut n, 1, |s, c| {
+        s.udp_send_to(c, b, Some(service), vec![7]).unwrap()
+    });
+    run(&mut n, 100);
+    pc(&mut n, 2, |s, _| {
+        assert_eq!(s.udp_recv_from(wildcard).unwrap().source, b);
+        assert!(s.udp_close(wildcard));
+        assert_eq!(s.udp_bind(service), Ok(service));
+    });
+}

@@ -601,3 +601,20 @@ fn scoped_link_local_echo_and_dad_conflict() {
     assert!(result.contains("duplicate link-local"), "{result}");
     assert!(!cmd(&mut s, "PC0", "show ipv6 route").contains("S ::/0"));
 }
+
+#[test]
+fn traceroute_distinguishes_missing_route_and_missing_neighbor() {
+    let mut s = lab();
+    enable(&mut s);
+    let out = cmd(&mut s, "PC0", "tracert 2001:db8:2::99");
+    assert!(out.contains("Unreachable code 3"), "{out}");
+    for c in [
+        "conf t",
+        "no ipv6 route 2001:db8:2::/64 2001:db8:12::2",
+        "end",
+    ] {
+        cmd(&mut s, "R0", c);
+    }
+    let out = cmd(&mut s, "PC0", "tracert 2001:db8:2::99");
+    assert!(out.contains("Unreachable code 0"), "{out}");
+}

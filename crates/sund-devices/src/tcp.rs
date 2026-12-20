@@ -75,6 +75,7 @@ struct Connection {
     cwnd: usize,
     threshold: usize,
     duplicates: u8,
+    pending_fin: Option<u32>,
     deadline: Option<Duration>,
     sample: Option<Duration>,
     srtt: Option<Duration>,
@@ -102,6 +103,7 @@ impl Connection {
             cwnd: 2 * mss,
             threshold: 65535,
             duplicates: 0,
+            pending_fin: None,
             deadline: None,
             sample: None,
             srtt: None,
@@ -259,7 +261,48 @@ impl Connection {
         self.deadline = Some(now + self.rto);
         out.push(s);
     }
-    fn input(&mut self, p: Segment, now: Duration, out: &mut Vec<Segment>) {
+    fn receive_contiguous(&mut self, mut bytes: Vec<u8>, now: Duration) {
+        loop {
+            if let Some(fin) = self.pending_fin {
+                bytes.truncate(fin.wrapping_sub(self.expected) as usize);
+            }
+            let start = self.expected;
+            self.expected = self.expected.wrapping_add(bytes.len() as u32);
+            self.rx.extend(bytes);
+            if self.pending_fin == Some(self.expected) {
+                self.pending_fin = None;
+                self.expected = self.expected.wrapping_add(1);
+                self.eof = true;
+                self.reorder.clear();
+                match self.state {
+                    Established => self.state = CloseWait,
+                    FinWait1 => self.state = Closing,
+                    FinWait2 => self.time_wait(now),
+                    _ => {}
+                }
+                break;
+            }
+            // Discard covered ranges, preserving a buffered suffix even when
+            // an overlapping retransmission crosses the sequence wrap point.
+            let mut suffix = None;
+            self.reorder.retain(|seq, data| {
+                let offset = seq.wrapping_sub(start);
+                let consumed = self.expected.wrapping_sub(start);
+                if offset > consumed {
+                    return true;
+                }
+                let overlap = (consumed - offset) as usize;
+                if overlap < data.len() {
+                    data.drain(..overlap);
+                    suffix = Some(std::mem::take(data));
+                }
+                false
+            });
+            let Some(next) = suffix else { break };
+            bytes = next;
+        }
+    }
+    fn input(&mut self, mut p: Segment, now: Duration, out: &mut Vec<Segment>) {
         if p.is_rst() {
             if (self.state == SynSent && p.is_ack() && p.ack == self.next)
                 || (self.state != SynSent && p.seq == self.expected)
@@ -314,6 +357,15 @@ impl Connection {
             }
             return;
         }
+        // A retransmission may straddle RCV.NXT after resegmentation.
+        let old = self.expected.wrapping_sub(p.seq) as usize;
+        if old > 0
+            && (old < p.payload.len() || (old == p.payload.len() && p.is_fin()))
+            && !p.is_syn()
+        {
+            p.payload.drain(..old);
+            p.seq = self.expected;
+        }
         let ahead = p.seq.wrapping_sub(self.expected) as usize;
         if p.is_syn() || ahead > 0 && ahead >= RX - self.rx.len() {
             out.push(self.segment(ACK, self.next));
@@ -329,6 +381,7 @@ impl Connection {
         let old_window = self.window;
         self.window = p.window as usize;
         if acknowledged != 0 {
+            let recovering = self.duplicates >= 3;
             self.una = p.ack;
             self.measure(now);
             self.backoff = 0;
@@ -349,13 +402,18 @@ impl Connection {
                 }
                 _ => {
                     self.tx.drain(..acknowledged);
-                    self.cwnd = (self.cwnd
-                        + if self.cwnd < self.threshold {
-                            acknowledged.min(self.mss)
-                        } else {
-                            (self.mss * self.mss / self.cwnd).max(1)
-                        })
-                    .min(65535);
+                    if recovering {
+                        // Deflate on the first advancing ACK (classic Reno).
+                        self.cwnd = self.threshold;
+                    } else {
+                        self.cwnd = (self.cwnd
+                            + if self.cwnd < self.threshold {
+                                acknowledged.min(self.mss)
+                            } else {
+                                (self.mss * self.mss / self.cwnd).max(1)
+                            })
+                        .min(65535);
+                    }
                 }
             }
         } else if p.payload.is_empty()
@@ -367,33 +425,25 @@ impl Connection {
             self.duplicates = self.duplicates.saturating_add(1);
             if self.duplicates == 3 {
                 self.threshold = (self.flight() / 2).max(2 * self.mss);
-                self.cwnd = self.threshold;
+                self.cwnd = (self.threshold + 3 * self.mss).min(65535);
                 self.sample = None;
                 self.retransmissions += 1;
                 out.push(self.data(0, self.flight().min(self.mss)));
                 self.deadline = Some(now + self.rto);
+            } else if self.duplicates > 3 {
+                self.cwnd = (self.cwnd + self.mss).min(65535);
             }
         }
         let fin = p.is_fin();
         if !p.payload.is_empty() || fin {
-            if !self.eof && ahead + p.payload.len() <= RX - self.rx.len() {
+            let room = RX - self.rx.len();
+            if !self.eof && ahead + p.payload.len() <= room {
+                if fin && ahead + p.payload.len() < room {
+                    self.pending_fin
+                        .get_or_insert(p.seq.wrapping_add(p.payload.len() as u32));
+                }
                 if ahead == 0 {
-                    self.expected = self.expected.wrapping_add(p.payload.len() as u32);
-                    self.rx.extend(p.payload);
-                    while let Some(data) = self.reorder.remove(&self.expected) {
-                        self.expected = self.expected.wrapping_add(data.len() as u32);
-                        self.rx.extend(data);
-                    }
-                    if fin {
-                        self.expected = self.expected.wrapping_add(1);
-                        self.eof = true;
-                        match self.state {
-                            Established => self.state = CloseWait,
-                            FinWait1 => self.state = Closing,
-                            FinWait2 => self.time_wait(now),
-                            _ => {}
-                        }
-                    }
+                    self.receive_contiguous(p.payload, now);
                 } else if !p.payload.is_empty()
                     && self.reorder.len() < 128
                     && self.reorder.iter().all(|(seq, bytes)| {
@@ -703,5 +753,62 @@ impl IpStack {
         }
         t.schedule(c);
         self.emit_tcp(c, key, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn established() -> Connection {
+        let key = Stream {
+            local: "10.0.0.1:80".parse().unwrap(),
+            peer: "10.0.0.2:1234".parse().unwrap(),
+        };
+        let mut x = Connection::new(key, 100, 100);
+        x.state = Established;
+        x
+    }
+    #[test]
+    fn reno_inflates_then_deflates_on_advancing_ack() {
+        let mut x = established();
+        x.cwnd = 800;
+        x.tx.extend([7; 1200]);
+        let mut sent = vec![];
+        x.flush(Duration::ZERO, &mut sent);
+        let mut ack = Segment::new(1234, 80, ACK, 0, 100);
+        ack.window = RX as u16;
+        for _ in 0..3 {
+            x.input(ack.clone(), SECOND, &mut sent);
+        }
+        assert_eq!(x.threshold, 400);
+        assert_eq!(x.cwnd, 700);
+        assert_eq!(sent.last().unwrap().seq, 100);
+        assert_eq!(x.retransmissions, 1);
+        x.input(ack.clone(), SECOND, &mut sent);
+        assert_eq!(x.cwnd, 800);
+        ack.ack = 900;
+        x.input(ack, SECOND, &mut sent);
+        assert_eq!(x.cwnd, 400);
+        assert_eq!(x.flight(), 400);
+    }
+    #[test]
+    fn overlapping_retransmission_and_early_fin_cross_sequence_wrap() {
+        let mut x = established();
+        x.expected = u32::MAX - 3;
+        let mut sent = vec![];
+        for (seq, payload, flags) in [
+            (2, &b""[..], ACK | FIN),
+            (0, b"ef", ACK),
+            (u32::MAX - 3, b"ab", ACK),
+            (u32::MAX - 2, b"bcde", ACK),
+        ] {
+            let mut seg = Segment::new(1234, 80, flags, seq, 100);
+            seg.payload = payload.to_vec();
+            x.input(seg, SECOND, &mut sent);
+        }
+        assert_eq!(x.expected, 3);
+        assert_eq!(x.state, CloseWait);
+        assert_eq!(x.rx.make_contiguous(), b"abcdef");
+        assert!(x.reorder.is_empty());
     }
 }
