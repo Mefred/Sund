@@ -66,12 +66,15 @@ networking or UI dependencies. The engine never depends on GPUI.
 
 Kernels + devices:
 
-* `IpStack` — one IPv4 kernel for hosts and routers (`forwarding` flag):
-  interfaces, ARP cache (lazy 300 s aging, request retransmission, hold
-  queue of 8 datagrams per unresolved next hop), longest-prefix routing
-  (connected + static), ICMP (echo, unreachables, TTL exceeded), UDP
-  service dispatch, and the ping, DHCPv4, and DNS applications driven
-  through bounded device timers.
+* `IpStack` shares packet processing across hosts, routers, subinterfaces
+  and switched virtual interfaces. The stack owns ARP, routing, DHCP,
+  DNS and ICMP. It allocates socket tables, IPv6 and datagram state on demand.
+  `datagram.rs` handles IPv4 fragmentation, reassembly and quoted PMTU
+  feedback. `tcp.rs` owns stream sequence spaces, receive and send queues,
+  congestion and virtual retransmission deadlines. `sockets.rs` dispatches
+  application datagrams. None of these modules opens an operating system socket.
+  The saved configuration reproduces interface and route settings. Live sockets,
+  packet queues and learned caches belong to a simulation run.
 * `SwitchKernel` — per-(VLAN, MAC) learning with aging, ingress VLAN
   classification (access/trunk, 802.1Q tags, native VLAN), flooding within
   the VLAN, and store-and-forward switching latency (~3 µs) modeled with
@@ -189,7 +192,7 @@ drains its stack's output into the bridge forwarding path. The command
 registry limits routed operations by hardware and current mode, including
 during configuration replay.
 
-PCs and routers allocate IPv6 state on demand. The fixed header and ICMPv6
+PCs, routers and multilayer switches allocate IPv6 state on demand. The fixed header and ICMPv6
 codec live in sund-packet. The sund-devices IPv6 module owns routing,
 neighbor queues, address lifetimes and echo correlation. Console and
 assessment probes use the same bounded event driver. Activity grading

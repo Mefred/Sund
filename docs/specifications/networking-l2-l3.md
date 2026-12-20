@@ -14,8 +14,8 @@ are noted where known.
   total-length.
 * 802.1Q tags parsed/encoded in header position; multiple tags supported by
   the format (802.1ad TPIDs not yet distinguished).
-* MTU: 1500 for IP payloads. Fragmentation is not performed; oversized
-  datagrams are dropped with a logged reason (see §4).
+* Default network MTU is 1500 bytes. IPv4 accepts 68–1500 and IPv6
+  accepts 1280–1500 on routed interfaces.
 
 ## 2. Switching (802.1D subset)
 
@@ -120,17 +120,42 @@ seconds and bindings expire with the advertised lease. Both tables have a
     + 8 bytes quoted (RFC 792);
   * no route → ICMP Destination Unreachable (network unreachable);
   * egress interface down → Destination Unreachable (host unreachable);
-  * datagram > egress MTU → dropped, logged (no fragmentation; documented
-    gap — "fragmentation needed" ICMP is planned with PMTUD work).
+  * oversized datagrams without DF are fragmented or refragmented at
+    eight-byte boundaries. IPv4 options prevent fragmentation. DF causes
+    ICMP type 3 code 4 with the outgoing MTU. Quoted recent transmissions
+    can reduce a destination's cached PMTU for 600 virtual seconds
+    ([RFC 1191](https://www.rfc-editor.org/rfc/rfc1191.html)).
+* Reassembly accepts out-of-order fragments and exact duplicates. Conflicting
+  overlaps invalidate the assembly. The stack keeps up to 32 assemblies with
+  a 30-second virtual timeout.
 * Hosts: deliver only to own addresses; limited broadcast
   (`255.255.255.255`) is also delivered locally to UDP services and is
   never forwarded.
-* UDP: datagrams are decoded and the checksum is verified using the IP
-  source/destination. Known service ports (67/68 DHCP, 53 DNS) and active
-  client source ports are dispatched; unknown UDP/TCP ports still earn an
-  ICMP Port Unreachable (honest on the wire, visible in packet
-  inspection).
-* TCP: no connection stack yet; datagrams earn an ICMP Port Unreachable.
+### Transport sockets
+
+Applications use nonblocking methods on the simulated `IpStack`. Advance
+the network between writes and reads. The [integration tests](../../crates/sund-devices/tests/transport.rs)
+show both endpoints of a routed connection.
+
+* `udp_bind` accepts a local IPv4 address or wildcard and assigns an ephemeral
+  port for port zero. `udp_connect` sets or clears a peer filter.
+  `udp_send_to`, `udp_recv_from` and `udp_close` preserve datagram boundaries.
+  `udp_echo` installs a simulated port 7 responder. DNS, DHCP and RIP reserve
+  their service ports. Application sends support unicast.
+* `tcp_listen`, `tcp_accept`, `tcp_unlisten` and `tcp_connect` manage endpoints.
+  Use `tcp_status`, `tcp_read`, `tcp_write` and `tcp_shutdown` for live streams.
+  Each stack allows 256 streams. Receive and transmit capacities are 16 KiB
+  and 256 KiB per stream. ACKs advance the byte sequence, and the smaller
+  of the receive window and congestion window bounds new transmissions.
+* The [TCP](https://www.rfc-editor.org/rfc/rfc9293.html) subset supports
+  simultaneous open and close, resets, half-close and 120 seconds of TIME-WAIT.
+  Loss drives fast retransmission or timeout, with simplified slow start
+  and congestion avoidance ([RFC 5681](https://www.rfc-editor.org/rfc/rfc5681.html)).
+  Unambiguous first-flight samples update smoothed RTT and variation.
+  Retransmission backs off from a one-second minimum up to 64 seconds
+  ([RFC 6298](https://www.rfc-editor.org/rfc/rfc6298.html)).
+  Classic Reno inflates the window during fast recovery and deflates it on the
+  next advancing ACK. Window scaling, SACK and IPv6 sockets remain open.
 
 ## 5. ICMP (RFC 792)
 
@@ -144,7 +169,10 @@ seconds and bindings expire with the advertised lease. Both tables have a
 
 * Connected routes derived from interface addresses (admin distance 0).
 * Static routes via `ip route` (distance 1), including default routes
-  (0.0.0.0/0).
+  (0.0.0.0/0). Recursive next-hop resolution excludes the default
+  route and bounds depth and work. Equal-cost static routes share flows by
+  IPv4 source and destination. Interface tracking checks administrative
+  state and cable presence, without testing remote reachability.
 * Lookup: longest prefix match, then lowest administrative distance.
   Verified with connected, static and RIP routes. RIPv2 sends up to 25
   entries per UDP/520 response to 224.0.0.9 with TTL 1. The process uses
@@ -236,24 +264,32 @@ precede SVI delivery. The stack consumes frames addressed to its local MAC
 and receives a copy of broadcasts and RIP multicast. Locally emitted frames
 return to the VLAN forwarding database, trunk policy and deferred egress
 queue. This supports IPv4 echo, connected and static routes, RIPv2, DHCP
-relay and numbered ACLs. Routed physical ports and IPv6 SVIs remain open.
+relay and numbered ACLs. Routed physical switch ports remain open.
 
 ## IPv6 subset
 
-PC and router stacks support one manual IPv6 address per interface and
+PCs use a single global address. Routers and multilayer switches support
+multiple addresses per routed interface, including subinterfaces and SVIs.
+The stack uses
 longest-prefix selection among connected networks and static routes via
 on-link next hops. IPv6 forwarding requires its own enable command.
 ICMPv6 uses the IPv6 pseudo-header checksum. Routers decrement hop limits
-and can return time exceeded and destination unreachable messages.
+and can return time exceeded, unreachable and packet-too-big messages.
+Unknown next headers can trigger parameter problem with pointer 6.
+Probes correlate quoted source, destination and echo identifiers under
+the fixed-header subset of [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443.html).
 
 Neighbor solicitation uses solicited-node multicast and Ethernet address
 options. The cache is keyed by interface and IPv6 address. Resolution
 retries at one-second intervals for three attempts. Pending resolution
 holds at most eight packets per neighbor and 128 neighbors. Up to 1024
-learned entries are usable for 30 virtual seconds. Echo probes correlate
+learned entries remain reachable for 30 virtual seconds. First use after
+expiry starts a five-second delay, then three unicast probes at one-second
+intervals before eviction ([RFC 4861](https://www.rfc-editor.org/rfc/rfc4861.html)). Echo probes correlate
 addresses, identifier, sequence and payload and time out after four seconds.
 
-Automatic PC addressing uses router solicitations and solicited advertisements
+Manual addresses and generated link-local addresses use one-second DAD
+on active interfaces. Automatic PC addressing uses router solicitations and advertisements
 on /64 Ethernet LANs. The PC forms a modified EUI-64 address and runs
 [duplicate address detection](https://www.rfc-editor.org/rfc/rfc4862.html#section-5.4)
 before installing the global address or default route. One optionless
@@ -262,12 +298,13 @@ During the next virtual second a competing probe or an owner's all-nodes
 advertisement rejects the candidate. An assigned owner replies without
 learning the unspecified source. A conflict requires a fresh request.
 An unchanged lease refresh skips the probe. Packet loss can hide conflicts. The simulated router sends
-180-second router and valid lifetimes and a 120-second preferred lifetime.
-The client renews after 60 seconds. This subset expects the simulator's
-source link-layer and prefix option layout and one router. It omits
-duplicate detection for manual and link-local addresses,
-full neighbor unreachability detection, unsolicited periodic advertisements,
-extension headers, fragmentation, DHCPv6 relay and dynamic IPv6 routing.
+a configurable router lifetime (default 180 seconds), a 180-second valid
+lifetime and a 120-second preferred lifetime. Periodic multicast is opt-in
+at fixed intervals of 4–1800 seconds. Suppression blocks both solicited
+and periodic advertisements. SLAAC uses the shorter of router and prefix
+lifetimes. This subset expects a single advertised /64 and a single router.
+Redirects, arbitrary ND options, IPv6 extension headers and fragmentation,
+DHCPv6 relay and dynamic IPv6 routing remain open.
 
 ### Single-area OSPFv2
 

@@ -203,14 +203,19 @@ between common and per-VLAN operation clears VLAN priority overrides.
 ## Multilayer switches and IPv6
 
 On profiles 16, 17 and 18, `interface vlan N` and `interface VlanN` select
-an IPv4 SVI. Apply `ip address`, `ip helper-address`, `ip access-group` and
+a dual-stack SVI. Apply `ip address`, `ip helper-address`, `ip access-group` and
 `no shutdown` in this mode. `ip routing` enables forwarding. Static routes
 and RIPv2 use the same commands as routers. Verify with `show ip interface
 brief`, `show ip route`, `show ip arp` and `ping`.
 
-Routers accept `ipv6 unicast-routing`, interface `ipv6 address ADDRESS/LEN`
+Routers and multilayer switches accept `ipv6 unicast-routing`, interface `ipv6 address ADDRESS/LEN`
 and global `ipv6 route NETWORK/LEN NEXT_HOP`. Use the corresponding
-`no` forms, including `no ipv6 address` to remove the interface address.
+`no` forms. Repeat the interface command to add addresses, remove one with
+`no ipv6 address ADDRESS/LEN` or clear all with `no ipv6 address`. On a
+subinterface configure dot1Q encapsulation first. Use `ipv6 mtu 1280`,
+`ipv6 nd ra lifetime 180`, `ipv6 nd ra interval 30` and
+`ipv6 nd ra suppress all` to exercise MTU and discovery behavior.
+The corresponding `no` commands omit numeric values.
 PCs accept `ipconfig /ipv6 ADDRESS/LEN`, `ipconfig /gw6 ADDRESS` and
 `ipconfig /auto6`. Both support `ping ADDRESS`, `show ipv6 interface brief`,
 `show ipv6 route` and `show ipv6 neighbors`.
@@ -218,6 +223,36 @@ PCs accept `ipconfig /ipv6 ADDRESS/LEN`, `ipconfig /gw6 ADDRESS` and
 For an automatic address, `show ipv6 interface brief` reports tentative
 or duplicate status until the address is usable. After resolving a conflict,
 retry `ipconfig /auto6`.
+
+### Packet diagnostics
+
+From a PC run `tracert ADDRESS`. Router consoles use `traceroute ADDRESS`.
+Both send ICMP echo with increasing hop limits up to 30. An asterisk
+indicates no matching reply. Use `ping 2001:db8:2::10 size 1400` for a
+single IPv6 size probe. The range is 52–1500 bytes including the IP header.
+
+IPv4 ping accepts optional keywords in this order.
+
+```text
+ping ADDRESS [repeat N] [size BYTES] [source ADDRESS] [timeout SECONDS] [ttl N] [df-bit]
+```
+
+Use `ip mtu 400` on a routed interface and compare `ping 10.2.0.10 size 900`
+with `ping 10.2.0.10 size 900 df-bit` across it. Restore with `no ip mtu`.
+On PCs, `arp probe ADDRESS` checks for conflicts and `arp announce` advertises
+the current IPv4 address. Live changes via `ipconfig /ip` probe the candidate
+and retain the previous settings on conflict. Configuration replay skips
+these synchronous probes.
+
+A router can condition a static route on a physical link.
+
+```text
+track 7 interface Gi0/1 line-protocol
+ip route 172.16.0.0 255.255.0.0 192.0.2.1 10 track 7
+end
+show track
+show ip route
+```
 
 ### OSPFv2
 

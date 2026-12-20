@@ -10,11 +10,17 @@ performant, extensible, and maintainable.
 
 Build a lab in the browser or on the desktop, configure the devices through
 their consoles, then inspect traffic as it crosses the links. Sund implements
-Ethernet switching, ARP, IPv4 routing, ICMP, UDP service dispatch, DHCPv4
+Ethernet switching, ARP, IPv4 routing, ICMP, simulated TCP and UDP sockets, DHCPv4
 and DNS. Try [Campus core](labs/svi.sund) for IPv4 inter-VLAN routing
 or [IPv6 branch](labs/ipv6.sund) for neighbor discovery, static routing
 and SLAAC with duplicate address detection. In the [DHCPv6 lab](labs/dhcp6.sund),
 configure a server pool, inspect lease renewal and recover from an outage.
+After enabling routing in IPv6 branch, try `tracert 2001:db8:2::10` from PC0.
+Use [console diagnostics](docs/specifications/ios-cli.md#packet-diagnostics)
+to vary probe sizes, trace hops and check duplicate addresses. The
+[transport labs](crates/sund-devices/tests/transport.rs) exercise stream
+backpressure, link loss and fragmentation through the Rust socket API.
+
 In the [NAT lab](labs/nat.sund), share one outside IPv4 address between two PCs,
 then publish one PC through a static mapping.
 Try [OSPF shared transit](labs/multipoint.sund) to connect three routers

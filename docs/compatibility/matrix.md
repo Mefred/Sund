@@ -29,14 +29,14 @@ differences are validated by controlled observation where possible (see
 | Common spanning tree | 🔶 | Point-to-point switch links, BPDU exchange, priority and cost, alternate blocking and timed recovery. [Exercise](../../labs/README.md) |
 | RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. No mixed PVST/common boundary simulation |
 | EtherChannel | 🔶 | Layer 2 Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, flow distribution, aggregate STP cost and member failover. No routed bundles or hardware PAgP interoperability claim |
-| ARP | ✅ | RFC 826 processing order, hold queue, retransmit |
-| IPv4 forwarding, longest-prefix | ✅ | Connected and static, distance breaks ties |
-| Floating static routes | 🔶 | Directly reachable next hops, administrative failover. No recursive resolution or tracking |
-| Router-on-a-stick | 🔶 | IPv4, ARP, tagged and native Ethernet subinterfaces. No QinQ |
+| ARP | 🔶 | RFC 826 learning and retries, PC conflict probes and gratuitous announcements. No continuous defense policy |
+| IPv4 forwarding, longest-prefix | 🔶 | Configurable egress MTU, fragmentation, bounded reassembly and quoted PMTU feedback. Fragmentation of packets with options remains unsupported |
+| Floating static routes | 🔶 | Recursive IPv4 next hops, static ECMP by address pair, administrative failover and physical interface tracking. No IP SLA tracking |
+| Router-on-a-stick | 🔶 | IPv4 and IPv6 over tagged and native Ethernet subinterfaces. No QinQ |
 | Port security | 🔶 | Dynamic access port MAC limit, restrict and shutdown, administrative recovery. No sticky MACs |
-| ICMP echo/unreachable/TTL-exceeded | ✅ | correct quoting |
-| IPv6 / ND | 🔶 | PC and router echo, NDP, manual addresses, static routes and solicited SLAAC with global address duplicate detection. No manual or link-local DAD, OSPFv3 or IPv6 SVIs |
-| TCP/UDP stacks | 🔶 | TCP unimplemented; UDP decode/checksum and service dispatch done |
+| ICMP echo/unreachable/TTL-exceeded | 🔶 | IPv4 extended ping, dual-stack echo traceroute, ICMPv6 packet-too-big, unreachable, parameter and hop-limit errors. Limited IPv6 quoting and header support |
+| IPv6 / ND | 🔶 | Router and SVI address lists, PC manual or automatic addressing, link-local and global DAD, unicast reachability probes, solicited and periodic RA. No redirects, OSPFv3 or multiple default routers |
+| TCP/UDP stacks | 🔶 | IPv4 nonblocking Rust sockets, TCP handshake, half-close, RTT, retransmission, receive and congestion windows, UDP connected or unconnected unicast and echo. No SACK, window scaling or IPv6 sockets |
 | DHCP / DNS | 🔶 | DHCPv4 DORA + server pool, DNS `A`/NXDOMAIN on routers/hosts; one DHCP helper per ingress, VLAN snooping with trusted ports, positive DNS cache. No automatic renewal |
 | RIPv2 | 🔶 | Multicast responses, poison reverse, timeout and triggered updates. No ECMP or authentication |
 | OSPFv2 | 🔶 | Single-area point-to-point, multipoint and [broadcast election](../../labs/broadcast.sund), paged exchange, Router/Network-LSAs, SPF, cost, Hello/dead timers, ACLs and grading. Broadcast multicast flooding, unicast repair and [partition recovery](../../labs/partition.sund). No multi-area or authentication |
@@ -52,7 +52,7 @@ differences are validated by controlled observation where possible (see
 | PC (end host) | ✅ | console with ipconfig/ping/arp |
 | Switch (2960-style L2) | ✅ | 8 FE + 1 GE default, 24 FE + 2 GE available |
 | Router (2911-style) | ✅ | GE + serial ports, static routing |
-| L3 switch | 🔶 | 3560, 3650 and generic profiles with IPv4 SVIs, static routes, RIPv2, ACLs and DHCP relay |
+| L3 switch | 🔶 | 3560, 3650 and generic profiles with dual-stack SVIs, static routes, RIPv2, ACLs and DHCP relay |
 | Server (HTTP/DHCP/DNS) | 📋 | DHCP/DNS server capability is currently on router IPv4 stacks |
 | Access point / wireless | 📋 | |
 | IoT devices | 📋 | |
