@@ -42,6 +42,9 @@ impl Svis {
         });
     }
     pub fn config(&self, lines: &mut Vec<String>) {
+        if let Some(v) = &self.stack.v6 {
+            lines.extend(v.config(false));
+        }
         self.stack.ospf_config(lines);
         self.stack.acl_config(lines);
         self.stack.rip_config(lines);
@@ -88,6 +91,7 @@ impl SwitchKernel {
         };
         let local = f.dst == s.mac;
         if !local
+            && !(f.ethertype == sund_packet::EtherType::Ipv6 && f.dst.0[..2] == [51, 51])
             && !f.dst.is_broadcast()
             && f.dst != crate::rip::MAC
             && f.dst != sund_packet::ospf::MAC
@@ -116,7 +120,7 @@ impl SwitchKernel {
             self.drain_svis(ctx);
         }
     }
-    fn drain_svis(&mut self, ctx: &mut NetCtx) {
+    pub(crate) fn drain_svis(&mut self, ctx: &mut NetCtx) {
         let s = self.svis.as_mut().unwrap();
         let mut frames = std::mem::take(s.stack.bridge_output.as_mut().unwrap());
         for (i, frame) in frames.drain(..) {

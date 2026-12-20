@@ -59,6 +59,10 @@ pub struct V6 {
     lease: u32,
     attempts: u8,
     pub routing: bool,
+    secondary: BTreeMap<u16, Vec<Prefix>>,
+    pub lifetime: BTreeMap<u16, u16>,
+    pub suppress: std::collections::BTreeSet<u16>,
+    pub mtu: BTreeMap<u16, u16>,
     pub addresses: BTreeMap<u16, Prefix>,
     pub routes: BTreeMap<Prefix, Ip>,
     pub neighbors: BTreeMap<Key, (MacAddr, Duration)>,
@@ -66,17 +70,56 @@ pub struct V6 {
     serial: u32,
     probe: Option<(u32, Ip, Ip)>,
     pub result: Option<bool>,
+    reply: Option<Reply>,
 }
 impl V6 {
     fn next_id(&mut self) -> u32 {
         self.serial = self.serial.wrapping_add(1);
         self.serial
     }
+    pub fn all(&self) -> impl Iterator<Item = (u16, Prefix)> + '_ {
+        self.addresses.iter().flat_map(|(&i, &a)| {
+            std::iter::once(a)
+                .chain(self.secondary.get(&i).into_iter().flatten().copied())
+                .map(move |p| (i, p))
+        })
+    }
+    fn source_for(&self, i: u16, ip: Ip) -> Prefix {
+        self.all()
+            .filter(|(j, a)| *j == i && a.contains(ip))
+            .max_by_key(|(_, a)| a.1)
+            .map_or(self.addresses[&i], |(_, a)| a)
+    }
+    pub fn add(&mut self, i: u16, a: Prefix) {
+        if let Some(primary) = self.addresses.get_mut(&i) {
+            if primary.0 == a.0 {
+                *primary = a;
+                return;
+            }
+            let other = self.secondary.entry(i).or_default();
+            other.retain(|p| p.0 != a.0);
+            other.push(a);
+        } else {
+            self.set(i, Some(a))
+        }
+    }
+    pub fn remove(&mut self, i: u16, a: Prefix) -> Result<(), &'static str> {
+        if !self.all().any(|pair| pair == (i, a)) {
+            return Err("Address not configured");
+        }
+        let keep: Vec<_> = self.all().filter(|&(j, p)| j == i && p != a).collect();
+        self.set(i, None);
+        for (_, p) in keep {
+            self.add(i, p)
+        }
+        Ok(())
+    }
     pub fn set(&mut self, i: u16, prefix: Option<Prefix>) {
         if i == 0 {
             self.tentative = None;
             self.duplicate = None;
         }
+        self.secondary.remove(&i);
         self.addresses.remove(&i);
         if let Some(p) = prefix {
             self.addresses.insert(i, p);
@@ -126,11 +169,10 @@ impl V6 {
         {
             return Some(0);
         }
-        self.addresses
-            .iter()
-            .filter(|(p, a)| s.operational(**p) && a.contains(ip))
+        self.all()
+            .filter(|(p, a)| s.operational(*p) && a.contains(ip))
             .max_by_key(|(_, a)| a.1)
-            .map(|(&p, _)| p)
+            .map(|(p, _)| p)
     }
     pub fn lookup(&self, s: &IpStack, dst: Ip) -> Option<Key> {
         let direct = self.connected(s, dst);
@@ -141,7 +183,7 @@ impl V6 {
             .filter_map(|(a, &gw)| Some((a.1, self.connected(s, gw)?, gw)))
             .max();
         if let Some((len, i, gw)) = best
-            && direct.is_none_or(|p| self.addresses[&p].1 < len)
+            && direct.is_none_or(|p| self.source_for(p, dst).1 < len)
         {
             return Some((i, gw));
         }
@@ -193,7 +235,13 @@ impl V6 {
     fn solicit(&mut self, s: &mut IpStack, c: &mut NetCtx, key: Key) {
         let (port, target) = key;
         if !s.operational(port) || self.pending[&key].attempt >= 3 {
-            self.pending.remove(&key);
+            if let Some(q) = self.pending.remove(&key) {
+                for packet in q.frames {
+                    if !self.all().any(|(_, a)| a.0 == packet.src) {
+                        self.error(s, c, &packet, 1, 3, 0)
+                    }
+                }
+            }
             c.log(
                 LogKind::FrameDrop,
                 Some(port),
@@ -201,6 +249,7 @@ impl V6 {
             );
             return;
         }
+        let source = self.source_for(port, key.1).0;
         let q = self.pending.get_mut(&key).unwrap();
         q.attempt += 1;
         let mut body = vec![0; 4];
@@ -208,13 +257,7 @@ impl V6 {
         body.extend([1, 1]);
         body.extend(s.interface(port).unwrap().mac.0);
         let (dst, mac) = solicited(target);
-        Self::emit(
-            s,
-            c,
-            port,
-            mac,
-            Packet::icmp(self.addresses[&port].0, dst, 255, 135, &body),
-        );
+        Self::emit(s, c, port, mac, Packet::icmp(source, dst, 255, 135, &body));
         c.schedule_timer(Duration::from_secs(1), DeviceTimerId::new(RESOLVE, q.id));
     }
     fn learn(&mut self, s: &mut IpStack, c: &mut NetCtx, key: Key, mac: MacAddr) {
@@ -230,6 +273,31 @@ impl V6 {
                 Self::emit(s, c, key.0, mac, p);
             }
         }
+    }
+    fn error(
+        &mut self,
+        s: &mut IpStack,
+        c: &mut NetCtx,
+        p: &Packet,
+        kind: u8,
+        code: u8,
+        info: u32,
+    ) {
+        if p.src.is_unspecified()
+            || p.src.is_multicast()
+            || p.dst.is_multicast()
+            || (p.next == 58 && p.data.first().is_none_or(|&k| k < 128 || k == 137))
+        {
+            return;
+        }
+        let Some((port, _)) = self.lookup(s, p.src) else {
+            return;
+        };
+        let Ok(raw) = p.encode() else { return };
+        let mut quote = info.to_be_bytes().to_vec();
+        quote.extend(raw.iter().take(1232));
+        let src = self.source_for(port, p.src).0;
+        self.send(s, c, Packet::icmp_code(src, p.src, 64, kind, code, &quote));
     }
     fn receive(&mut self, s: &mut IpStack, c: &mut NetCtx, i: u16, f: &Frame) {
         let Ok(mut p) = Packet::decode(&f.payload) else {
@@ -261,7 +329,7 @@ impl V6 {
             self.discovery_message(s, c, i, f, &p);
             return;
         }
-        let Some(&Prefix(local, _)) = self.addresses.get(&i) else {
+        let Some(_) = self.addresses.get(&i) else {
             return;
         };
         if p.next == 58 && matches!(p.data[0], 135 | 136) {
@@ -275,7 +343,7 @@ impl V6 {
             }
             let target = Ip::from(<[u8; 16]>::try_from(&p.data[8..24]).unwrap());
             if p.data[0] == 135
-                && (target == local || target == link_local(mac))
+                && (self.all().any(|(j, a)| j == i && a.0 == target) || target == link_local(mac))
                 && p.data[24] == 1
                 && (p.dst, f.dst) == solicited(target)
             {
@@ -289,7 +357,7 @@ impl V6 {
                 && p.data[24] == 2
                 && p.data[4] & 64 != 0
                 && target == p.src
-                && p.dst == local
+                && self.all().any(|(j, a)| j == i && a.0 == p.dst)
                 && f.dst == mac
                 && self.pending.contains_key(&(i, target))
             {
@@ -300,19 +368,56 @@ impl V6 {
         if f.dst != mac || p.dst.is_multicast() {
             return;
         }
-        let ours = self
-            .addresses
-            .iter()
-            .any(|(&port, a)| a.0 == p.dst && s.operational(port));
+        let ours = p.dst == link_local(mac)
+            || self
+                .all()
+                .any(|(port, a)| a.0 == p.dst && s.operational(port));
         if ours {
-            if p.next != 58 || p.data[1] != 0 {
+            if p.next != 58 {
+                match p.next {
+                    17 if p.data.len() >= 8 => self.error(s, c, &p, 1, 4, 0),
+                    0 | 6 | 17 | 43 | 44 | 50 | 51 | 59 | 60 => {}
+                    _ => self.error(s, c, &p, 4, 1, 6),
+                }
+                return;
+            }
+            if (1..=4).contains(&p.data[0]) {
+                if let Some((id, src, dst)) = self.probe
+                    && p.dst == src
+                    && p.data.len() >= 56
+                    && p.data[8] >> 4 == 6
+                    && p.data[14] == 58
+                    && p.data[16..32] == src.octets()
+                    && p.data[32..48] == dst.octets()
+                    && p.data[48..50] == [128, 0]
+                    && p.data[52..56] == id.to_be_bytes()
+                {
+                    let info = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
+                    self.reply = Some(Reply {
+                        from: p.src,
+                        kind: p.data[0],
+                        code: p.data[1],
+                        info,
+                    });
+                    self.result = Some(false);
+                    self.probe = None;
+                }
+                return;
+            }
+            if p.data[1] != 0 {
                 return;
             }
             match p.data[0] {
                 128 => self.send(s, c, Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..])),
                 129 => {
                     let id = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
-                    if self.probe == Some((id, p.dst, p.src)) && &p.data[8..] == b"Sund" {
+                    if self.probe == Some((id, p.dst, p.src)) && p.data[8..].starts_with(b"Sund") {
+                        self.reply = Some(Reply {
+                            from: p.src,
+                            kind: 129,
+                            code: 0,
+                            info: 0,
+                        });
                         self.result = Some(true);
                         self.probe = None;
                     }
@@ -320,34 +425,50 @@ impl V6 {
                 _ => {}
             }
         } else if self.routing && !p.dst.is_unicast_link_local() && !p.src.is_unicast_link_local() {
-            if p.hops <= 1 || self.lookup(s, p.dst).is_none() {
-                if p.next != 58 || p.data[0] >= 128 {
-                    let mut quote = vec![0; 4];
-                    quote.extend(f.payload.iter().take(1232));
-                    self.send(
-                        s,
-                        c,
-                        Packet::icmp(local, p.src, 64, if p.hops <= 1 { 3 } else { 1 }, &quote),
-                    );
-                }
-                return;
+            if p.hops <= 1 {
+                return self.error(s, c, &p, 3, 0, 0);
+            }
+            let Some((out, _)) = self.lookup(s, p.dst) else {
+                return self.error(s, c, &p, 1, 0, 0);
+            };
+            let mtu = self.mtu.get(&out).copied().unwrap_or(1500);
+            if p.data.len() + 40 > usize::from(mtu) {
+                return self.error(s, c, &p, 2, 0, mtu.into());
             }
             p.hops -= 1;
             self.send(s, c, p);
         }
     }
     pub fn start(&mut self, s: &mut IpStack, c: &mut NetCtx, dst: Ip) -> Result<(), &'static str> {
+        self.start_probe(s, c, dst, 64, 52)
+    }
+    fn start_probe(
+        &mut self,
+        s: &mut IpStack,
+        c: &mut NetCtx,
+        dst: Ip,
+        hops: u8,
+        size: u16,
+    ) -> Result<(), &'static str> {
+        if hops == 0 || !(52..=1500).contains(&size) {
+            return Err("Invalid hop limit or packet size");
+        }
         if dst.is_multicast() || dst.is_unspecified() {
             return Err("Expected a unicast address");
         }
         let (i, _) = self.lookup(s, dst).ok_or("No IPv6 route")?;
-        let src = self.addresses[&i].0;
+        if size > self.mtu.get(&i).copied().unwrap_or(1500) {
+            return Err("Exceeds outgoing IPv6 MTU");
+        }
+        self.reply = None;
+        let src = self.source_for(i, dst).0;
         let id = self.next_id();
         self.result = None;
         self.probe = Some((id, src, dst));
         let mut body = id.to_be_bytes().to_vec();
         body.extend(b"Sund");
-        self.send(s, c, Packet::icmp(src, dst, 64, 128, &body));
+        body.resize(usize::from(size) - 44, 0);
+        self.send(s, c, Packet::icmp(src, dst, hops, 128, &body));
         c.schedule_timer(Duration::from_secs(4), DeviceTimerId::new(TIMEOUT, id));
         Ok(())
     }
@@ -417,34 +538,80 @@ pub fn ping(
     ip: Ip,
     count: u8,
 ) -> Result<u8, &'static str> {
+    let mut received = 0;
+    for _ in 0..count {
+        if probe(net, node, ip, 64, 52)?.is_some_and(|r| r.kind == 129) {
+            received += 1
+        }
+    }
+    Ok(received)
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Reply {
+    pub from: Ip,
+    pub kind: u8,
+    pub code: u8,
+    pub info: u32,
+}
+pub fn probe(
+    net: &mut sund_sim::Network,
+    node: sund_core::NodeId,
+    ip: Ip,
+    hops: u8,
+    size: u16,
+) -> Result<Option<Reply>, &'static str> {
     fn endpoint(d: &mut dyn sund_sim::device::Device) -> Option<&mut IpStack> {
         if d.as_any().is::<crate::Pc>() {
             return Some(&mut d.as_any_mut().downcast_mut::<crate::Pc>()?.stack);
         }
+        if d.as_any().is::<crate::Switch>() {
+            return Some(
+                &mut d
+                    .as_any_mut()
+                    .downcast_mut::<crate::Switch>()?
+                    .kernel
+                    .svis
+                    .as_mut()?
+                    .stack,
+            );
+        }
         Some(&mut d.as_any_mut().downcast_mut::<crate::Router>()?.stack)
     }
-    let mut received = 0;
-    for _ in 0..count {
-        net.act_on_device(node, |d, c| {
-            endpoint(d)
-                .ok_or("IPv6 unavailable")?
-                .with_v6(|v, s| v.start(s, c, ip))
-        })
-        .ok_or("Missing node")??;
-        if !net.run_until_done(100_000, |n| {
-            n.device_as::<crate::Pc>(node)
-                .map(|p| &p.stack)
-                .or_else(|| n.device_as::<crate::Router>(node).map(|r| &r.stack))
-                .and_then(|s| s.v6.as_ref()?.result)
-                .is_some()
-        }) {
-            return Err("IPv6 probe budget exceeded");
+
+    net.act_on_device(node, |d, c| {
+        if let Some(sw) = d.as_any_mut().downcast_mut::<crate::Switch>() {
+            sw.kernel.sync_svis(c)
         }
-        if net.act_on_device(node, |d, _| endpoint(d)?.v6.as_ref()?.result) == Some(Some(true)) {
-            received += 1;
+        let result = endpoint(d)
+            .ok_or("IPv6 unavailable")?
+            .with_v6(|v, s| v.start_probe(s, c, ip, hops, size));
+        if let Some(sw) = d.as_any_mut().downcast_mut::<crate::Switch>() {
+            sw.kernel.drain_svis(c)
         }
+        result
+    })
+    .ok_or("Missing node")??;
+    if !net.run_until_done(100_000, |n| {
+        n.device_as::<crate::Pc>(node)
+            .map(|p| &p.stack)
+            .or_else(|| n.device_as::<crate::Router>(node).map(|r| &r.stack))
+            .or_else(|| {
+                Some(
+                    &n.device_as::<crate::Switch>(node)?
+                        .kernel
+                        .svis
+                        .as_ref()?
+                        .stack,
+                )
+            })
+            .and_then(|s| s.v6.as_ref()?.result)
+            .is_some()
+    }) {
+        return Err("IPv6 probe budget exceeded");
     }
-    Ok(received)
+    Ok(net
+        .act_on_device(node, |d, _| endpoint(d)?.v6.as_ref()?.reply)
+        .flatten())
 }
 pub const DAD: u16 = 16;
 const ALL_NODES: Ip = Ip::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
@@ -544,7 +711,11 @@ impl V6 {
                 Some(i),
                 format!("{} duplicate address {target}", self.source()),
             );
-        } else if probe && self.addresses.get(&i).is_some_and(|a| a.0 == target) {
+        } else if probe
+            && (self.all().any(|(j, a)| j == i && a.0 == target)
+                || (self.addresses.contains_key(&i)
+                    && target == link_local(s.interface(i).unwrap().mac)))
+        {
             let mut body = vec![if self.routing { 160 } else { 32 }, 0, 0, 0];
             body.extend(target.octets());
             body.extend([2, 1]);
@@ -624,8 +795,13 @@ impl V6 {
             else {
                 return;
             };
+            if self.suppress.contains(&i) {
+                return;
+            }
             // RA fixed fields, source link-layer address, autonomous on-link prefix.
             let mut body = vec![64, 0, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+            body[2..4]
+                .copy_from_slice(&self.lifetime.get(&i).copied().unwrap_or(180).to_be_bytes());
             if self.pool.as_ref().is_some_and(|p| p.interface == Some(i)) {
                 body[1] = 128;
             }

@@ -77,7 +77,7 @@ pub fn build_tables() -> ModeTables {
     add_router_show(&mut user);
 
     // ---------------- Privileged EXEC ----------------
-    crate::ipv6::show(&mut user);
+    crate::ipv6::show(&mut user, false);
     user.add(
         &[L("show"), L("ipv6"), L("dhcp"), L("binding")],
         "Active DHCPv6 bindings",
@@ -586,6 +586,7 @@ pub fn build_tables() -> ModeTables {
     let mut svi = Node::default();
     crate::diagnostics::interface(&mut svi);
     crate::ospf::interface(&mut svi);
+    crate::ipv6::interface(&mut svi);
     crate::acl::bindings(&mut svi);
     svi.add(
         &[L("ip"), L("helper-address"), P(ParamKind::Ipv4)],
@@ -623,8 +624,8 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- PC console ----------------
     let mut pc = Node::default();
+    crate::ipv6::show(&mut pc, true);
     crate::diagnostics::register(&mut pc, true);
-    crate::ipv6::show(&mut pc);
     pc.add(
         &[L("ipconfig"), L("/dhcp6")],
         "Acquire a stateful IPv6 lease",

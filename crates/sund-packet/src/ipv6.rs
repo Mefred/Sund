@@ -52,7 +52,17 @@ impl Packet {
         Ok(b)
     }
     pub fn icmp(src: Ipv6Addr, dst: Ipv6Addr, hops: u8, kind: u8, body: &[u8]) -> Self {
-        let mut data = vec![kind, 0, 0, 0];
+        Self::icmp_code(src, dst, hops, kind, 0, body)
+    }
+    pub fn icmp_code(
+        src: Ipv6Addr,
+        dst: Ipv6Addr,
+        hops: u8,
+        kind: u8,
+        code: u8,
+        body: &[u8],
+    ) -> Self {
+        let mut data = vec![kind, code, 0, 0];
         data.extend(body);
         let sum = pseudo_header_checksum(&src.octets(), &dst.octets(), 58, &data);
         data[2..4].copy_from_slice(&sum.to_be_bytes());

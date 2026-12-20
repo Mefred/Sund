@@ -38,7 +38,19 @@ pub fn pool_table() -> Node {
     n
 }
 
-pub fn show(n: &mut Node) {
+pub const TRACE: u16 = 336;
+pub const SIZED: u16 = 337;
+pub fn show(n: &mut Node, pc: bool) {
+    n.add(
+        &[L(if pc { "tracert" } else { "traceroute" }), P(Ipv6)],
+        "Trace IPv6 hops",
+        TRACE,
+    );
+    n.add(
+        &[L("ping"), P(Ipv6), L("size"), P(Number)],
+        "IPv6 probe size 52-1500",
+        SIZED,
+    );
     n.add(
         &[L("show"), L("ipv6"), L("interface"), L("brief")],
         "IPv6 interface addresses",
@@ -102,6 +114,49 @@ pub fn configure(global: &mut Node, iface: &mut Node) {
         "Remove static IPv6 route",
         DELETE,
     );
+    interface(iface);
+}
+pub const LIFE: u16 = 330;
+const SUPPRESS: u16 = 331;
+const RESUME: u16 = 332;
+const RESET: u16 = 333;
+const MTU: u16 = 334;
+pub const RESET_MTU: u16 = 335;
+pub fn interface(iface: &mut Node) {
+    iface.add(
+        &[L("ipv6"), L("nd"), L("ra"), L("lifetime"), P(Number)],
+        "Default router lifetime in seconds",
+        LIFE,
+    );
+    iface.add(
+        &[L("no"), L("ipv6"), L("nd"), L("ra"), L("lifetime")],
+        "Restore router lifetime",
+        RESET,
+    );
+    iface.add(
+        &[L("ipv6"), L("nd"), L("ra"), L("suppress"), L("all")],
+        "Suppress router advertisements",
+        SUPPRESS,
+    );
+    iface.add(
+        &[
+            L("no"),
+            L("ipv6"),
+            L("nd"),
+            L("ra"),
+            L("suppress"),
+            L("all"),
+        ],
+        "Enable router advertisements",
+        RESUME,
+    );
+    iface.add(&[L("ipv6"), L("mtu"), P(Number)], "IPv6 MTU 1280-1500", MTU);
+    iface.add(&[L("no"), L("ipv6"), L("mtu")], "Reset IPv6 MTU", RESET_MTU);
+    iface.add(
+        &[L("no"), L("ipv6"), L("address"), P(Word)],
+        "Remove one address",
+        REMOVE,
+    );
     iface.add(
         &[L("ipv6"), L("address"), P(Word)],
         "Address and prefix length",
@@ -116,6 +171,17 @@ pub fn configure(global: &mut Node, iface: &mut Node) {
 fn stack(d: &mut dyn sund_sim::device::Device) -> Option<&mut IpStack> {
     if d.as_any().is::<Pc>() {
         return Some(&mut d.as_any_mut().downcast_mut::<Pc>()?.stack);
+    }
+    if d.as_any().is::<sund_devices::Switch>() {
+        return Some(
+            &mut d
+                .as_any_mut()
+                .downcast_mut::<sund_devices::Switch>()?
+                .kernel
+                .svis
+                .as_mut()?
+                .stack,
+        );
     }
     Some(&mut d.as_any_mut().downcast_mut::<Router>()?.stack)
 }
@@ -173,6 +239,44 @@ pub fn execute(
         }
         return Ok(());
     }
+    if matches!(id, TRACE | SIZED) {
+        let ip = args
+            .iter()
+            .find_map(|a| a.get(Ipv6))
+            .and_then(|v| v.parse().ok())
+            .ok_or("Expected IPv6 destination")?;
+        let size = if id == SIZED {
+            last.parse().map_err(|_| "Invalid size")?
+        } else {
+            52
+        };
+        let mut lines = vec![];
+        for hop in 1..=30 {
+            let ttl = if id == TRACE { hop } else { 64 };
+            let r = sund_devices::ipv6::probe(net, node, ip, ttl, size)?;
+            lines.push(match r {
+                None => format!("{ttl} *"),
+                Some(r) => format!(
+                    "{ttl} {} {}",
+                    r.from,
+                    match r.kind {
+                        129 => "Echo reply".into(),
+                        3 => "Time exceeded".into(),
+                        2 => format!("Packet too big MTU {}", r.info),
+                        4 => format!("Parameter problem pointer {}", r.info),
+                        _ => format!("Unreachable code {}", r.code),
+                    }
+                ),
+            });
+            if id == SIZED || r.is_some_and(|r| r.kind != 3) {
+                break;
+            }
+        }
+        for line in lines {
+            h.write_line(&line)
+        }
+        return Ok(());
+    }
     if id == ECHO {
         let ip = last.parse().map_err(|_| "Expected IPv6 destination")?;
         let count = if mode == Mode::PcConsole { 4 } else { 5 };
@@ -185,6 +289,9 @@ pub fn execute(
     }
     let rows = net
         .act_on_device(node, |d, c| {
+            if let Some(sw) = d.as_any_mut().downcast_mut::<sund_devices::Switch>() {
+                sw.kernel.sync_svis(c)
+            }
             let s = stack(d).ok_or("IPv6 unavailable")?;
             s.with_v6(|v, s| -> Result<Vec<String>, &'static str> {
                 let mut lines = vec![];
@@ -292,6 +399,43 @@ pub fn execute(
                             }
                         }
                     }
+                    LIFE..=RESET_MTU => {
+                        let Mode::IfConfig(i) = mode else {
+                            return Err("Select an interface");
+                        };
+                        match id {
+                            LIFE => {
+                                v.lifetime.insert(
+                                    i,
+                                    last.parse::<u16>()
+                                        .ok()
+                                        .filter(|n| (1..=9000).contains(n))
+                                        .ok_or("Expected lifetime 1-9000")?,
+                                );
+                            }
+                            RESET => {
+                                v.lifetime.remove(&i);
+                            }
+                            SUPPRESS => {
+                                v.suppress.insert(i);
+                            }
+                            RESUME => {
+                                v.suppress.remove(&i);
+                            }
+                            MTU => {
+                                v.mtu.insert(
+                                    i,
+                                    last.parse::<u16>()
+                                        .ok()
+                                        .filter(|n| (1280..=1500).contains(n))
+                                        .ok_or("Expected MTU 1280-1500")?,
+                                );
+                            }
+                            _ => {
+                                v.mtu.remove(&i);
+                            }
+                        }
+                    }
                     ADDR | REMOVE => {
                         let i = match mode {
                             Mode::IfConfig(i) => i,
@@ -302,14 +446,17 @@ pub fn execute(
                             return Err("Configure dot1Q first");
                         }
                         if id == REMOVE {
-                            v.set(i, None)
+                            if args.iter().any(|a| a.get(Word).is_some()) {
+                                v.remove(i, Prefix::parse(last).ok_or("Invalid prefix")?)?
+                            } else {
+                                v.set(i, None)
+                            }
                         } else {
                             let p = Prefix::parse(last)
                                 .filter(|p| valid(p.0))
                                 .ok_or("Expected unicast IPv6 address/prefix")?;
-                            if v.addresses
-                                .iter()
-                                .any(|(&j, a)| i != j && (a.contains(p.0) || p.contains(a.0)))
+                            if v.all()
+                                .any(|(j, a)| i != j && (a.contains(p.0) || p.contains(a.0)))
                             {
                                 return Err("Overlapping IPv6 prefix");
                             }
@@ -318,7 +465,11 @@ pub fn execute(
                                 v.auto = false;
                                 v.routes.clear();
                             }
-                            v.set(i, Some(p));
+                            if mode == Mode::PcConsole {
+                                v.set(i, Some(p));
+                            } else {
+                                v.add(i, p)
+                            }
                         }
                     }
                     ROUTING | STOP => v.routing = id == ROUTING,
@@ -359,7 +510,7 @@ pub fn execute(
                                 if v.routing { "enabled" } else { "disabled" }
                             ));
                         }
-                        for (&i, &a) in &v.addresses {
+                        for (i, a) in v.all() {
                             let name = &s.interface(i).unwrap().name;
                             if id == BRIEF {
                                 lines.push(format!(

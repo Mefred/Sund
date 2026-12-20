@@ -120,14 +120,6 @@ impl Router {
                     ));
                 }
             }
-            if let Some(p) = self
-                .stack
-                .v6
-                .as_ref()
-                .and_then(|v| v.addresses.get(&iface.port))
-            {
-                lines.push(format!(" ipv6 address {p}"));
-            }
             if let Some(pool) = self
                 .stack
                 .v6
@@ -368,6 +360,20 @@ impl IpStack {
 
 impl IpStack {
     pub(crate) fn binding_config(&self, lines: &mut Vec<String>, port: u16) {
+        if let Some(v) = &self.v6 {
+            for (_, p) in v.all().filter(|(i, _)| *i == port) {
+                lines.push(format!(" ipv6 address {p}"))
+            }
+            if let Some(n) = v.lifetime.get(&port) {
+                lines.push(format!(" ipv6 nd ra lifetime {n}"))
+            }
+            if v.suppress.contains(&port) {
+                lines.push(" ipv6 nd ra suppress all".into())
+            }
+            if let Some(n) = v.mtu.get(&port) {
+                lines.push(format!(" ipv6 mtu {n}"))
+            }
+        }
         if self.mtu(port) != 1500 {
             lines.push(format!(" ip mtu {}", self.mtu(port)));
         }

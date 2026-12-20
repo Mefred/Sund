@@ -174,6 +174,7 @@ fn slaac_detects_a_live_owner_and_recovers_after_readdressing() {
         "enable",
         "conf t",
         "int gi0/0",
+        &format!("no ipv6 address {address}"),
         "ipv6 address 2001:db8:1::1/64",
         "end",
     ] {
@@ -446,4 +447,53 @@ fn dhcp6_accepts_a_reply_on_the_final_request_attempt() {
     assert_eq!(sent("DHCPv6 Solicit"), 1);
     assert_eq!(sent("DHCPv6 Request"), 5);
     assert!(cmd(&mut s, "PC0", "show ipv6 dhcp interface").contains("::100"));
+}
+
+#[test]
+fn ipv6_svis_multiple_prefixes_and_reopen() {
+    let mut s = Studio::open("svi.sund", include_bytes!("../../../labs/svi.sund"))
+        .unwrap()
+        .0;
+    for line in [
+        "enable",
+        "conf t",
+        "ipv6 unicast-routing",
+        "int vlan 10",
+        "ipv6 address 2001:db8:10::1/64",
+        "ipv6 address 2001:db8:30::1/64",
+        "ipv6 nd ra lifetime 42",
+        "no shut",
+        "exit",
+        "int vlan 20",
+        "ipv6 mtu 1300",
+        "ipv6 address 2001:db8:20::1/64",
+        "no shut",
+        "end",
+    ] {
+        cmd(&mut s, "SW0", line);
+    }
+    for (pc, v) in [("PC0", 30), ("PC1", 20)] {
+        cmd(&mut s, pc, &format!("ipconfig /ipv6 2001:db8:{v}::10/64"));
+        cmd(&mut s, pc, &format!("ipconfig /gw6 2001:db8:{v}::1"));
+    }
+    for _ in 0..2 {
+        assert!(
+            cmd(&mut s, "PC0", "ping 2001:db8:20::10 size 1400")
+                .contains("Packet too big MTU 1300")
+        );
+        assert!(cmd(&mut s, "PC0", "ping 2001:db8:20::10 size 1300").contains("Echo reply"));
+        let trace = s
+            .terminal("PC0", "tracert 2001:db8:20::10", false)
+            .unwrap()
+            .output
+            .join("\n");
+        assert!(
+            trace.contains("1 2001:db8:30::1 Time exceeded")
+                && trace.contains("2 2001:db8:20::10 Echo reply"),
+            "{trace}"
+        );
+        let out = cmd(&mut s, "PC0", "ping 2001:db8:20::10");
+        assert!(out.contains("Received = 4"), "{out}");
+        s = Studio::open("svi.sbf", &s.doc.to_sbf().unwrap()).unwrap().0;
+    }
 }
