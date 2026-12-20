@@ -28,6 +28,9 @@ pub const HELLO: u16 = 295;
 const DEAD: u16 = 296;
 const NO_HELLO: u16 = 297;
 pub const NO_DEAD: u16 = 298;
+pub const BROADCAST: u16 = 311;
+const PRIORITY: u16 = 312;
+pub const RESET_PRIORITY: u16 = 313;
 pub fn register(global: &mut Node) -> Node {
     global.add(
         &[L("router"), L("ospf"), P(Number)],
@@ -73,6 +76,21 @@ pub fn register(global: &mut Node) -> Node {
     n
 }
 pub fn interface(n: &mut Node) {
+    n.add(
+        &[L("ip"), L("ospf"), L("network"), L("broadcast")],
+        "Elect a designated router on a shared segment",
+        BROADCAST,
+    );
+    n.add(
+        &[L("ip"), L("ospf"), L("priority"), P(Number)],
+        "Election priority (0-255, zero excludes this interface)",
+        PRIORITY,
+    );
+    n.add(
+        &[L("no"), L("ip"), L("ospf"), L("priority")],
+        "Restore election priority 1",
+        RESET_PRIORITY,
+    );
     for (name, set, reset) in [
         ("hello-interval", HELLO, NO_HELLO),
         ("dead-interval", DEAD, NO_DEAD),
@@ -222,7 +240,7 @@ pub fn execute(
                     p.networks.insert(pair, area);
                 }
             }
-            COST | RESET | MULTI | SINGLE | HELLO..=NO_DEAD => {
+            COST | RESET | MULTI | SINGLE | HELLO..=NO_DEAD | BROADCAST..=RESET_PRIORITY => {
                 let Mode::IfConfig(i) = mode else {
                     return Err("Select a routed interface");
                 };
@@ -234,8 +252,10 @@ pub fn execute(
                         NO_HELLO=>p.set_timers(i,10,dead),
                         _=>p.set_timers(i,hello,40),
                     }
-                }else if matches!(h, MULTI | SINGLE) {
-                    p.set_multipoint(i, h == MULTI);
+                }else if matches!(h, MULTI | SINGLE | BROADCAST) {
+                    p.set_network(i,h==MULTI,h==BROADCAST);
+                }else if matches!(h,PRIORITY|RESET_PRIORITY){
+                    p.set_priority(i,if h==PRIORITY{last.parse::<u8>().map_err(|_|"Expected priority 0-255")?}else{1});
                 } else if h == COST {
                     p.costs.insert(i, number()?);
                 } else {
@@ -255,6 +275,7 @@ pub fn execute(
                         n.address,
                         s.interfaces[i as usize].as_ref().unwrap().name
                     ));
+                    if let Some(e)=p.elections.get(&i){rows.push(format!("  {} priority {}",e.role(n.address),n.priority));}
                     if h == DETAIL {
                         rows.push(format!(
                             "  Request list {}  Retransmission queue {}",
@@ -269,8 +290,20 @@ pub fn execute(
                 for (id, seq, age) in p.database(now) {
                     rows.push(format!("{id} {age}s 0x{seq:08x}"));
                 }
+                for (dr,origin,attached) in p.network_database(){
+                    rows.push(format!("Network-LSA {dr} advertising router {origin} attached {attached:?}"));
+                }
             }
             SHOW => {
+                for &i in &p.broadcast{
+                    if let Some(iface)=s.interfaces.get(i as usize).and_then(Option::as_ref){
+                        let state=match (p.elections.get(&i),iface.ip){
+                            (Some(e),Some(addr))=>format!("{} DR {} BDR {}",e.role(addr),e.dr,e.bdr),
+                            _=>"Inactive".into(),
+                        };
+                        rows.push(format!("{} broadcast priority {} {state}",iface.name,p.priority(i)));
+                    }
+                }
                 for (&i,&(hello,dead)) in &p.intervals{
                     if let Some(iface)=s.interfaces.get(i as usize).and_then(Option::as_ref){
                         rows.push(format!("{} Hello {hello}s Dead {dead}s",iface.name));

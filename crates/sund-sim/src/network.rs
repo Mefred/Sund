@@ -232,6 +232,8 @@ impl Network {
                 self.links.last().unwrap().config.bandwidth_bps
             ),
         });
+        self.nodes[a.0.0 as usize].cable_changed(a.1);
+        self.nodes[b.0.0 as usize].cable_changed(b.1);
         self.bridge_change(a, b, true);
         Ok(id)
     }
@@ -270,6 +272,8 @@ impl Network {
         let link = self.links.remove(idx);
         self.port_links.detach(link.a.0, link.a.1);
         self.port_links.detach(link.b.0, link.b.1);
+        self.nodes[link.a.0 as usize].cable_changed(link.a.1);
+        self.nodes[link.b.0 as usize].cable_changed(link.b.1);
         self.log.push(LogEntry {
             flight: None,
             time: self.scheduler.now(),
@@ -851,7 +855,9 @@ pub(crate) fn start_tx(
                 Ipv4Protocol::Other(89) => {
                     if let Some(packet) = sund_packet::ospf::Packet::decode(&ip.payload) {
                         let action = match packet.message {
-                            sund_packet::ospf::Message::Hello { .. } => "Hello".to_string(),
+                            sund_packet::ospf::Message::Hello { priority, dr, bdr, .. } => {
+                                format!("Hello priority {priority} DR {dr} BDR {bdr}")
+                            }
                             sund_packet::ospf::Message::Description(d) => format!(
                                 "Database Description seq {} flags {:03b} headers {}",
                                 d.sequence,
@@ -863,7 +869,11 @@ pub(crate) fn start_tx(
                             }
                             sund_packet::ospf::Message::Ack(_) => "LS Ack".to_string(),
                             sund_packet::ospf::Message::Update(l) => {
-                                format!("LS Update {} seq {:08x}", l.origin, l.sequence)
+                                if let Some(n) = l.network {
+                                    format!("LS Update Network-LSA {} attached {:?}", n.dr, n.attached)
+                                } else {
+                                    format!("LS Update {} seq {:08x}", l.origin, l.sequence)
+                                }
                             }
                         };
                         summary.push_str(&format!(

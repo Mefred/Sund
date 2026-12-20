@@ -292,3 +292,77 @@ fn mismatched_timers_and_fast_dead_interval() {
     run(&mut s, 5);
     assert!(!route(&mut s));
 }
+
+fn broadcast_lab() -> Studio {
+    let mut s = Studio::open(
+        "broadcast.sund",
+        include_bytes!("../../../labs/broadcast.sund"),
+    )
+    .unwrap()
+    .0;
+    for (i, priority) in [0, 100, 0, 50].into_iter().enumerate() {
+        for c in [
+            "enable",
+            "conf t",
+            "router ospf 1",
+            "network 0.0.0.0 255.255.255.255 area 0",
+            "exit",
+            if i == 0 { "int gi0/1" } else { "int gi0/0" },
+            "ip ospf network broadcast",
+            &format!("ip ospf priority {priority}"),
+            "ip ospf hello-interval 2",
+            "ip ospf dead-interval 8",
+            "end",
+        ] {
+            cmd(&mut s, &format!("R{i}"), c);
+        }
+    }
+    Studio::open("broadcast.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0
+}
+#[test]
+fn broadcast_election_transit_and_promotion() {
+    let mut s = broadcast_lab();
+    run(&mut s, 4);
+    assert!(cmd(&mut s, "R1", "show ip ospf").contains("Waiting"));
+    run(&mut s, 20);
+    for r in ["R0", "R1", "R2", "R3"] {
+        let state = cmd(&mut s, r, "show ip ospf");
+        assert!(state.contains("DR 192.0.2.2 BDR 192.0.2.4"), "{r}: {state}");
+        let table = cmd(&mut s, r, "show ip ospf neighbor");
+        assert_eq!(
+            table.matches("Full").count(),
+            if r == "R0" || r == "R2" { 2 } else { 3 },
+            "{r}: {table}"
+        );
+    }
+    assert!(cmd(&mut s, "R0", "show ip ospf neighbor").contains("2-Way"));
+    let db = cmd(&mut s, "R0", "show ip ospf database");
+    assert!(db.contains("Network-LSA 192.0.2.2"), "{db}");
+    let routes = cmd(&mut s, "R0", "show ip route");
+    assert!(
+        routes.contains("10.2.0.0/24 [110/2] via 192.0.2.3"),
+        "{routes}"
+    );
+    let report = s.grade().unwrap();
+    assert!(report.contains("Score 10/10"), "{report}");
+    s.net.disconnect(NodeId(1), 0).unwrap();
+    run(&mut s, 18);
+    let state = cmd(&mut s, "R0", "show ip ospf");
+    assert!(state.contains("DR 192.0.2.4 BDR 0.0.0.0"), "{state}");
+    let routes = cmd(&mut s, "R0", "show ip route");
+    assert!(!routes.contains("10.3.0.0/24"), "{routes}");
+    assert!(cmd(&mut s, "PC0", "ping 10.2.0.10").contains("Received = 4"));
+    s.net
+        .connect(
+            (NodeId(1), 0),
+            (NodeId(5), 1),
+            sund_sim::LinkConfig::ethernet(100000000),
+        )
+        .unwrap();
+    run(&mut s, 28);
+    let state = cmd(&mut s, "R0", "show ip ospf");
+    assert!(state.contains("DR 192.0.2.4 BDR 192.0.2.2"), "{state}");
+    assert!(cmd(&mut s, "R0", "show ip route").contains("10.3.0.0/24"));
+}

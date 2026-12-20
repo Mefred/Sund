@@ -283,6 +283,18 @@ impl IpStack {
 }
 
 impl Device for Router {
+    fn cable_changed(&mut self, port: u16) {
+        let Some(p) = &mut self.stack.ospf else { return };
+        if p.broadcast.contains(&port) {
+            p.reset_port(port);
+        }
+        for (&i, sub) in &self.stack.dot1q {
+            if sub.parent == port && p.broadcast.contains(&i) {
+                p.reset_port(i);
+            }
+        }
+    }
+
     fn node(&self) -> NodeId {
         self.node
     }
@@ -348,6 +360,14 @@ impl IpStack {
 
 impl IpStack {
     pub(crate) fn binding_config(&self, lines: &mut Vec<String>, port: u16) {
+        if let Some(p) = &self.ospf {
+            if p.broadcast.contains(&port) {
+                lines.push(" ip ospf network broadcast".into());
+            }
+            if let Some(priority) = p.priorities.get(&port) {
+                lines.push(format!(" ip ospf priority {priority}"));
+            }
+        }
         if self.ospf.as_ref().is_some_and(|p| p.multipoint.contains(&port)) {
             lines.push(" ip ospf network point-to-multipoint".into());
         }

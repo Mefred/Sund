@@ -1,6 +1,6 @@
-//! Point-to-point database exchange. The higher router ID clocks the
+//! Per-neighbor database exchange. The higher router ID clocks the
 //! exchange. The other side caches its last answer for duplicate polls.
-use super::{BTreeMap, Entry, Ip};
+use super::{BTreeMap, Entry, Key};
 use sund_packet::ospf::{Description, INIT, MASTER, MORE, Message, PAGE};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub(super) struct Exchange {
     last: Option<Description>,
     due: u64,
     progress: u64,
-    wanted: BTreeMap<Ip, i32>,
+    wanted: BTreeMap<Key, i32>,
 }
 impl Exchange {
     pub fn stalled(&self, now: u64) -> bool {
@@ -32,7 +32,7 @@ impl Exchange {
     pub fn requested(&self) -> usize {
         self.wanted.len()
     }
-    pub fn start(master: bool, now: u64, db: &BTreeMap<Ip, Entry>) -> Self {
+    pub fn start(master: bool, now: u64, db: &BTreeMap<Key, Entry>) -> Self {
         let sequence = now as u32;
         Self {
             progress: now,
@@ -62,7 +62,7 @@ impl Exchange {
     pub fn receive(
         &mut self,
         d: Description,
-        db: &BTreeMap<Ip, Entry>,
+        db: &BTreeMap<Key, Entry>,
         now: u64,
     ) -> Option<Message> {
         if (d.flags & MASTER != 0) == self.master || self.state == State::Init {
@@ -91,7 +91,7 @@ impl Exchange {
             self.sequence = d.sequence;
         }
         for h in &d.headers {
-            let origin = Ip::new(h[8], h[9], h[10], h[11]);
+            let origin = Key::header(h)?;
             let seq = i32::from_be_bytes(h[12..16].try_into().unwrap());
             if db.get(&origin).is_none_or(|e| e.lsa.sequence < seq) {
                 if self.wanted.len() >= 512 && !self.wanted.contains_key(&origin) {
@@ -131,7 +131,7 @@ impl Exchange {
         }
         self.last.clone().map(Message::Description)
     }
-    pub fn poll(&mut self, now: u64, db: &BTreeMap<Ip, Entry>) -> Option<Message> {
+    pub fn poll(&mut self, now: u64, db: &BTreeMap<Key, Entry>) -> Option<Message> {
         if self.state == State::Loading {
             let count = self.wanted.len();
             self.wanted
@@ -163,16 +163,18 @@ impl Exchange {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Ip;
     use super::*;
     use sund_packet::ospf::Lsa;
-    fn db(count: u32, seq: i32) -> BTreeMap<Ip, Entry> {
+    fn db(count: u32, seq: i32) -> BTreeMap<Key, Entry> {
         (1..=count)
             .map(|i| {
                 let origin = Ip::from(i);
                 (
-                    origin,
+                    Key::Router(origin),
                     Entry {
                         lsa: Lsa {
+                            network: None,
                             origin,
                             sequence: seq,
                             age: 0,
@@ -209,7 +211,7 @@ mod tests {
         assert_eq!(dd(slave.receive(poll, &b, 10)), reply);
         assert_eq!(master.receive(reply, &a, 10), None);
         assert_eq!(master.state, State::Full);
-        let request = Some(Message::Request(vec![Ip::from(1)]));
+        let request = Some(Message::Request(vec![Key::Router(Ip::from(1))]));
         assert_eq!(slave.poll(10, &b), request);
         assert_eq!(slave.poll(14, &b), None);
         assert_eq!(slave.poll(15, &b), request);

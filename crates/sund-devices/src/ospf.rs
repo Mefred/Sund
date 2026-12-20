@@ -1,4 +1,6 @@
-//! Single-area, numbered point-to-point and point-to-multipoint OSPFv2.
+//! Single-area OSPFv2 on numbered interfaces.
+mod broadcast;
+pub use broadcast::Election;
 mod exchange;
 use crate::{IpStack, Route, RouteKind};
 use exchange::{Exchange, State};
@@ -11,7 +13,7 @@ use std::{
 use sund_packet::{
     EtherType, Frame,
     ipv4::{Ipv4Packet, Ipv4Protocol},
-    ospf::{self, Link, Lsa, Message, Packet},
+    ospf::{self, Key, Link, Lsa, Message, Packet},
 };
 use sund_sim::{LogKind, NetCtx, device::DeviceTimerId};
 
@@ -22,13 +24,18 @@ pub struct Neighbor {
     pub id: Ip,
     pub address: Ip,
     pub seen: u64,
+    pub priority: u8,
+    dr: Ip,
+    bdr: Ip,
+    two: bool,
     exchange: Exchange,
     // Last send time by origin. A new instance replaces the old retransmission.
-    pending: BTreeMap<Ip, u64>,
+    pending: BTreeMap<Key, u64>,
 }
 impl Neighbor {
     pub fn state(&self) -> &'static str {
         match self.exchange.state {
+            State::Init if self.two => "2-Way",
             State::Init => "Init",
             State::ExStart => "ExStart",
             State::Exchange => "Exchange",
@@ -69,10 +76,13 @@ pub struct Process {
     pub networks: BTreeMap<Prefix, u32>,
     pub passive: BTreeSet<u16>,
     pub costs: BTreeMap<u16, u16>,
+    pub priorities: BTreeMap<u16, u8>,
+    pub broadcast: BTreeSet<u16>,
+    pub elections: BTreeMap<u16, Election>,
     pub multipoint: BTreeSet<u16>,
     pub intervals: BTreeMap<u16, (u16, u16)>,
     pub neighbors: BTreeMap<(u16, Ip), Neighbor>,
-    db: BTreeMap<Ip, Entry>,
+    db: BTreeMap<Key, Entry>,
     paths: BTreeMap<Prefix, (u32, Route)>,
     hello: BTreeMap<u16, u64>,
     dirty: bool,
@@ -93,25 +103,34 @@ impl Process {
         }
         self.reset_port(i);
     }
-    fn reset_port(&mut self, port: u16) {
+    pub(crate) fn reset_port(&mut self, port: u16) {
+        self.elections.remove(&port);
         self.neighbors.retain(|&(i, _), _| i != port);
         self.hello.remove(&port);
         self.dirty = true;
     }
-    pub fn set_multipoint(&mut self, port: u16, enabled: bool) {
-        let changed = if enabled {
-            self.multipoint.insert(port)
-        } else {
-            self.multipoint.remove(&port)
-        };
-        if changed {
-            self.reset_port(port);
+    pub fn set_network(&mut self, port: u16, multi: bool, broadcast: bool) {
+        let old = (
+            self.multipoint.contains(&port),
+            self.broadcast.contains(&port),
+        );
+        if old == (multi, broadcast) {
+            return;
         }
+        self.multipoint.remove(&port);
+        self.broadcast.remove(&port);
+        if multi {
+            self.multipoint.insert(port);
+        } else if broadcast {
+            self.broadcast.insert(port);
+        }
+        self.reset_port(port);
     }
     pub fn database(&self, now: u64) -> impl Iterator<Item = (Ip, i32, u64)> + '_ {
-        self.db
-            .iter()
-            .map(move |(&id, e)| (id, e.lsa.sequence, e.age(now)))
+        self.db.iter().filter_map(move |(&key, e)| match key {
+            Key::Router(id) => Some((id, e.lsa.sequence, e.age(now))),
+            _ => None,
+        })
     }
     pub fn cost(&self, net: Ip, mask: Ip) -> Option<u32> {
         self.paths.get(&(net, mask)).map(|x| x.0)
@@ -154,7 +173,9 @@ impl Process {
         };
         let mut ip = Ipv4Packet::new(src, ospf::GROUP, Ipv4Protocol::Other(89), bytes);
         ip.ttl = 1;
-        if let Some(dst) = peer.filter(|_| self.multipoint.contains(&i)) {
+        if let Some(dst) =
+            peer.filter(|_| self.multipoint.contains(&i) || self.broadcast.contains(&i))
+        {
             ip.dst = dst;
             let _ = s.send_via_arp(c, i, dst, ip.encode());
             return;
@@ -168,10 +189,10 @@ impl Process {
     fn install(&mut self, lsa: Lsa, now: u64, except: Option<(u16, Ip)>) {
         for (&port, n) in &mut self.neighbors {
             if n.exchange.state != State::Init && Some(port) != except {
-                n.pending.insert(lsa.origin, 0);
+                n.pending.insert(lsa.key(), 0);
             }
         }
-        self.db.insert(lsa.origin, Entry { lsa, received: now });
+        self.db.insert(lsa.key(), Entry { lsa, received: now });
         self.dirty = true;
     }
     fn receive(&mut self, s: &mut IpStack, c: &mut NetCtx, i: u16, ip: &Ipv4Packet) {
@@ -201,6 +222,9 @@ impl Process {
             hello,
             dead,
             seen,
+            priority,
+            dr,
+            bdr,
         } = p.message
         {
             let (expected, timeout) = self.timers(i);
@@ -215,7 +239,9 @@ impl Process {
             if self.neighbors.iter().any(|(&(port, addr), n)| {
                 port == i
                     && ((addr == ip.src && n.id != p.router)
-                        || (addr != ip.src && (!self.multipoint.contains(&i) || n.id == p.router)))
+                        || (addr != ip.src
+                            && ((!self.multipoint.contains(&i) && !self.broadcast.contains(&i))
+                                || n.id == p.router)))
             }) {
                 c.log(
                     LogKind::FrameDrop,
@@ -233,14 +259,22 @@ impl Process {
                 id: p.router,
                 address: ip.src,
                 seen: now,
+                priority,
+                dr,
+                bdr,
+                two: false,
                 exchange: Exchange::default(),
                 pending: BTreeMap::new(),
             });
             n.seen = now;
+            n.priority = priority;
+            n.dr = dr;
+            n.bdr = bdr;
             let two = seen.contains(&me);
-            if first || (n.exchange.state != State::Init) != two {
+            if first || n.two != two {
+                n.two = two;
                 n.pending.clear();
-                n.exchange = if two {
+                n.exchange = if two && !self.broadcast.contains(&i) {
                     Exchange::start(me > p.router, now, &self.db)
                 } else {
                     Exchange::default()
@@ -297,7 +331,9 @@ impl Process {
                 }
             }
             Message::Ack(h) => {
-                let origin = Ip::from(<[u8; 4]>::try_from(&h[8..12]).unwrap());
+                let Some(origin) = Key::header(&h) else {
+                    return;
+                };
                 if self
                     .db
                     .get(&origin)
@@ -308,8 +344,11 @@ impl Process {
                 }
             }
             Message::Update(lsa) => {
-                let origin = lsa.origin;
-                if origin.is_unspecified() || origin.is_multicast() || origin.is_broadcast() {
+                let origin = lsa.key();
+                if lsa.origin.is_unspecified()
+                    || lsa.origin.is_multicast()
+                    || lsa.origin.is_broadcast()
+                {
                     return;
                 }
                 let old = self.db.get(&origin).map(|e| e.lsa.sequence);
@@ -317,13 +356,23 @@ impl Process {
                     return;
                 }
                 self.send(s, c, i, Some(ip.src), Message::Ack(lsa.header().unwrap()));
-                if origin == me {
+                if lsa.origin == me {
+                    // A previous DR may relearn its obsolete advertisement after
+                    // rejoining. Flush it even when the local copy has expired.
+                    if lsa.network.is_some() && old.is_none() {
+                        let mut flush = lsa;
+                        flush.sequence = flush.sequence.saturating_add(1);
+                        flush.age = 3600;
+                        self.install(flush, now, None);
+                        return;
+                    }
                     if (old.is_none_or(|seq| seq < lsa.sequence)
-                        || self.db.get(&me).is_some_and(|e| {
-                            e.lsa.sequence == lsa.sequence && e.lsa.links != lsa.links
+                        || self.db.get(&origin).is_some_and(|e| {
+                            e.lsa.sequence == lsa.sequence
+                                && (e.lsa.links != lsa.links || e.lsa.network != lsa.network)
                         }))
                         && lsa.sequence < i32::MAX
-                        && let Some(local) = self.db.get_mut(&me)
+                        && let Some(local) = self.db.get_mut(&origin)
                     {
                         local.lsa.sequence = lsa.sequence;
                         local.received = now;
@@ -355,6 +404,7 @@ impl Process {
         if self.id != Some(id) || self.running_area != self.area() {
             self.running_area = self.area();
             self.id = Some(id);
+            self.elections.clear();
             self.neighbors.clear();
             self.db.clear();
             self.hello.clear();
@@ -372,6 +422,7 @@ impl Process {
                 "OSPF process suspended: exceeds 59 active interfaces",
             );
             self.paths.clear();
+            self.elections.clear();
             self.neighbors.clear();
             self.db.clear();
             return;
@@ -403,6 +454,9 @@ impl Process {
         });
         self.hello
             .retain(|i, _| ports.contains(i) && !self.passive.contains(i));
+        self.elections
+            .retain(|i, _| ports.contains(i) && !self.passive.contains(i));
+        let mut networks = vec![];
         let mut links = vec![];
         for i in ports {
             let iface = s.interface(i).unwrap();
@@ -431,6 +485,10 @@ impl Process {
             if self.passive.contains(&i) {
                 continue;
             }
+            let election = self
+                .broadcast
+                .contains(&i)
+                .then(|| self.elect(c, i, local, id, now));
             if self.hello.get(&i).is_none_or(|&due| now >= due) {
                 let (hello, dead) = self.timers(i);
                 self.send(
@@ -442,6 +500,9 @@ impl Process {
                         mask,
                         hello,
                         dead: u32::from(dead),
+                        priority: election.map_or(0, |_| self.priority(i)),
+                        dr: election.map_or(Ip::UNSPECIFIED, |e| e.dr),
+                        bdr: election.map_or(Ip::UNSPECIFIED, |e| e.bdr),
                         seen: self
                             .neighbors
                             .range((i, Ip::UNSPECIFIED)..=(i, Ip::BROADCAST))
@@ -469,7 +530,7 @@ impl Process {
                 if let Some(m) = request {
                     messages.push((n.address, m));
                 }
-                if n.full() {
+                if n.full() && election.is_none() {
                     links.push(Link::Peer {
                         router: n.id,
                         local,
@@ -477,19 +538,31 @@ impl Process {
                     });
                 }
             }
+            if election.is_some()
+                && let Some((dr, net)) = self.transit(i, mask, id)
+            {
+                links.pop();
+                links.push(Link::Transit { dr, local, cost });
+                networks.extend(net);
+            }
             for (addr, m) in messages {
                 self.send(s, c, i, Some(addr), m);
             }
         }
+        self.originate_networks(id, now, networks);
         let len = self.db.len();
-        self.db
-            .retain(|&origin, e| origin == id || e.age(now) < 3600);
+        self.db.retain(|&origin, e| {
+            origin == Key::Router(id)
+                || e.age(now) < 3600
+                || (e.lsa.age == 3600 && now.saturating_sub(e.received) < 40)
+        });
         self.dirty |= len != self.db.len();
-        let local = self.db.get(&id);
+        let local = self.db.get(&Key::Router(id));
         if local.is_none_or(|e| e.lsa.links != links || e.age(now) >= 1800) {
             let sequence = local.map_or(i32::MIN + 1, |e| e.lsa.sequence.saturating_add(1));
             self.install(
                 Lsa {
+                    network: None,
                     origin: id,
                     age: 0,
                     sequence,
@@ -528,25 +601,113 @@ impl Process {
     // Dijkstra over reciprocal advertisements. Carry the first-hop adjacency
     // along the path, with deterministic router ID and local port tie breaks.
     fn spf(&mut self, s: &IpStack, id: Ip) {
+        fn record(
+            paths: &mut BTreeMap<Prefix, (u32, Route)>,
+            network: Ip,
+            mask: Ip,
+            metric: u32,
+            via: Ip,
+            port: u16,
+        ) {
+            let key = (network, mask);
+            if paths
+                .get(&key)
+                .is_none_or(|(d, r)| (metric, via, port) < (*d, r.gateway.unwrap(), r.out_iface))
+            {
+                paths.insert(
+                    key,
+                    (
+                        metric,
+                        Route {
+                            dst: network,
+                            mask,
+                            gateway: Some(via),
+                            out_iface: port,
+                            distance: 110,
+                            kind: RouteKind::Ospf,
+                        },
+                    ),
+                );
+            }
+        }
         self.paths.clear();
+        let mut transit = BTreeMap::new();
+        for entry in self.db.values().filter(|e| e.lsa.age < 3600) {
+            let Some(net) = &entry.lsa.network else {
+                continue;
+            };
+            let dr = net.dr;
+            let origin = entry.lsa.origin;
+            if self.db.get(&Key::Router(origin)).is_some_and(|r| {
+                r.lsa
+                    .links
+                    .iter()
+                    .any(|l| matches!(l,Link::Transit{dr:d,local,..} if *d==dr && *local==dr))
+            }) {
+                transit.insert(dr, net);
+            }
+        }
         let mut queue = BinaryHeap::from([Reverse((0u32, Ip::UNSPECIFIED, 0u16, id))]);
         let mut visited = std::collections::BTreeSet::new();
         while let Some(Reverse((distance, via, port, current))) = queue.pop() {
             if !visited.insert(current) {
                 continue;
             }
-            let Some(entry) = self.db.get(&current) else {
+            let Some(entry) = self.db.get(&Key::Router(current)) else {
                 continue;
             };
             for link in &entry.lsa.links {
                 match *link {
+                    Link::Transit { dr, local, cost } => {
+                        let Some(net) = transit.get(&dr).filter(|n| n.attached.contains(&current))
+                        else {
+                            continue;
+                        };
+                        if current != id && !net.attached.contains(&id) {
+                            record(
+                                &mut self.paths,
+                                dr & net.mask,
+                                net.mask,
+                                distance + u32::from(cost),
+                                via,
+                                port,
+                            );
+                        }
+                        for &router in &net.attached {
+                            if visited.contains(&router) {
+                                continue;
+                            }
+                            let Some(addr) = self.db.get(&Key::Router(router)).and_then(|r| {
+                                r.lsa.links.iter().find_map(|l| match *l {
+                                    Link::Transit { dr: d, local, .. } if d == dr => Some(local),
+                                    _ => None,
+                                })
+                            }) else {
+                                continue;
+                            };
+                            let (hop, out) = if current == id {
+                                let Some((&(i, _), _)) = self.neighbors.iter().find(|(k, n)| {
+                                    n.two
+                                        && n.id == router
+                                        && n.address == addr
+                                        && s.interface(k.0).is_some_and(|p| p.ip == Some(local))
+                                }) else {
+                                    continue;
+                                };
+                                (addr, i)
+                            } else {
+                                (via, port)
+                            };
+                            queue.push(Reverse((distance + u32::from(cost), hop, out, router)));
+                        }
+                    }
                     Link::Peer {
                         router,
                         local,
                         cost,
                     } => {
                         if visited.contains(&router)
-                            || !self.db.get(&router).is_some_and(|e| {
+                            || !self.db.get(&Key::Router(router)).is_some_and(|e| {
                                 e.lsa
                                     .links
                                     .iter()
@@ -574,26 +735,14 @@ impl Process {
                         mask,
                         cost,
                     } if current != id => {
-                        let metric = distance + u32::from(cost);
-                        let key = (network, mask);
-                        if self.paths.get(&key).is_none_or(|(d, r)| {
-                            (metric, via, port) < (*d, r.gateway.unwrap(), r.out_iface)
-                        }) {
-                            self.paths.insert(
-                                key,
-                                (
-                                    metric,
-                                    Route {
-                                        dst: network,
-                                        mask,
-                                        gateway: Some(via),
-                                        out_iface: port,
-                                        distance: 110,
-                                        kind: RouteKind::Ospf,
-                                    },
-                                ),
-                            );
-                        }
+                        record(
+                            &mut self.paths,
+                            network,
+                            mask,
+                            distance + u32::from(cost),
+                            via,
+                            port,
+                        );
                     }
                     _ => {}
                 }

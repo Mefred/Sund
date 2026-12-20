@@ -114,6 +114,8 @@ pub trait Device {
     }
     /// Physical bridge adjacency only. Election information travels in frames.
     fn bridge_link(&mut self, _ctx: &mut NetCtx, _port: u16, _connected: bool) {}
+    /// Physical attachment changed, including links with non-bridge endpoints.
+    fn cable_changed(&mut self, _port: u16) {}
 
     /// The node this device is bound to.
     fn node(&self) -> NodeId;
