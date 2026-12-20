@@ -102,3 +102,20 @@ fn recursive_equal_cost_and_track() {
     );
     assert!(cmd(&mut s, "R0", "show track").contains("Down"));
 }
+
+#[test]
+fn manual_address_conflict_preserves_configuration() {
+    let mut s = lab();
+    let result = s
+        .terminal("PC0", "ipconfig /ip 10.1.0.20 255.255.255.0", false)
+        .unwrap()
+        .output;
+    assert!(
+        result.iter().any(|l| l.contains("Duplicate IPv4")),
+        "{result:?}"
+    );
+    assert!(cmd(&mut s, "PC0", "ipconfig").contains("10.1.0.10"));
+    cmd(&mut s, "PC0", "ipconfig /ip 10.1.0.30 255.255.255.0");
+    assert!(s.net.run_bounded(std::time::Duration::from_secs(1), 5000));
+    assert!(cmd(&mut s, "PC1", "arp -a").contains("10.1.0.30"));
+}

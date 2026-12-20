@@ -65,7 +65,7 @@ fn switch_only(handler: u16) -> bool {
 fn router_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::diagnostics::MTU..=crate::diagnostics::TRACK_ROUTE|crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|crate::ipv6::LIFE..=crate::ipv6::SIZED|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
+        crate::diagnostics::MTU..=crate::diagnostics::TRACK_ROUTE|crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|crate::ipv6::LIFE..=crate::ipv6::NO_INTERVAL|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
             | SHOW_ARP
             | SHOW_DHCP_BINDING
             | SHOW_IP_HOST
@@ -89,7 +89,7 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
     let (cache, exclude): (_, fn(u16) -> bool) = match kind {
         Some(DeviceKind::L3Switch) => (&MULTI, |h| {
             router_only(h)
-                && !matches!(h,crate::ipv6::ADDR..=crate::ipv6::ECHO|crate::ipv6::LIFE..=crate::ipv6::SIZED|crate::diagnostics::MTU|crate::diagnostics::RESET_MTU|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
+                && !matches!(h,crate::ipv6::ADDR..=crate::ipv6::ECHO|crate::ipv6::LIFE..=crate::ipv6::NO_INTERVAL|crate::diagnostics::MTU|crate::diagnostics::RESET_MTU|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
         }),
         Some(DeviceKind::Switch) => (&SWITCH, |h| {
             router_only(h) || matches!(h, IP_ROUTING | NO_ROUTING | SVI)
@@ -762,7 +762,8 @@ impl CliSession {
                     host.write_line(&format!("% {e}"));
                 }
             }
-            crate::ipv6::LIFE..=crate::ipv6::SIZED | crate::ipv6::ADDR..=crate::ipv6::CLIENT => {
+            crate::ipv6::LIFE..=crate::ipv6::NO_INTERVAL
+            | crate::ipv6::ADDR..=crate::ipv6::CLIENT => {
                 if let Err(e) = crate::ipv6::execute(host, routed_mode, handler, args, apply) {
                     host.write_line(&format!("% {e}"));
                 } else if handler == crate::ipv6::POOL {
@@ -2222,7 +2223,7 @@ impl CliSession {
                     host.write_line(&line)
                 }
             }
-            IPCONFIG => self.pc_ipconfig(host, args),
+            IPCONFIG => self.pc_ipconfig(host, args, apply),
             NSLOOKUP => {
                 let name = args
                     .iter()
@@ -2444,7 +2445,7 @@ impl CliSession {
         }
     }
 
-    fn pc_ipconfig(&mut self, host: &mut dyn CliHost, args: &[Arg]) {
+    fn pc_ipconfig(&mut self, host: &mut dyn CliHost, args: &[Arg], apply: bool) {
         // ipconfig [/all | /dhcp | /ip a m [/gw g] | /dg g | /dns d]
         let has_all = args.iter().any(|a| a.as_str() == "/all");
         let has_dhcp = args.iter().any(|a| a.as_str() == "/dhcp");
@@ -2492,12 +2493,36 @@ impl CliSession {
         if literals.iter().any(|l| l == "/ip") {
             match (ip, mask) {
                 (Some(ip), Some(mask)) => {
+                    // Replay installs configuration without advancing virtual time.
+                    let changed = !apply
+                        && with_pc(host, |pc| {
+                            pc.stack.interface(0).and_then(|p| p.ip) != Some(ip)
+                        })
+                        .unwrap_or(false);
+                    if changed {
+                        match crate::diagnostics::check_address(host, ip) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                host.write_line(&format!(
+                                    "% Duplicate IPv4 address {ip}, previous settings retained"
+                                ));
+                                return;
+                            }
+                            Err(e) => {
+                                host.write_line(&format!("% {e}"));
+                                return;
+                            }
+                        }
+                    }
                     with_pc(host, |pc| {
                         pc.set_ipv4(Some(ip), Some(mask));
                         if let Some(g) = gw {
                             pc.set_gateway(Some(g));
                         }
                     });
+                    if changed && let Err(e) = crate::diagnostics::announce(host) {
+                        host.write_line(&format!("% {e}"))
+                    }
                 }
                 _ => host.write_line("% Invalid address or mask"),
             }

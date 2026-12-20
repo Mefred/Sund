@@ -111,6 +111,23 @@ fn act<T>(
         .flatten()
         .ok_or("No IP stack")
 }
+pub fn check_address(host: &mut dyn CliHost, ip: std::net::Ipv4Addr) -> Result<bool, &'static str> {
+    for _ in 0..3 {
+        act(host, |s, c| s.test_address(c, 0, ip))??;
+        let finished = host.network().run_bounded(Duration::from_secs(1), 10000);
+        let clear = act(host, |s, _| s.finish_address_test(0))? == Some(true);
+        if !finished {
+            return Err("Probe budget exceeded");
+        }
+        if !clear {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+pub fn announce(host: &mut dyn CliHost) -> Result<(), &'static str> {
+    act(host, |s, c| s.gratuitous_arp(c, 0))?
+}
 pub fn execute(
     host: &mut dyn CliHost,
     h: u16,
@@ -169,14 +186,10 @@ pub fn execute(
             };
             with_routing_stack(host, |s| s.set_mtu(port, mtu)).ok_or("No routed interface")??;
         }
-        ANNOUNCE => act(host, |s, c| s.gratuitous_arp(c, 0))??,
+        ANNOUNCE => announce(host)?,
         ARP_TEST => {
             let ip = args[2].as_str().parse().map_err(|_| "Invalid IPv4")?;
-            act(host, |s, c| s.test_address(c, 0, ip))??;
-            if !host.network().run_bounded(Duration::from_secs(1), 10000) {
-                return Err("Probe budget exceeded");
-            }
-            let clear = act(host, |s, _| s.finish_address_test(0))? == Some(true);
+            let clear = check_address(host, ip)?;
             host.write_line(&format!(
                 "{ip}: {}",
                 if clear {

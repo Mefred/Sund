@@ -367,6 +367,9 @@ impl IpStack {
             if let Some(n) = v.lifetime.get(&port) {
                 lines.push(format!(" ipv6 nd ra lifetime {n}"))
             }
+            if let Some(period) = v.interval(port) {
+                lines.push(format!(" ipv6 nd ra interval {period}"))
+            }
             if v.suppress.contains(&port) {
                 lines.push(" ipv6 nd ra suppress all".into())
             }

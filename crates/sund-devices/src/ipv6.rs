@@ -63,6 +63,7 @@ pub struct V6 {
     conflicts: std::collections::BTreeSet<Key>,
     nud: BTreeMap<Key, (u32, u8)>,
     secondary: BTreeMap<u16, Vec<Prefix>>,
+    periodic: BTreeMap<u16, (u16, u32)>,
     pub lifetime: BTreeMap<u16, u16>,
     pub suppress: std::collections::BTreeSet<u16>,
     pub mtu: BTreeMap<u16, u16>,
@@ -367,10 +368,11 @@ impl V6 {
     fn learn(&mut self, s: &mut IpStack, c: &mut NetCtx, key: Key, mac: MacAddr) {
         let now = c.now().as_duration();
         self.nud.remove(&key);
-        if self.neighbors.len() >= 1024 && !self.neighbors.contains_key(&key) {
-            if let Some((expired, _)) = self.neighbors.pop_first() {
-                self.nud.remove(&expired);
-            }
+        if self.neighbors.len() >= 1024
+            && !self.neighbors.contains_key(&key)
+            && let Some((expired, _)) = self.neighbors.pop_first()
+        {
+            self.nud.remove(&expired);
         }
         self.neighbors
             .insert(key, (mac, now + Duration::from_secs(30)));
@@ -611,6 +613,12 @@ impl IpStack {
                     c.schedule_timer(Duration::from_millis(1001), t);
                 }
             }
+            ADVERTISE => {
+                if let Some((&i, &(period, _))) = v.periodic.iter().find(|(_, x)| x.1 == t.aux) {
+                    v.advertise(s, c, i, ALL_NODES, NODES_MAC);
+                    c.schedule_timer(Duration::from_secs(period.into()), t);
+                }
+            }
             NUD => v.nud_timer(s, c, t.aux),
             dhcp::RETRY..=dhcp::ROUTER_EXPIRE => v.dhcp_timer(s, c, t),
             DAD if v.auto && v.lease == t.aux => {
@@ -748,6 +756,7 @@ pub fn probe(
 pub const CHECK: u16 = 24;
 pub const READY: u16 = 25;
 pub const NUD: u16 = 26;
+pub const ADVERTISE: u16 = 27;
 pub const DAD: u16 = 16;
 const ALL_NODES: Ip = Ip::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
 const NODES_MAC: MacAddr = MacAddr([51, 51, 0, 0, 0, 1]);
@@ -915,6 +924,68 @@ impl V6 {
             self.restart(c, 60);
         }
     }
+    pub fn interval(&self, i: u16) -> Option<u16> {
+        self.periodic.get(&i).map(|x| x.0)
+    }
+    pub fn set_interval(
+        &mut self,
+        c: &mut NetCtx,
+        i: u16,
+        seconds: Option<u16>,
+    ) -> Result<(), &'static str> {
+        if let Some(period) = seconds {
+            if !(4..=1800).contains(&period) {
+                return Err("Expected 4-1800 seconds");
+            }
+            let token = self.next_id();
+            self.periodic.insert(i, (period, token));
+            c.schedule_timer(
+                Duration::from_secs(period.into()),
+                DeviceTimerId::new(ADVERTISE, token),
+            );
+        } else {
+            self.periodic.remove(&i);
+        }
+        Ok(())
+    }
+    fn advertise(&self, s: &mut IpStack, c: &mut NetCtx, i: u16, dst: Ip, remote: MacAddr) {
+        if !self.routing || !s.operational(i) {
+            return;
+        }
+        let mac = s.interface(i).unwrap().mac;
+        if self.state(i, link_local(mac)) != "preferred" {
+            return;
+        }
+        let Some(a) = self
+            .addresses
+            .get(&i)
+            .filter(|a| a.1 == 64 && !a.0.is_unicast_link_local())
+        else {
+            return;
+        };
+        if self.suppress.contains(&i) || self.state(i, a.0) != "preferred" {
+            return;
+        }
+        // RA fixed fields, source link-layer address, autonomous on-link prefix.
+        let mut body = vec![64, 0, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+        body[2..4].copy_from_slice(&self.lifetime.get(&i).copied().unwrap_or(180).to_be_bytes());
+        if self.pool.as_ref().is_some_and(|p| p.interface == Some(i)) {
+            body[1] = 128;
+        }
+        body.extend(mac.0);
+        body.extend([3, 4, 64, 192]);
+        body.extend(180u32.to_be_bytes());
+        body.extend(120u32.to_be_bytes());
+        body.extend([0; 4]);
+        body.extend(a.network().0.octets());
+        Self::emit(
+            s,
+            c,
+            i,
+            remote,
+            Packet::icmp(link_local(mac), dst, 255, 134, &body),
+        );
+    }
     fn discovery_message(
         &mut self,
         s: &mut IpStack,
@@ -935,41 +1006,12 @@ impl V6 {
             && p.data[8..10] == [1, 1]
             && p.data[10..] == f.src.0
         {
-            let Some(a) = self
-                .addresses
-                .get(&i)
-                .filter(|a| a.1 == 64 && !a.0.is_unicast_link_local())
-            else {
-                return;
-            };
-            if self.suppress.contains(&i) || self.state(i, a.0) != "preferred" {
-                return;
-            }
-            // RA fixed fields, source link-layer address, autonomous on-link prefix.
-            let mut body = vec![64, 0, 0, 180, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1];
-            body[2..4]
-                .copy_from_slice(&self.lifetime.get(&i).copied().unwrap_or(180).to_be_bytes());
-            if self.pool.as_ref().is_some_and(|p| p.interface == Some(i)) {
-                body[1] = 128;
-            }
-            body.extend(mac.0);
-            body.extend([3, 4, 64, 192]);
-            body.extend(180u32.to_be_bytes());
-            body.extend(120u32.to_be_bytes());
-            body.extend([0; 4]);
-            body.extend(a.network().0.octets());
-            Self::emit(
-                s,
-                c,
-                i,
-                f.src,
-                Packet::icmp(link_local(mac), p.src, 255, 134, &body),
-            );
+            self.advertise(s, c, i, p.src, f.src);
         } else if self.auto
             && p.data[0] == 134
             && i == 0
-            && p.dst == link_local(mac)
-            && f.dst == mac
+            && ((p.dst == link_local(mac) && f.dst == mac)
+                || (p.dst == ALL_NODES && f.dst == NODES_MAC))
             && p.data.len() == 56
             && p.data[16..18] == [1, 1]
             && p.data[18..24] == f.src.0

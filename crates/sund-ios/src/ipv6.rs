@@ -122,7 +122,19 @@ const RESUME: u16 = 332;
 const RESET: u16 = 333;
 const MTU: u16 = 334;
 pub const RESET_MTU: u16 = 335;
+const INTERVAL: u16 = 338;
+pub const NO_INTERVAL: u16 = 339;
 pub fn interface(iface: &mut Node) {
+    iface.add(
+        &[L("ipv6"), L("nd"), L("ra"), L("interval"), P(Number)],
+        "Send periodic advertisements every 4-1800 seconds",
+        INTERVAL,
+    );
+    iface.add(
+        &[L("no"), L("ipv6"), L("nd"), L("ra"), L("interval")],
+        "Stop periodic advertisements",
+        NO_INTERVAL,
+    );
     iface.add(
         &[L("ipv6"), L("nd"), L("ra"), L("lifetime"), P(Number)],
         "Default router lifetime in seconds",
@@ -400,11 +412,17 @@ pub fn execute(
                             }
                         }
                     }
-                    LIFE..=RESET_MTU => {
+                    LIFE..=RESET_MTU | INTERVAL | NO_INTERVAL => {
                         let Mode::IfConfig(i) = mode else {
                             return Err("Select an interface");
                         };
                         match id {
+                            INTERVAL => v.set_interval(
+                                c,
+                                i,
+                                Some(last.parse().map_err(|_| "Invalid RA interval")?),
+                            )?,
+                            NO_INTERVAL => v.set_interval(c, i, None)?,
                             LIFE => {
                                 v.lifetime.insert(
                                     i,

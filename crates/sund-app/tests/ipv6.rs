@@ -519,3 +519,45 @@ fn manual_duplicate_is_excluded_and_neighbor_revalidated() {
     advance(&mut s, 8);
     assert!(cmd(&mut s, "PC0", "show ipv6 neighbors").contains("REACHABLE"));
 }
+
+#[test]
+fn periodic_advertisements_reach_a_host_after_solicitations_stop() {
+    let mut s = lab();
+    enable(&mut s);
+    for line in [
+        "conf t",
+        "int gi0/0",
+        "ipv6 nd ra suppress all",
+        "ipv6 nd ra lifetime 30",
+        "ipv6 nd ra interval 5",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    assert!(cmd(&mut s, "PC0", "ipconfig /auto6").contains("pending"));
+    let mut s = Studio::open("ra.sbf", &s.doc.to_sbf().unwrap()).unwrap().0;
+    advance(&mut s, 25);
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("No IPv6 entries"));
+    for line in [
+        "enable",
+        "conf t",
+        "int gi0/0",
+        "no ipv6 nd ra suppress all",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 7);
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:2::10").contains("Received = 4"));
+    for line in [
+        "conf t",
+        "int gi0/0",
+        "no ipv6 nd ra interval",
+        "ipv6 nd ra suppress all",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 40);
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("No IPv6 entries"));
+}
