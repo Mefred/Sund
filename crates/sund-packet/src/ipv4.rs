@@ -210,10 +210,7 @@ impl Ipv4Packet {
     pub fn summary(&self) -> String {
         format!(
             "{} {} -> {} ttl {}",
-            self.protocol,
-            self.src,
-            self.dst,
-            self.ttl
+            self.protocol, self.src, self.dst, self.ttl
         )
     }
 }

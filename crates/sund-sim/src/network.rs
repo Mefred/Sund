@@ -855,7 +855,9 @@ pub(crate) fn start_tx(
                 Ipv4Protocol::Other(89) => {
                     if let Some(packet) = sund_packet::ospf::Packet::decode(&ip.payload) {
                         let action = match packet.message {
-                            sund_packet::ospf::Message::Hello { priority, dr, bdr, .. } => {
+                            sund_packet::ospf::Message::Hello {
+                                priority, dr, bdr, ..
+                            } => {
                                 format!("Hello priority {priority} DR {dr} BDR {bdr}")
                             }
                             sund_packet::ospf::Message::Description(d) => format!(
@@ -870,7 +872,10 @@ pub(crate) fn start_tx(
                             sund_packet::ospf::Message::Ack(_) => "LS Ack".to_string(),
                             sund_packet::ospf::Message::Update(l) => {
                                 if let Some(n) = l.network {
-                                    format!("LS Update Network-LSA {} attached {:?}", n.dr, n.attached)
+                                    format!(
+                                        "LS Update Network-LSA {} attached {:?}",
+                                        n.dr, n.attached
+                                    )
                                 } else {
                                     format!("LS Update {} seq {:08x}", l.origin, l.sequence)
                                 }
@@ -889,10 +894,21 @@ pub(crate) fn start_tx(
                 }
                 Ipv4Protocol::Tcp if ip.fragment_offset == 0 => {
                     if let Ok(t) = sund_packet::tcp::TcpSegment::decode(&ip.payload) {
-                        let flags = [(2,"SYN"),(16,"ACK"),(1,"FIN"),(4,"RST"),(8,"PSH")]
-                            .into_iter().filter(|(bit,_)| t.flags & bit != 0)
-                            .map(|(_,name)|name).collect::<Vec<_>>().join(",");
-                        summary.push_str(&format!(" {} → {} [{flags}] seq {} ack {} win {} len {}",t.src_port,t.dst_port,t.seq,t.ack,t.window,t.payload.len()));
+                        let flags = [(2, "SYN"), (16, "ACK"), (1, "FIN"), (4, "RST"), (8, "PSH")]
+                            .into_iter()
+                            .filter(|(bit, _)| t.flags & bit != 0)
+                            .map(|(_, name)| name)
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        summary.push_str(&format!(
+                            " {} → {} [{flags}] seq {} ack {} win {} len {}",
+                            t.src_port,
+                            t.dst_port,
+                            t.seq,
+                            t.ack,
+                            t.window,
+                            t.payload.len()
+                        ));
                     }
                 }
                 Ipv4Protocol::Udp => {
