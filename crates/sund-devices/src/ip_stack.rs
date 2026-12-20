@@ -27,7 +27,7 @@ use sund_packet::dhcp::{
     DHCP_CLIENT_PORT, DHCP_SERVER_PORT, DhcpMessage, DhcpOption, MessageType, Op,
 };
 use sund_packet::dns::{CLASS_IN, DNS_PORT, DnsMessage, DnsRecord, TYPE_A};
-use sund_packet::ethernet::{DEFAULT_MTU, EtherType, Frame};
+use sund_packet::ethernet::{EtherType, Frame};
 use sund_packet::icmp::{
     CODE_HOST_UNREACHABLE, CODE_NET_UNREACHABLE, CODE_PORT_UNREACHABLE, CODE_TTL_EXPIRED, Icmpv4,
     TYPE_DEST_UNREACHABLE, TYPE_ECHO_REPLY, TYPE_ECHO_REQUEST, TYPE_TIME_EXCEEDED,
@@ -479,6 +479,8 @@ pub struct IpStack {
     pub(crate) ospf_pending: bool,
     pub rip: Option<Box<crate::rip::Rip>>,
     pub(crate) rip_pending: bool,
+    pub(crate) udp_sockets: Option<std::collections::BTreeMap<std::net::SocketAddrV4, crate::sockets::Socket>>,
+    pub(crate) datagrams:Option<Box<crate::datagram::Datagrams>>,
     pub nat: Option<Box<crate::nat::Nat>>,
     pub filters: Option<Box<crate::acl::Filters>>,
     /// Device identity.
@@ -569,6 +571,8 @@ impl IpStack {
         IpStack {
             hostname,
             forwarding,
+            udp_sockets: None,
+            datagrams:None,
             nat: None,
             filters: None,
             origin_ttl: if forwarding { DEFAULT_TTL } else { HOST_TTL },
@@ -823,18 +827,18 @@ impl IpStack {
         protocol: Ipv4Protocol,
         payload: Vec<u8>,
     ) -> Result<(), SendError> {
-        let route = self.lookup_route(dst).ok_or(SendError::NoRoute)?;
-        let next_hop = route.gateway.unwrap_or(dst);
-        let iface_idx = route.out_iface;
-        self.interface(iface_idx)
-            .filter(|i| i.is_usable())
-            .ok_or(SendError::InterfaceDown)?;
-
         let mut pkt = Ipv4Packet::new(src, dst, protocol, payload);
         pkt.ttl = self.origin_ttl;
-        self.ident = self.ident.wrapping_add(1);
-        pkt.identification = self.ident;
-        self.send_via_arp(ctx, iface_idx, next_hop, pkt.encode())
+        pkt.dont_fragment=protocol==Ipv4Protocol::Tcp;
+        self.send_packet(ctx,pkt)
+    }
+
+    /// Originates a packet with explicit TTL and DF, assigning a fresh ID.
+    pub fn send_packet(&mut self,ctx:&mut NetCtx,mut pkt:Ipv4Packet)->Result<(),SendError>{
+        let route=self.lookup_route(pkt.dst).ok_or(SendError::NoRoute)?;
+        self.ident=self.ident.wrapping_add(1);
+        pkt.identification=self.ident;
+        self.transmit_packet(ctx,route.out_iface,route.gateway.unwrap_or(pkt.dst),pkt,true)
     }
 
     /// Sends a unicast UDP datagram. The source address is taken from the
@@ -936,7 +940,10 @@ impl IpStack {
 
         // Hold the packet and drive ARP resolution.
         let pending = self.pending.entry(next_hop).or_default();
-        if pending.packets.len() >= ARP_PENDING_QUEUE_LEN {
+        // One fragmented datagram can occupy more than eight frames.
+        let fragmented = encoded.get(6..8).is_some_and(|h| u16::from_be_bytes([h[0],h[1]]) & 0x3fff != 0);
+        if pending.packets.len() >= if fragmented {2048} else {ARP_PENDING_QUEUE_LEN}
+            || (fragmented && pending.packets.iter().map(|p|p.encoded.len()).sum::<usize>() + encoded.len()>131072) {
             ctx.log(
                 sund_sim::LogKind::FrameDrop,
                 Some(iface.port),
@@ -1213,6 +1220,10 @@ impl IpStack {
             return;
         }
         if self.owns_ip(pkt.dst) || pkt.dst.is_broadcast() {
+            if pkt.fragment_offset!=0||pkt.more_fragments {
+                let Some(reassembled)=self.reassemble(ctx,pkt) else{return;};
+                pkt=reassembled;
+            }
             self.deliver_locally(ctx, port, pkt);
         } else if self.forwarding {
             self.forward(ctx, port, pkt);
@@ -1293,7 +1304,7 @@ impl IpStack {
             other => {
                 if self.dns_queries.iter().any(|q| q.src_port == other) {
                     self.receive_dns(ctx, port, src, udp);
-                } else {
+                } else if !self.dispatch_udp(ctx,src,original.dst,udp) && !original.dst.is_broadcast() {
                     let icmp = Icmpv4::dest_unreachable(CODE_PORT_UNREACHABLE, &original.encode());
                     let _ = self.send_ipv4(ctx, src, Ipv4Protocol::Icmp, icmp.encode());
                 }
@@ -1818,6 +1829,8 @@ impl IpStack {
                 }
             }
             TYPE_DEST_UNREACHABLE | TYPE_TIME_EXCEEDED => {
+                if icmp.msg_type==TYPE_DEST_UNREACHABLE && icmp.code==4{self.learn_mtu(ctx,&icmp);}
+                if icmp.payload.get(9)!=Some(&1){return;}
                 // Quote: original IP header (20 bytes) + original ICMP
                 // header (8 bytes); id/seq at bytes 24..28.
                 let quoted = &icmp.payload;
@@ -1909,22 +1922,18 @@ impl IpStack {
             return;
         };
 
-        // MTU check: we do not fragment (DF is set on our traffic anyway).
-        let next_hop = route.gateway.unwrap_or(dst);
-        let new_pkt_len = 20 + pkt.payload.len();
-        if new_pkt_len > DEFAULT_MTU {
-            ctx.log(
-                sund_sim::LogKind::FrameDrop,
-                Some(in_port),
-                format!(
-                    "cannot forward {}-byte datagram to {}: exceeds MTU (no fragmentation)",
-                    new_pkt_len, dst
-                ),
-            );
+        let next_hop=route.gateway.unwrap_or(dst);
+        let mtu=self.mtu(out_iface_idx);
+        if pkt.total_len()>mtu && pkt.dont_fragment{
+            if pkt.fragment_offset==0 && !(pkt.protocol==Ipv4Protocol::Icmp && matches!(pkt.payload.first(),Some(3|4|5|11|12))){
+                let mut error=Icmpv4::dest_unreachable(4,&original);
+                error.rest[2..].copy_from_slice(&(mtu as u16).to_be_bytes());
+                let _=self.send_ipv4(ctx,src,Ipv4Protocol::Icmp,error.encode());
+            }
+            ctx.log(sund_sim::LogKind::FrameDrop,Some(in_port),format!("DF set, fragmentation needed MTU {mtu}"));
             return;
         }
 
-        let encoded = pkt.encode();
         ctx.log(
             sund_sim::LogKind::Info,
             Some(in_port),
@@ -1933,7 +1942,9 @@ impl IpStack {
                 pkt.src, dst, out_iface.name, pkt.ttl
             ),
         );
-        let _ = self.send_via_arp(ctx, out_iface_idx, next_hop, encoded);
+        if let Err(err)=self.transmit_packet(ctx,out_iface_idx,next_hop,pkt,false){
+            ctx.log(sund_sim::LogKind::FrameDrop,Some(in_port),format!("IPv4 forwarding failed {err:?}"));
+        }
     }
 
     // ------------------------------------------------------------------
@@ -2146,7 +2157,10 @@ impl IpStack {
         name: impl AsRef<str>,
     ) -> Result<u16, String> {
         let id = self.next_app_xid();
-        let src_port = 10_000u16.wrapping_add(id % 5_000);
+        let src_port = (0..5000).map(|i|10000+(id%5000+i)%5000).find(|port|
+            !self.dns_queries.iter().any(|q|q.src_port==*port) &&
+            !self.udp_sockets.as_ref().is_some_and(|m|m.keys().any(|addr|addr.port()==*port))
+        ).ok_or("no free DNS client ports")?;
         let message = DnsMessage::query(id, name).map_err(|e| e.to_string())?;
         let name = message.questions[0].name.as_str().to_string();
         self.dns_queries.push(DnsQueryRuntime {
@@ -2371,6 +2385,7 @@ impl IpStack {
     /// Handles an [`IpStack`] device timer.
     pub fn handle_timer(&mut self, ctx: &mut NetCtx, timer: sund_sim::device::DeviceTimerId) {
         match timer.kind {
+            crate::datagram::EXPIRY=>self.expire_fragments(ctx),
             crate::nat::TIMER => {
                 if let Some(n) = &mut self.nat {
                     n.tick(ctx);

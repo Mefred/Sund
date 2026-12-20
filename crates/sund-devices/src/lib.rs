@@ -13,6 +13,7 @@
 //! `sund-protocols`, and `sund-packet`.
 
 pub mod acl;
+mod datagram;
 pub mod ip_stack;
 pub mod ipv6;
 pub mod lacp;
@@ -23,6 +24,7 @@ pub mod pc;
 pub mod rip;
 pub mod router_dev;
 pub mod snooping;
+pub mod sockets;
 pub mod stp;
 pub mod svi;
 pub mod switch_dev;

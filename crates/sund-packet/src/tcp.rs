@@ -1,8 +1,6 @@
 //! Transmission Control Protocol header (RFC 9293).
 //!
-//! This phase models the TCP header with correct wire encoding so packet
-//! inspection is meaningful; the connection state machine arrives with the
-//! TCP stack phase.
+//! Connection state lives in the device stack.
 
 use crate::checksum::pseudo_header_checksum;
 use crate::{PacketError, PacketResult};
@@ -83,6 +81,7 @@ impl TcpSegment {
     pub fn compute_checksum(&self, src: IpAddr, dst: IpAddr) -> u16 {
         let mut buf = Vec::with_capacity(self.header_len() + self.payload.len());
         buf.extend_from_slice(&self.encode_header(0));
+        buf.extend_from_slice(&self.payload);
         match (src, dst) {
             (IpAddr::V4(s), IpAddr::V4(d)) => {
                 pseudo_header_checksum(&s.octets(), &d.octets(), 6, &buf)
@@ -165,10 +164,7 @@ impl TcpSegment {
 
     /// Verifies the stored checksum against the given addresses.
     pub fn verify_checksum(&self, src: IpAddr, dst: IpAddr) -> bool {
-        if self.checksum == 0 {
-            return false; // TCP requires a valid checksum
-        }
-        self.compute_checksum(src, dst) == self.checksum
+        src.is_ipv4() == dst.is_ipv4() && self.compute_checksum(src, dst) == self.checksum
     }
 }
 
@@ -236,6 +232,9 @@ mod tests {
         let mut seg = TcpSegment::new(80, 44444, TcpFlags::SYN | TcpFlags::ACK, 7, 8);
         seg.checksum = seg.compute_checksum(src, dst);
         assert!(seg.verify_checksum(src, dst));
+        seg.payload.push(1);
+        assert!(!seg.verify_checksum(src, dst));
+        seg.payload.clear();
         // Corrupting flags invalidates the checksum.
         seg.flags |= TcpFlags::FIN;
         assert!(!seg.verify_checksum(src, dst));

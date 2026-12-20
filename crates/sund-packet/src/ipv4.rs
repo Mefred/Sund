@@ -1,9 +1,5 @@
 //! IPv4 (RFC 791).
-//!
-//! Fragmentation is not performed by the simulator; frames larger than the
-//! path MTU are dropped with an event logged. Reassembly of pre-fragmented
-//! datagrams is likewise out of scope for this phase (tracked in
-//! `docs/specifications/ipv4.md`).
+//! Fragmentation and reassembly are handled by the device IP stack.
 
 use crate::checksum::{checksum_ok, internet_checksum};
 use crate::{PacketError, PacketResult};
