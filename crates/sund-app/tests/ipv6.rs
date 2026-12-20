@@ -852,3 +852,65 @@ fn udp6_echo_across_routed_lan_and_closed_port_error() {
     assert_eq!((error.kind, error.code), (1, 4));
     assert!(stack.udp6_take_error(local).is_none());
 }
+
+fn host<T>(
+    s: &mut Studio,
+    id: u32,
+    f: impl FnOnce(&mut sund_devices::IpStack, &mut sund_sim::NetCtx) -> T,
+) -> T {
+    s.net
+        .act_on_device(sund_core::NodeId(id), |d, c| {
+            f(
+                &mut d
+                    .as_any_mut()
+                    .downcast_mut::<sund_devices::Pc>()
+                    .unwrap()
+                    .stack,
+                c,
+            )
+        })
+        .unwrap()
+}
+#[test]
+fn tcp6_routed_stream_resegments_and_half_closes() {
+    use sund_devices::tcp::State;
+    let mut s = lab();
+    enable(&mut s);
+    for line in ["conf t", "int gi0/1", "ipv6 mtu 1280", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 2);
+    let addr = "[::]:8080".parse().unwrap();
+    host(&mut s, 4, |ip, _| {
+        ip.tcp_listen("0.0.0.0:8080".parse().unwrap(), 1).unwrap();
+        ip.tcp6_listen(addr, 2).unwrap();
+    });
+    let remote = "[2001:db8:2::10]:8080".parse().unwrap();
+    let a = host(&mut s, 0, |ip, c| ip.tcp6_connect(c, 0, remote).unwrap());
+    advance(&mut s, 1);
+    let b = host(&mut s, 4, |ip, _| ip.tcp6_accept(addr).unwrap());
+    assert_eq!(a.local, b.peer);
+    let bytes = (0..90000).map(|x| x as u8).collect::<Vec<_>>();
+    host(&mut s, 0, |ip, c| {
+        assert_eq!(ip.tcp_write(c, a, &bytes), Ok(bytes.len()));
+        ip.tcp_shutdown(c, a).unwrap()
+    });
+    advance(&mut s, 3);
+    host(&mut s, 4, |ip, c| {
+        assert_eq!(ip.tcp_read(c, b, 100000).unwrap(), bytes);
+        assert_eq!(ip.tcp_status(b).unwrap().state, State::CloseWait);
+        ip.tcp_write(c, b, b"ok").unwrap();
+        ip.tcp_shutdown(c, b).unwrap();
+        ip.tcp_unlisten(addr);
+    });
+    advance(&mut s, 2);
+    host(&mut s, 0, |ip, c| {
+        assert_eq!(ip.tcp_read(c, a, 10).unwrap(), b"ok");
+        let st = ip.tcp_status(a).unwrap();
+        assert!(st.sack_permitted && st.retransmissions > 0);
+        assert_eq!(st.state, State::TimeWait);
+    });
+    let reset = host(&mut s, 0, |ip, c| ip.tcp6_connect(c, 0, remote).unwrap());
+    advance(&mut s, 1);
+    assert!(host(&mut s, 0, |ip, _| ip.tcp_status(reset)).is_none());
+}

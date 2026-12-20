@@ -3,7 +3,7 @@
 use crate::IpStack;
 use std::{
     collections::{BTreeMap, VecDeque},
-    net::SocketAddrV4 as Addr,
+    net::{IpAddr, Ipv6Addr, SocketAddr as Addr, SocketAddrV4, SocketAddrV6},
     time::Duration,
 };
 use sund_packet::{
@@ -14,6 +14,7 @@ use sund_sim::{LogKind, NetCtx, device::DeviceTimerId};
 
 pub(crate) const TIMER: u16 = 22;
 mod options;
+mod v6;
 const SHIFT: u8 = 2;
 const RX: usize = 131072;
 const TX: usize = 262144;
@@ -22,9 +23,25 @@ const WAIT: Duration = Duration::from_secs(120);
 const SECOND: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Stream {
-    pub local: Addr,
-    pub peer: Addr,
+pub struct Stream<A = SocketAddrV4> {
+    pub local: A,
+    pub peer: A,
+}
+pub type Stream6 = Stream<SocketAddrV6>;
+type Key = Stream<Addr>;
+impl<A: Into<Addr>> Stream<A> {
+    fn key(self) -> Key {
+        Key {
+            local: self.local.into(),
+            peer: self.peer.into(),
+        }
+    }
+}
+fn wildcard(addr: Addr) -> Addr {
+    match addr {
+        Addr::V4(a) => Addr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), a.port()),
+        Addr::V6(a) => Addr::new(Ipv6Addr::UNSPECIFIED.into(), a.port()),
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -59,13 +76,13 @@ pub struct Status {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tcp {
     listeners: BTreeMap<Addr, usize>,
-    streams: BTreeMap<Stream, Connection>,
+    streams: BTreeMap<Key, Connection>,
     serial: u32,
     scheduled: Option<Duration>,
 }
 #[derive(Debug, Clone)]
 struct Connection {
-    key: Stream,
+    key: Key,
     listener: Option<Addr>,
     state: State,
     // tx starts at una. Bytes are removed only by cumulative ACK.
@@ -96,7 +113,7 @@ struct Connection {
     eof: bool,
 }
 impl Connection {
-    fn new(key: Stream, iss: u32, mss: usize) -> Self {
+    fn new(key: Key, iss: u32, mss: usize) -> Self {
         Self {
             key,
             state: SynSent,
@@ -502,10 +519,26 @@ impl Tcp {
     }
 }
 impl IpStack {
-    pub fn tcp_listen(&mut self, addr: Addr, backlog: usize) -> Result<(), &'static str> {
+    pub fn tcp_listen(&mut self, addr: SocketAddrV4, backlog: usize) -> Result<(), &'static str> {
+        self.listen(addr.into(), backlog)
+    }
+    pub fn tcp6_listen(&mut self, addr: SocketAddrV6, backlog: usize) -> Result<(), &'static str> {
+        if addr.scope_id() != 0 || addr.flowinfo() != 0 || addr.ip().is_unicast_link_local() {
+            return Err("unsupported IPv6 endpoint");
+        }
+        self.listen(addr.into(), backlog)
+    }
+    fn listen(&mut self, addr: Addr, backlog: usize) -> Result<(), &'static str> {
         if addr.port() == 0
             || backlog == 0
-            || !addr.ip().is_unspecified() && !self.owns_ip(*addr.ip())
+            || !addr.ip().is_unspecified()
+                && !match addr.ip() {
+                    IpAddr::V4(ip) => self.owns_ip(ip),
+                    IpAddr::V6(ip) => self
+                        .v6
+                        .as_ref()
+                        .is_some_and(|v| v.active().any(|(i, a)| a.0 == ip && self.operational(i))),
+                }
         {
             return Err("invalid listener");
         }
@@ -513,6 +546,7 @@ impl IpStack {
         if t.listeners.len() >= LIMIT
             || t.listeners.keys().any(|a| {
                 a.port() == addr.port()
+                    && a.is_ipv4() == addr.is_ipv4()
                     && (addr.ip().is_unspecified() || a.ip().is_unspecified() || a == &addr)
             })
         {
@@ -521,13 +555,28 @@ impl IpStack {
         t.listeners.insert(addr, backlog.min(LIMIT));
         Ok(())
     }
-    pub fn tcp_unlisten(&mut self, addr: Addr) {
+    pub fn tcp_unlisten(&mut self, addr: impl Into<Addr>) {
+        let addr = addr.into();
         if let Some(t) = &mut self.tcp {
             t.listeners.remove(&addr);
             t.streams.retain(|_, x| x.listener != Some(addr));
         }
     }
-    pub fn tcp_accept(&mut self, addr: Addr) -> Option<Stream> {
+    pub fn tcp_accept(&mut self, addr: SocketAddrV4) -> Option<Stream> {
+        let k = self.accept(addr.into())?;
+        let (Addr::V4(local), Addr::V4(peer)) = (k.local, k.peer) else {
+            return None;
+        };
+        Some(Stream { local, peer })
+    }
+    pub fn tcp6_accept(&mut self, addr: SocketAddrV6) -> Option<Stream6> {
+        let k = self.accept(addr.into())?;
+        let (Addr::V6(local), Addr::V6(peer)) = (k.local, k.peer) else {
+            return None;
+        };
+        Some(Stream { local, peer })
+    }
+    fn accept(&mut self, addr: Addr) -> Option<Key> {
         let x = self
             .tcp
             .as_mut()?
@@ -541,7 +590,7 @@ impl IpStack {
         &mut self,
         c: &mut NetCtx,
         port: u16,
-        peer: Addr,
+        peer: SocketAddrV4,
     ) -> Result<Stream, &'static str> {
         let src = self
             .lookup_route(*peer.ip())
@@ -556,9 +605,54 @@ impl IpStack {
         }
         let now = c.now().as_duration();
         let mss = self.path_mtu(*peer.ip(), now).unwrap_or(1500) - 40;
+        let key = self.connect(c, port, src.into(), peer.into(), mss)?;
+        Ok(Stream {
+            local: SocketAddrV4::new(src, key.local.port()),
+            peer,
+        })
+    }
+    pub fn tcp6_connect(
+        &mut self,
+        c: &mut NetCtx,
+        port: u16,
+        peer: SocketAddrV6,
+    ) -> Result<Stream6, &'static str> {
+        let dst = *peer.ip();
+        if peer.port() == 0
+            || peer.flowinfo() != 0
+            || peer.scope_id() != 0
+            || dst.is_multicast()
+            || dst.is_unspecified()
+            || dst.is_loopback()
+            || dst.is_unicast_link_local()
+        {
+            return Err("invalid IPv6 endpoint");
+        }
+        let (src, mss) = self
+            .v6
+            .as_ref()
+            .and_then(|v| v.tcp_path(self, dst))
+            .ok_or("no IPv6 route")?;
+        let key = self.connect(c, port, src.into(), peer.into(), mss)?;
+        Ok(Stream {
+            local: SocketAddrV6::new(src, key.local.port(), 0, 0),
+            peer,
+        })
+    }
+    fn connect(
+        &mut self,
+        c: &mut NetCtx,
+        port: u16,
+        src: IpAddr,
+        peer: Addr,
+        mss: usize,
+    ) -> Result<Key, &'static str> {
+        let now = c.now().as_duration();
         let t = self.tcp.get_or_insert_with(Default::default);
         let available = |port| {
-            !t.listeners.keys().any(|a| a.port() == port)
+            !t.listeners
+                .keys()
+                .any(|a| a.port() == port && a.is_ipv4() == peer.is_ipv4())
                 && !t.streams.contains_key(&Stream {
                     local: Addr::new(src, port),
                     peer,
@@ -587,7 +681,8 @@ impl IpStack {
         self.emit_tcp(c, key, vec![syn]);
         Ok(key)
     }
-    pub fn tcp_status(&self, key: Stream) -> Option<Status> {
+    pub fn tcp_status<A: Into<Addr>>(&self, key: Stream<A>) -> Option<Status> {
+        let key = key.key();
         let x = self.tcp.as_ref()?.streams.get(&key)?;
         Some(Status {
             state: x.state,
@@ -605,12 +700,13 @@ impl IpStack {
             retransmission_timeout: x.rto,
         })
     }
-    pub fn tcp_write(
+    pub fn tcp_write<A: Into<Addr>>(
         &mut self,
         c: &mut NetCtx,
-        key: Stream,
+        key: Stream<A>,
         bytes: &[u8],
     ) -> Result<usize, &'static str> {
+        let key = key.key();
         let t = self.tcp.as_mut().ok_or("no connection")?;
         let x = t.streams.get_mut(&key).ok_or("no connection")?;
         if !matches!(x.state, Established | CloseWait) || x.closing {
@@ -624,7 +720,13 @@ impl IpStack {
         self.emit_tcp(c, key, out);
         Ok(n)
     }
-    pub fn tcp_read(&mut self, c: &mut NetCtx, key: Stream, count: usize) -> Option<Vec<u8>> {
+    pub fn tcp_read<A: Into<Addr>>(
+        &mut self,
+        c: &mut NetCtx,
+        key: Stream<A>,
+        count: usize,
+    ) -> Option<Vec<u8>> {
+        let key = key.key();
         let x = self.tcp.as_mut()?.streams.get_mut(&key)?;
         let bytes: Vec<_> = x.rx.drain(..count.min(x.rx.len())).collect();
         if !bytes.is_empty() {
@@ -633,7 +735,12 @@ impl IpStack {
         }
         Some(bytes)
     }
-    pub fn tcp_shutdown(&mut self, c: &mut NetCtx, key: Stream) -> Result<(), &'static str> {
+    pub fn tcp_shutdown<A: Into<Addr>>(
+        &mut self,
+        c: &mut NetCtx,
+        key: Stream<A>,
+    ) -> Result<(), &'static str> {
+        let key = key.key();
         let t = self.tcp.as_mut().ok_or("no connection")?;
         let x = t.streams.get_mut(&key).ok_or("no connection")?;
         if !matches!(x.state, Established | CloseWait) || x.closing {
@@ -646,31 +753,38 @@ impl IpStack {
         self.emit_tcp(c, key, out);
         Ok(())
     }
-    fn emit_tcp(&mut self, c: &mut NetCtx, key: Stream, out: Vec<Segment>) {
+    fn emit_tcp(&mut self, c: &mut NetCtx, key: Key, out: Vec<Segment>) {
         for mut packet in out {
-            packet.checksum =
-                packet.compute_checksum((*key.local.ip()).into(), (*key.peer.ip()).into());
-            if let Err(e) = self.send_ipv4_from(
-                c,
-                *key.local.ip(),
-                *key.peer.ip(),
-                Ipv4Protocol::Tcp,
-                packet.encode(),
-            ) {
-                c.log(LogKind::FrameDrop, None, format!("TCP send failed {e:?}"));
+            let (src, dst) = (key.local.ip(), key.peer.ip());
+            packet.checksum = packet.compute_checksum(src, dst);
+            match (src, dst) {
+                (IpAddr::V4(src), IpAddr::V4(dst)) => {
+                    if let Err(e) =
+                        self.send_ipv4_from(c, src, dst, Ipv4Protocol::Tcp, packet.encode())
+                    {
+                        c.log(LogKind::FrameDrop, None, format!("TCP send failed {e:?}"));
+                    }
+                }
+                (IpAddr::V6(src), IpAddr::V6(dst)) => {
+                    self.with_v6(|v, s| v.tcp_emit(s, c, src, dst, packet.encode()))
+                }
+                _ => unreachable!("mixed IP families"),
             }
         }
     }
     pub(crate) fn tcp_mtu(&mut self, c: &mut NetCtx, dst: std::net::Ipv4Addr, mtu: usize) {
-        let Some(t) = &mut self.tcp else {
-            return;
-        };
+        for (key, out) in self.resegment(c, dst.into(), mtu - 40) {
+            self.emit_tcp(c, key, out);
+        }
+    }
+    fn resegment(&mut self, c: &mut NetCtx, dst: IpAddr, mss: usize) -> Vec<(Key, Vec<Segment>)> {
         let mut sends = vec![];
+        let Some(t) = &mut self.tcp else { return sends };
         for (&key, x) in &mut t.streams {
-            if *key.peer.ip() != dst || x.mss <= mtu - 40 {
+            if key.peer.ip() != dst || x.mss <= mss {
                 continue;
             }
-            x.mss = mtu - 40;
+            x.mss = mss;
             if x.flight() > 0 && !x.tx.is_empty() {
                 // Re-segment unacknowledged bytes starting at SND.UNA.
                 x.scoreboard.clear();
@@ -684,9 +798,7 @@ impl IpStack {
                 sends.push((key, out));
             }
         }
-        for (key, out) in sends {
-            self.emit_tcp(c, key, out);
-        }
+        sends
     }
     pub(crate) fn tcp_tick(&mut self, c: &mut NetCtx) {
         let now = c.now().as_duration();
@@ -733,11 +845,16 @@ impl IpStack {
             return;
         }
         let key = Stream {
-            local: Addr::new(p.dst, seg.dst_port),
-            peer: Addr::new(p.src, seg.src_port),
+            local: Addr::new(p.dst.into(), seg.dst_port),
+            peer: Addr::new(p.src.into(), seg.src_port),
         };
         let now = c.now().as_duration();
         let mss = self.path_mtu(p.src, now).unwrap_or(1500) - 40;
+        let out = self.tcp_input(c, key, seg, mss);
+        self.emit_tcp(c, key, out);
+    }
+    fn tcp_input(&mut self, c: &mut NetCtx, key: Key, seg: Segment, mss: usize) -> Vec<Segment> {
+        let now = c.now().as_duration();
         let t = self.tcp.get_or_insert_with(Default::default);
         let mut out = vec![];
         if let Some(x) = t.streams.get_mut(&key) {
@@ -749,7 +866,7 @@ impl IpStack {
         } else if !seg.is_rst() {
             let mut addr = key.local;
             if !t.listeners.contains_key(&addr) {
-                addr.set_ip(std::net::Ipv4Addr::UNSPECIFIED);
+                addr = wildcard(addr);
             }
             if seg.is_syn()
                 && !seg.is_ack()
@@ -762,7 +879,7 @@ impl IpStack {
                         .count()
                         >= limit
                 {
-                    return;
+                    return out;
                 }
                 let mut x = Connection::new(key, t.iss(), mss);
                 x.peer_syn(&seg);
@@ -780,7 +897,7 @@ impl IpStack {
             }
         }
         t.schedule(c);
-        self.emit_tcp(c, key, out);
+        out
     }
 }
 

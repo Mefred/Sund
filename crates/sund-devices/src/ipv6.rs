@@ -276,6 +276,34 @@ impl V6 {
             s.emit(c, i, Frame::new(mac, src, EtherType::Ipv6, data));
         }
     }
+    pub(crate) fn tcp_path(&self, s: &IpStack, dst: Ip) -> Option<(Ip, usize)> {
+        let (i, _) = self.lookup(s, dst)?;
+        Some((
+            self.source_for(i, dst).0,
+            usize::from(self.mtu.get(&i).copied().unwrap_or(1500)) - 60,
+        ))
+    }
+    pub(crate) fn tcp_emit(
+        &mut self,
+        s: &mut IpStack,
+        c: &mut NetCtx,
+        src: Ip,
+        dst: Ip,
+        data: Vec<u8>,
+    ) {
+        self.send(
+            s,
+            c,
+            Packet {
+                src,
+                dst,
+                data,
+                hops: 64,
+                next: 6,
+                class_flow: 0,
+            },
+        )
+    }
     fn send(&mut self, s: &mut IpStack, c: &mut NetCtx, p: Packet) {
         let Some(key) = self.lookup(s, p.dst) else {
             c.log(
@@ -515,12 +543,16 @@ impl V6 {
             if p.next != 58 {
                 match p.next {
                     17 => self.receive_udp(s, c, &p),
-                    0 | 6 | 43 | 44 | 50 | 51 | 59 | 60 => {}
+                    6 => self.tcp_receive(s, c, &p),
+                    0 | 43 | 44 | 50 | 51 | 59 | 60 => {}
                     _ => self.error(s, c, &p, 4, 1, 6),
                 }
                 return;
             }
             if (1..=4).contains(&p.data[0]) {
+                if p.data.get(14) == Some(&6) {
+                    return self.tcp_error(s, c, &p);
+                }
                 if p.data.get(14) == Some(&17) {
                     self.udp_error(c, &p);
                     return;
