@@ -229,7 +229,15 @@ mod tests {
             receiver.input(packet, Duration::ZERO, &mut replies);
             sender.input(replies.pop().unwrap(), Duration::ZERO, &mut repair);
         }
-        assert_eq!(sender.retransmissions, 2);
+        // Partial ACK permits one rescue of the highest unsacked segment.
+        assert_eq!(sender.retransmissions, 3);
+        let rescue = repair.remove(0);
+        assert_eq!(rescue.seq, sent[2].seq);
+        let mut replies = vec![];
+        receiver.input(rescue, Duration::ZERO, &mut replies);
+        sender.input(replies.pop().unwrap(), Duration::ZERO, &mut repair);
+        assert_eq!(sender.dsacks, 1);
+        assert!(sender.recovery.is_none());
         assert!(sender.tx.is_empty() && sender.scoreboard.is_empty() && repair.is_empty());
         assert_eq!(receiver.rx.make_contiguous(), payload);
     }

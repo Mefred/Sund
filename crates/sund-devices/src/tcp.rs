@@ -111,6 +111,7 @@ struct Connection {
     cwnd: usize,
     threshold: usize,
     duplicates: u8,
+    limited: usize,
     pending_fin: Option<u32>,
     deadline: Option<Duration>,
     sample: Option<Duration>,
@@ -149,6 +150,7 @@ impl Connection {
             cwnd: 2 * mss,
             threshold: 65535,
             duplicates: 0,
+            limited: 0,
             pending_fin: None,
             deadline: None,
             sample: None,
@@ -321,6 +323,7 @@ impl Connection {
                 self.timeout_point = Some(self.next);
                 self.cwnd = self.mss;
                 self.duplicates = 0;
+                self.limited = 0;
                 self.data(0, self.flight().min(self.mss))
             }
         };
@@ -442,10 +445,14 @@ impl Connection {
         }
         // A retransmission may straddle RCV.NXT after resegmentation.
         let old = self.expected.wrapping_sub(p.seq) as usize;
-        if self.sack && !p.payload.is_empty() && !p.is_syn() && p.is_ack() {
-            if old > 0 && old < 1 << 31 {
-                self.duplicate = Some((p.seq, p.seq.wrapping_add(old.min(p.payload.len()) as u32)));
-            }
+        if self.sack
+            && !p.payload.is_empty()
+            && !p.is_syn()
+            && p.is_ack()
+            && old > 0
+            && old < 1 << 31
+        {
+            self.duplicate = Some((p.seq, p.seq.wrapping_add(old.min(p.payload.len()) as u32)));
         }
         if old > 0
             && (old < p.payload.len() || (old == p.payload.len() && p.is_fin()))
@@ -491,6 +498,7 @@ impl Connection {
             self.measure(now);
             self.backoff = 0;
             self.duplicates = 0;
+            self.limited = 0;
             self.deadline = (self.flight() != 0).then_some(now + self.rto);
             match self.state {
                 LastAck => {
@@ -893,6 +901,7 @@ impl IpStack {
                 x.recovery = None;
                 x.timeout_point = None;
                 x.duplicates = 0;
+                x.limited = 0;
                 x.next = x.una;
                 x.cwnd = 2 * x.mss;
                 x.retransmissions += 1;
