@@ -142,6 +142,19 @@ show both endpoints of a routed connection.
   `udp_send_to`, `udp_recv_from` and `udp_close` preserve datagram boundaries.
   `udp_echo` installs a simulated port 7 responder. DNS, DHCP and RIP reserve
   their service ports. Application sends support unicast.
+* IPv6 applications use `udp6_bind`, `udp6_connect`, `udp6_send_to`,
+  `udp6_recv_from`, `udp6_close` and `udp6_echo` with `SocketAddrV6`.
+  Bind a global address or `[::]:0` for an ephemeral wildcard socket.
+  Ports 546 and 547 are reserved for DHCPv6. Application peers must use
+  unicast addresses with no scope ID or flow label. Link-local peers
+  remain unsupported. IPv6 UDP checksums are mandatory.
+* `udp6_take_error` consumes the last asynchronous ICMPv6 error. The
+  receiver compares quoted addresses and UDP headers against up to 128
+  sends from the last 60 virtual seconds. A matching Packet Too Big
+  can lower the cached path MTU for 600 seconds. An oversized send fails
+  locally until the application reduces its datagram size or the entry
+  expires. In the [IPv6 UDP test](../../crates/sund-app/tests/ipv6.rs)
+  a 1280-byte path allows 1232 payload bytes after IPv6 and UDP headers.
 * `tcp_listen`, `tcp_accept`, `tcp_unlisten` and `tcp_connect` manage endpoints.
   Use `tcp_status`, `tcp_read`, `tcp_write` and `tcp_shutdown` for live streams.
   Each stack allows 256 streams. Receive and transmit capacities are 16 KiB
@@ -155,7 +168,7 @@ show both endpoints of a routed connection.
   Retransmission backs off from a one-second minimum up to 64 seconds
   ([RFC 6298](https://www.rfc-editor.org/rfc/rfc6298.html)).
   Classic Reno inflates the window during fast recovery and deflates it on the
-  next advancing ACK. Window scaling, SACK and IPv6 sockets remain open.
+  next advancing ACK. Window scaling, SACK and IPv6 TCP remain open.
 
 ## 5. ICMP (RFC 792)
 
@@ -306,7 +319,12 @@ single advertised /64. Router withdrawal, expiry or unicast probe failure
 selects a remaining eligible router without clearing the host address.
 A zero router lifetime removes only the sender. Prefix validity and
 DHCPv6 leases expire independently of the selected default route.
-Redirects, arbitrary ND options, IPv6 extension headers and fragmentation,
+A router forwarding back onto the ingress LAN can send an ICMPv6
+Redirect with a quoted packet. A host accepts an on-link destination
+only when the sending link-local router and MAC match its current path
+and the quotation identifies a live echo probe. These entries expire
+after 600 seconds and are cleared on neighbor failure or readdressing.
+Redirects to another router, arbitrary ND options, IPv6 extension headers and fragmentation,
 DHCPv6 relay and dynamic IPv6 routing remain open.
 
 ### Single-area OSPFv2

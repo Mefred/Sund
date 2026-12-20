@@ -2,6 +2,7 @@
 pub mod dhcp;
 mod redirect;
 mod routers;
+mod udp;
 use crate::IpStack;
 use std::{collections::BTreeMap, net::Ipv6Addr as Ip, time::Duration};
 use sund_packet::{
@@ -55,6 +56,8 @@ pub struct V6 {
     pub pool: Option<dhcp::Pool>,
     tentative: Option<Candidate>,
     duplicate: Option<Ip>,
+    feedback: udp::Feedback,
+    udp: BTreeMap<std::net::SocketAddrV6, crate::sockets::Socket<std::net::SocketAddrV6>>,
     redirects: BTreeMap<Key, (Ip, u32)>,
     routers: BTreeMap<Ip, routers::Advertisement>,
     discovery: u32,
@@ -511,13 +514,17 @@ impl V6 {
         if ours {
             if p.next != 58 {
                 match p.next {
-                    17 if p.data.len() >= 8 => self.error(s, c, &p, 1, 4, 0),
-                    0 | 6 | 17 | 43 | 44 | 50 | 51 | 59 | 60 => {}
+                    17 => self.receive_udp(s, c, &p),
+                    0 | 6 | 43 | 44 | 50 | 51 | 59 | 60 => {}
                     _ => self.error(s, c, &p, 4, 1, 6),
                 }
                 return;
             }
             if (1..=4).contains(&p.data[0]) {
+                if p.data.get(14) == Some(&17) {
+                    self.udp_error(c, &p);
+                    return;
+                }
                 if let Some((id, src, dst)) = self.probe
                     && p.dst == src
                     && p.data.len() >= 56

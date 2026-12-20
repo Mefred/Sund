@@ -35,8 +35,8 @@ differences are validated by controlled observation where possible (see
 | Router-on-a-stick | 🔶 | IPv4 and IPv6 over tagged and native Ethernet subinterfaces. No QinQ |
 | Port security | 🔶 | Dynamic access port MAC limit, restrict and shutdown, administrative recovery. No sticky MACs |
 | ICMP echo/unreachable/TTL-exceeded | 🔶 | IPv4 extended ping, dual-stack echo traceroute, ICMPv6 packet-too-big, unreachable, parameter and hop-limit errors. Limited IPv6 quoting and header support |
-| IPv6 / ND | 🔶 | Router and SVI address lists, PC manual or automatic addressing, link-local and global DAD, unicast reachability probes, solicited and periodic RA. Default router failover via NUD or RA. No redirects or OSPFv3 |
-| TCP/UDP stacks | 🔶 | IPv4 nonblocking Rust sockets, TCP handshake, half-close, RTT, retransmission, receive and congestion windows, UDP connected or unconnected unicast and echo. No SACK, window scaling or IPv6 sockets |
+| IPv6 / ND | 🔶 | Router and SVI address lists, PC manual or automatic addressing, link-local and global DAD, unicast reachability probes, solicited and periodic RA. Default router failover via NUD or RA. On-link redirects for echo probes. No better-router redirects or OSPFv3 |
+| TCP/UDP stacks | 🔶 | Nonblocking Rust sockets, IPv4 TCP handshake, half-close, RTT, retransmission, receive and congestion windows, dual-stack UDP unicast and echo with connected or unconnected sockets. No SACK, window scaling or IPv6 TCP |
 | DHCP / DNS | 🔶 | DHCPv4 DORA + server pool, DNS `A`/NXDOMAIN on routers/hosts; one DHCP helper per ingress, VLAN snooping with trusted ports, positive DNS cache. No automatic renewal |
 | RIPv2 | 🔶 | Multicast responses, poison reverse, timeout and triggered updates. No ECMP or authentication |
 | OSPFv2 | 🔶 | Single-area point-to-point, multipoint and [broadcast election](../../labs/broadcast.sund), paged exchange, Router/Network-LSAs, SPF, cost, Hello/dead timers, ACLs and grading. Broadcast multicast flooding, unicast repair and [partition recovery](../../labs/partition.sund). No multi-area or authentication |

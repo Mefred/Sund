@@ -8,17 +8,61 @@ use sund_packet::udp::UdpDatagram;
 use sund_sim::NetCtx;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Datagram {
-    pub source: Addr,
-    pub destination: Addr,
+pub struct Datagram<A = Addr> {
+    pub source: A,
+    pub destination: A,
     pub payload: Vec<u8>,
 }
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Socket {
-    peer: Option<Addr>,
-    queue: VecDeque<Datagram>,
+#[derive(Clone, Debug)]
+pub(crate) struct Socket<A = Addr> {
+    pub(crate) peer: Option<A>,
+    queue: VecDeque<Datagram<A>>,
     bytes: usize,
-    echo: bool,
+    pub(crate) echo: bool,
+}
+impl<A> Default for Socket<A> {
+    fn default() -> Self {
+        Self {
+            peer: None,
+            queue: VecDeque::new(),
+            bytes: 0,
+            echo: false,
+        }
+    }
+}
+impl<A: Copy + Eq> Socket<A> {
+    pub(crate) fn recv(&mut self) -> Option<Datagram<A>> {
+        let d = self.queue.pop_front()?;
+        self.bytes -= d.payload.len();
+        Some(d)
+    }
+    pub(crate) fn deliver(&mut self, c: &mut NetCtx, d: Datagram<A>) {
+        if self.peer.is_some_and(|p| p != d.source) {
+            return;
+        }
+        if self.queue.len() < 128 && self.bytes + d.payload.len() <= 262144 {
+            self.bytes += d.payload.len();
+            self.queue.push_back(d);
+        } else {
+            c.log(sund_sim::LogKind::FrameDrop, None, "UDP receive queue full");
+        }
+    }
+    pub(crate) fn destination(&self, peer: Option<A>) -> Result<A, &'static str> {
+        let dest = peer.or(self.peer).ok_or("destination required")?;
+        if self.peer.is_some_and(|p| p != dest) {
+            return Err("connected to another peer");
+        }
+        Ok(dest)
+    }
+}
+pub(crate) fn allocate_port(port: u16, busy: impl Fn(u16) -> bool) -> Result<u16, &'static str> {
+    if port == 0 {
+        (49152..=65535).find(|p| !busy(*p)).ok_or("no free ports")
+    } else if busy(port) {
+        Err("port in use")
+    } else {
+        Ok(port)
+    }
 }
 
 impl IpStack {
@@ -41,13 +85,7 @@ impl IpStack {
                             || s.ip() == addr.ip())
                 })
         };
-        let port = if addr.port() == 0 {
-            (49152..=65535).find(|p| !busy(*p)).ok_or("no free ports")?
-        } else if busy(addr.port()) {
-            return Err("port in use");
-        } else {
-            addr.port()
-        };
+        let port = allocate_port(addr.port(), busy)?;
         addr.set_port(port);
         sockets.insert(addr, Socket::default());
         Ok(addr)
@@ -68,9 +106,7 @@ impl IpStack {
     }
     pub fn udp_recv_from(&mut self, addr: Addr) -> Option<Datagram> {
         let s = self.udp_sockets.as_mut()?.get_mut(&addr)?;
-        let d = s.queue.pop_front()?;
-        s.bytes -= d.payload.len();
-        Some(d)
+        s.recv()
     }
     pub fn udp_send_to(
         &mut self,
@@ -84,9 +120,8 @@ impl IpStack {
             .as_ref()
             .and_then(|m| m.get(&addr))
             .ok_or("not bound")?;
-        let peer = peer.or(socket.peer).ok_or("destination required")?;
-        if socket.peer.is_some_and(|p| p != peer)
-            || peer.port() == 0
+        let peer = socket.destination(peer)?;
+        if peer.port() == 0
             || peer.ip().is_unspecified()
             || peer.ip().is_multicast()
             || peer.ip().is_broadcast()
@@ -158,15 +193,15 @@ impl IpStack {
             if !dst.is_broadcast() && src != dst && source.port() != bound.port() {
                 let _ = self.udp_send_to(c, bound, Some(source), udp.payload);
             }
-        } else if s.queue.len() < 128 && s.bytes + udp.payload.len() <= 262144 {
-            s.bytes += udp.payload.len();
-            s.queue.push_back(Datagram {
-                source,
-                destination,
-                payload: udp.payload,
-            });
         } else {
-            c.log(sund_sim::LogKind::FrameDrop, None, "UDP receive queue full");
+            s.deliver(
+                c,
+                Datagram {
+                    source,
+                    destination,
+                    payload: udp.payload,
+                },
+            );
         }
         true
     }

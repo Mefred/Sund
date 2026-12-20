@@ -753,3 +753,102 @@ fn redirect_shortens_same_lan_path_and_expires() {
     advance(&mut s, 601);
     assert!(cmd(&mut s, "PC0", trace).starts_with("2 "));
 }
+
+#[test]
+fn udp6_echo_across_routed_lan_and_closed_port_error() {
+    use std::net::SocketAddrV6;
+    use sund_core::NodeId;
+    use sund_devices::Pc;
+    let mut s = lab();
+    enable(&mut s);
+    advance(&mut s, 2);
+    let remote: SocketAddrV6 = "[2001:db8:2::10]:7".parse().unwrap();
+    let pc = s.net.device_as_mut::<Pc>(NodeId(4)).unwrap();
+    let server = pc.stack.udp6_echo("[::]:7".parse().unwrap()).unwrap();
+    let local = s
+        .net
+        .act_on_device(NodeId(0), |d, c| {
+            let stack = &mut d.as_any_mut().downcast_mut::<Pc>().unwrap().stack;
+            let a = stack.udp6_bind("[::]:0".parse().unwrap()).unwrap();
+            stack.udp6_connect(a, Some(remote)).unwrap();
+            assert!(stack.udp6_send_to(c, a, None, vec![1; 1453]).is_err());
+            stack.udp6_send_to(c, a, None, vec![42; 1452]).unwrap();
+            a
+        })
+        .unwrap();
+    advance(&mut s, 2);
+    let reply = s
+        .net
+        .device_as_mut::<Pc>(NodeId(0))
+        .unwrap()
+        .stack
+        .udp6_recv_from(local)
+        .unwrap();
+    assert_eq!(reply.source, remote);
+    assert_eq!(reply.destination.port(), local.port());
+    assert_eq!(reply.payload, vec![42; 1452]);
+    for line in ["conf t", "int gi0/1", "ipv6 mtu 1280", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    s.net
+        .act_on_device(NodeId(0), |d, c| {
+            d.as_any_mut()
+                .downcast_mut::<Pc>()
+                .unwrap()
+                .stack
+                .udp6_send_to(c, local, None, vec![1; 1452])
+                .unwrap()
+        })
+        .unwrap();
+    advance(&mut s, 2);
+    s.net
+        .act_on_device(NodeId(0), |d, c| {
+            let stack = &mut d.as_any_mut().downcast_mut::<Pc>().unwrap().stack;
+            let error = stack.udp6_take_error(local).unwrap();
+            assert_eq!((error.kind, error.code, error.info), (2, 0, 1280));
+            assert!(stack.udp6_send_to(c, local, None, vec![1; 1233]).is_err());
+            stack.udp6_send_to(c, local, None, vec![1; 1232]).unwrap();
+        })
+        .unwrap();
+    advance(&mut s, 2);
+    assert_eq!(
+        s.net
+            .device_as_mut::<Pc>(NodeId(0))
+            .unwrap()
+            .stack
+            .udp6_recv_from(local)
+            .unwrap()
+            .payload
+            .len(),
+        1232
+    );
+    assert!(
+        s.net
+            .device_as_mut::<Pc>(NodeId(4))
+            .unwrap()
+            .stack
+            .udp6_close(server)
+    );
+    s.net
+        .act_on_device(NodeId(0), |d, c| {
+            d.as_any_mut()
+                .downcast_mut::<Pc>()
+                .unwrap()
+                .stack
+                .udp6_send_to(c, local, None, vec![7])
+                .unwrap()
+        })
+        .unwrap();
+    advance(&mut s, 2);
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("ICMPv6 destination unreachable"))
+    );
+
+    let stack = &mut s.net.device_as_mut::<Pc>(NodeId(0)).unwrap().stack;
+    let error = stack.udp6_take_error(local).unwrap();
+    assert_eq!((error.kind, error.code), (1, 4));
+    assert!(stack.udp6_take_error(local).is_none());
+}

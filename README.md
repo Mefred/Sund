@@ -10,7 +10,7 @@ performant, extensible, and maintainable.
 
 Build a lab in the browser or on the desktop, configure the devices through
 their consoles, then inspect traffic as it crosses the links. Sund implements
-Ethernet switching, ARP, IPv4 routing, ICMP, simulated TCP and UDP sockets, DHCPv4
+Ethernet switching, ARP, IPv4 routing, ICMP, IPv4 TCP and dual-stack UDP sockets, DHCPv4
 and DNS. Try [Campus core](labs/svi.sund) for IPv4 inter-VLAN routing
 or [IPv6 branch](labs/ipv6.sund) for neighbor discovery, static routing
 and SLAAC with duplicate address detection. In the [DHCPv6 lab](labs/dhcp6.sund),

@@ -194,7 +194,11 @@ during configuration replay.
 
 PCs, routers and multilayer switches allocate IPv6 state on demand. The fixed header and ICMPv6
 codec live in sund-packet. The sund-devices IPv6 module owns routing,
-neighbor queues, address lifetimes and echo correlation. Console and
+neighbor queues, address lifetimes and echo correlation. Its `routers`
+module tracks independent router lifetimes for SLAAC and DHCPv6. Its
+`redirect` module validates temporary on-link paths. The IPv6 UDP adapter
+shares the IPv4 socket queue and peer filtering implementation and
+correlates ICMPv6 feedback before adjusting path MTU. Console and
 assessment probes use the same bounded event driver. Activity grading
 runs on a fork so acquired neighbor state cannot change the live lab.
 
