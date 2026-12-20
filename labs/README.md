@@ -280,3 +280,13 @@ Disconnect R1 from SW0 and advance 45 seconds. R0 should lose the route
 to 10.3.0.0/24 while PC0 can still ping PC1. Reconnect R1 and watch its
 adjacency and route return. Try removing multipoint mode on R0 to see
 the single-peer limit and restore it before grading again.
+
+#### Troubleshoot timer mismatch
+
+On R0 Gi0/1, set `ip ospf hello-interval 2` and `ip ospf dead-interval 8`.
+Leave the other routers at their defaults. Filter the event log by OSPF
+and watch for timer mismatches. R1 and R2 should keep their adjacency.
+On Gi0/0 of R1 and R2, set just the Hello interval to 2. The mismatch
+with R0 persists until you also set their dead intervals to 8. Advance
+time, confirm two Full neighbors per router and repeat the link failure.
+The silent peer now expires after roughly eight virtual seconds.

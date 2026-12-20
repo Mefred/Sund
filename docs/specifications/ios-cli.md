@@ -235,8 +235,13 @@ accept `ospf` for IPv4 protocol 89.
 After enabling the process, use interface command
 `ip ospf network point-to-multipoint` for a shared subnet.
 `ip ospf network point-to-point` or `no ip ospf network` restores the default.
-A mode change restarts neighbor discovery on that interface.
-`show ip ospf` lists multipoint interfaces.
+Set `ip ospf hello-interval N` and `ip ospf dead-interval N` independently
+on each transit interface (1–65535 virtual seconds). Use
+`no ip ospf hello-interval` or `no ip ospf dead-interval` to restore the
+respective 10 or 40 second default. Set the dead interval longer than
+the Hello interval to avoid repeated expiry. Every peer needs matching
+values. A mode or timer change restarts discovery on that interface.
+`show ip ospf` lists multipoint interfaces and timer overrides.
 
 In OSPF router configuration, `passive-interface Gi0/0` keeps the selected
 prefix advertised while suppressing Hellos and neighbor formation.

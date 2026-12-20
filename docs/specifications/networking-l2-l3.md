@@ -278,8 +278,11 @@ Subsequent exchanges use unicast over ARP. Each Full peer contributes a
 separate link and the local transit address contributes a zero-cost /32 stub.
 Configure the same mode on every router sharing the transit subnet.
 IPv4 protocol 89 carries multicast Hellos, Database Descriptions, Link
-State Requests, single Router-LSA updates and acknowledgments. Hello and dead intervals are 10 and
-40 virtual seconds. After bidirectional Hellos, the higher router ID
+State Requests, single Router-LSA updates and acknowledgments. Hello and dead intervals default to 10 and
+40 virtual seconds. The sender puts both configured intervals in each
+Hello. A mismatch is logged and discarded before discovery or renewal.
+A one-second process tick evaluates each neighbor against the local
+interface dead interval. The exchange stall timeout is independent. After bidirectional Hellos, the higher router ID
 controls the exchange sequence. Peers compare up to 72 Router-LSA
 headers per description and request missing or newer sequences in
 batches of up to 121. Only Full neighbors become transit links in SPF.
