@@ -120,7 +120,11 @@ impl IpStack {
                 .entry(dst)
                 .or_insert((mtu, now + Duration::from_secs(600)));
             entry.0 = entry.0.min(mtu);
-            c.log(LogKind::Info, None, format!("PMTU {dst} {}", entry.0));
+            let learned = entry.0;
+            c.log(LogKind::Info, None, format!("PMTU {dst} {learned}"));
+            if q[9] == 6 {
+                self.tcp_mtu(c, dst, learned);
+            }
         }
     }
     pub(crate) fn transmit_packet(

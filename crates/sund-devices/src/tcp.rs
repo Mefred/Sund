@@ -1,0 +1,666 @@
+//! Bounded TCP byte streams. All deadlines use virtual time, including
+//! retransmission, zero-window probes and TIME-WAIT.
+use crate::IpStack;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    net::SocketAddrV4 as Addr,
+    time::Duration,
+};
+use sund_packet::{
+    ipv4::{Ipv4Packet, Ipv4Protocol},
+    tcp::{TcpSegment as Segment, bitflags_lite::TcpFlags::*},
+};
+use sund_sim::{LogKind, NetCtx, device::DeviceTimerId};
+
+pub(crate) const TIMER: u16 = 22;
+const RX: usize = 16384;
+const TX: usize = 262144;
+const LIMIT: usize = 256;
+const WAIT: Duration = Duration::from_secs(120);
+const SECOND: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Stream {
+    pub local: Addr,
+    pub peer: Addr,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    SynSent,
+    SynReceived,
+    Established,
+    FinWait1,
+    FinWait2,
+    Closing,
+    CloseWait,
+    LastAck,
+    TimeWait,
+    Closed,
+}
+use State::*;
+#[derive(Debug, Clone, Copy)]
+pub struct Status {
+    pub state: State,
+    pub congestion_window: usize,
+    pub peer_window: usize,
+    pub unacknowledged: usize,
+    pub queued: usize,
+    pub available: usize,
+    pub retransmissions: u32,
+    pub eof: bool,
+}
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Tcp {
+    listeners: BTreeMap<Addr, usize>,
+    streams: BTreeMap<Stream, Connection>,
+    serial: u32,
+    scheduled: Option<Duration>,
+}
+#[derive(Debug, Clone)]
+struct Connection {
+    key: Stream,
+    listener: Option<Addr>,
+    state: State,
+    // tx starts at una. Bytes are removed only by cumulative ACK.
+    tx: VecDeque<u8>,
+    rx: VecDeque<u8>,
+    reorder: BTreeMap<u32, Vec<u8>>,
+    una: u32,
+    next: u32,
+    expected: u32,
+    window: usize,
+    mss: usize,
+    cwnd: usize,
+    threshold: usize,
+    duplicates: u8,
+    deadline: Option<Duration>,
+    backoff: u8,
+    retransmissions: u32,
+    closing: bool,
+    eof: bool,
+}
+impl Connection {
+    fn new(key: Stream, iss: u32, mss: usize) -> Self {
+        Self {
+            key,
+            state: SynSent,
+            listener: None,
+            tx: VecDeque::new(),
+            rx: VecDeque::new(),
+            reorder: BTreeMap::new(),
+            una: iss,
+            next: iss,
+            expected: 0,
+            window: RX,
+            mss,
+            cwnd: 2 * mss,
+            threshold: 65535,
+            duplicates: 0,
+            deadline: None,
+            backoff: 0,
+            retransmissions: 0,
+            closing: false,
+            eof: false,
+        }
+    }
+    fn flight(&self) -> usize {
+        self.next.wrapping_sub(self.una) as usize
+    }
+    fn segment(&self, flags: u8, seq: u32) -> Segment {
+        let mut s = Segment::new(
+            self.key.local.port(),
+            self.key.peer.port(),
+            flags,
+            seq,
+            self.expected,
+        );
+        s.window = (RX - self.rx.len()) as u16;
+        if s.is_syn() {
+            s.options = vec![2, 4, (self.mss >> 8) as u8, self.mss as u8];
+        }
+        s
+    }
+    fn syn(&mut self, now: Duration) -> Segment {
+        self.next = self.una.wrapping_add(1);
+        self.deadline = Some(now + SECOND);
+        self.segment(
+            if self.state == SynSent {
+                SYN
+            } else {
+                SYN | ACK
+            },
+            self.una,
+        )
+    }
+    fn peer_syn(&mut self, p: &Segment) {
+        self.expected = p.seq.wrapping_add(1);
+        self.window = p.window as usize;
+        let mut options = &p.options[..];
+        while let Some(&kind) = options.first() {
+            if kind == 0 {
+                break;
+            }
+            if kind == 1 {
+                options = &options[1..];
+                continue;
+            }
+            let Some(&len) = options.get(1) else {
+                break;
+            };
+            if len < 2 || len as usize > options.len() {
+                break;
+            }
+            if kind == 2 && len == 4 {
+                let mss = u16::from_be_bytes([options[2], options[3]]) as usize;
+                if mss > 0 {
+                    self.mss = self.mss.min(mss);
+                    self.cwnd = 2 * self.mss;
+                }
+            }
+            options = &options[len as usize..];
+        }
+    }
+    fn data(&self, offset: usize, len: usize) -> Segment {
+        let mut s = self.segment(ACK | PSH, self.una.wrapping_add(offset as u32));
+        s.payload
+            .extend(self.tx.range(offset..offset + len).copied());
+        s
+    }
+    fn flush(&mut self, now: Duration, out: &mut Vec<Segment>) {
+        if !matches!(self.state, Established | CloseWait) {
+            return;
+        }
+        let limit = self.tx.len().min(self.window).min(self.cwnd);
+        while self.flight() < limit {
+            let pos = self.flight();
+            let n = (limit - pos).min(self.mss);
+            out.push(self.data(pos, n));
+            self.next = self.next.wrapping_add(n as u32);
+        }
+        if self.closing && self.tx.is_empty() {
+            out.push(self.segment(FIN | ACK, self.next));
+            self.next = self.next.wrapping_add(1);
+            self.state = if self.eof { LastAck } else { FinWait1 };
+        }
+        if !self.tx.is_empty() || self.flight() > 0 {
+            self.deadline.get_or_insert(now + SECOND);
+        }
+    }
+    fn close(&mut self) {
+        self.state = Closed;
+        self.deadline = None;
+    }
+    fn time_wait(&mut self, now: Duration) {
+        self.state = TimeWait;
+        self.deadline = Some(now + WAIT);
+    }
+    fn retry(&mut self, now: Duration, out: &mut Vec<Segment>) {
+        if matches!(self.state, TimeWait | FinWait2) || self.backoff >= 7 {
+            self.close();
+            return;
+        }
+        let mut s = match self.state {
+            SynSent | SynReceived => self.syn(now),
+            FinWait1 | Closing | LastAck => self.segment(FIN | ACK, self.una),
+            _ if self.window == 0 && self.flight() == 0 => {
+                // Probe the byte immediately before SND.UNA for a fresh window.
+                self.deadline = Some(now + Duration::from_secs(5));
+                out.push(self.segment(ACK, self.una.wrapping_sub(1)));
+                return;
+            }
+            _ => {
+                if self.flight() == 0 {
+                    self.deadline = None;
+                    return;
+                }
+                self.threshold = (self.flight() / 2).max(self.mss * 2);
+                self.cwnd = self.mss;
+                self.duplicates = 0;
+                self.data(0, self.flight().min(self.mss))
+            }
+        };
+        s.seq = self.una;
+        self.retransmissions += 1;
+        self.backoff += 1;
+        self.deadline = Some(now + Duration::from_secs(1 << self.backoff.min(6)));
+        out.push(s);
+    }
+    fn input(&mut self, p: Segment, now: Duration, out: &mut Vec<Segment>) {
+        if p.is_rst() {
+            if (self.state == SynSent && p.is_ack() && p.ack == self.next)
+                || (self.state != SynSent && p.seq == self.expected)
+            {
+                self.close();
+            }
+            return;
+        }
+        if self.state == SynSent {
+            if !p.is_syn() || (p.is_ack() && p.ack != self.next) {
+                return;
+            }
+            self.peer_syn(&p);
+            if !p.is_ack() {
+                self.state = SynReceived;
+                out.push(self.syn(now));
+                return;
+            }
+            self.una = self.next;
+            self.state = Established;
+            self.backoff = 0;
+            self.deadline = None;
+            out.push(self.segment(ACK, self.next));
+            return;
+        }
+        if self.state == SynReceived {
+            if p.is_syn() && !p.is_ack() && p.seq.wrapping_add(1) == self.expected {
+                out.push(self.syn(now));
+                return;
+            }
+            if !p.is_ack()
+                || p.ack != self.next
+                || p.seq.wrapping_add(u32::from(p.is_syn())) != self.expected
+            {
+                return;
+            }
+            self.state = Established;
+            self.una = self.next;
+            self.backoff = 0;
+            self.deadline = None;
+            if p.is_syn() {
+                out.push(self.segment(ACK, self.next));
+                return;
+            }
+        }
+        if self.state == TimeWait {
+            if p.is_fin() {
+                self.time_wait(now);
+                out.push(self.segment(ACK, self.next));
+            }
+            return;
+        }
+        let ahead = p.seq.wrapping_sub(self.expected) as usize;
+        if p.is_syn() || ahead > 0 && ahead >= RX - self.rx.len() {
+            out.push(self.segment(ACK, self.next));
+            return;
+        }
+        if !p.is_ack() {
+            return;
+        }
+        let acknowledged = p.ack.wrapping_sub(self.una) as usize;
+        if acknowledged > self.flight() {
+            return;
+        }
+        let old_window = self.window;
+        self.window = p.window as usize;
+        if acknowledged != 0 {
+            self.una = p.ack;
+            self.backoff = 0;
+            self.duplicates = 0;
+            self.deadline = (self.flight() != 0).then_some(now + SECOND);
+            match self.state {
+                LastAck => {
+                    self.close();
+                    return;
+                }
+                Closing => {
+                    self.time_wait(now);
+                    return;
+                }
+                FinWait1 => {
+                    self.state = FinWait2;
+                    self.deadline = Some(now + WAIT);
+                }
+                _ => {
+                    self.tx.drain(..acknowledged);
+                    self.cwnd = (self.cwnd
+                        + if self.cwnd < self.threshold {
+                            acknowledged.min(self.mss)
+                        } else {
+                            (self.mss * self.mss / self.cwnd).max(1)
+                        })
+                    .min(65535);
+                }
+            }
+        } else if p.payload.is_empty()
+            && !p.is_fin()
+            && self.flight() != 0
+            && !self.tx.is_empty()
+            && old_window == self.window
+        {
+            self.duplicates = self.duplicates.saturating_add(1);
+            if self.duplicates == 3 {
+                self.threshold = (self.flight() / 2).max(2 * self.mss);
+                self.cwnd = self.threshold;
+                self.retransmissions += 1;
+                out.push(self.data(0, self.flight().min(self.mss)));
+                self.deadline = Some(now + SECOND);
+            }
+        }
+        let fin = p.is_fin();
+        if !p.payload.is_empty() || fin {
+            if !self.eof && ahead + p.payload.len() <= RX - self.rx.len() {
+                if ahead == 0 {
+                    self.expected = self.expected.wrapping_add(p.payload.len() as u32);
+                    self.rx.extend(p.payload);
+                    while let Some(data) = self.reorder.remove(&self.expected) {
+                        self.expected = self.expected.wrapping_add(data.len() as u32);
+                        self.rx.extend(data);
+                    }
+                    if fin {
+                        self.expected = self.expected.wrapping_add(1);
+                        self.eof = true;
+                        match self.state {
+                            Established => self.state = CloseWait,
+                            FinWait1 => self.state = Closing,
+                            FinWait2 => self.time_wait(now),
+                            _ => {}
+                        }
+                    }
+                } else if !p.payload.is_empty()
+                    && self.reorder.len() < 128
+                    && self.reorder.iter().all(|(seq, bytes)| {
+                        let start = seq.wrapping_sub(self.expected) as usize;
+                        start + bytes.len() <= ahead || start >= ahead + p.payload.len()
+                    })
+                {
+                    self.reorder.insert(p.seq, p.payload);
+                }
+            }
+            out.push(self.segment(ACK, self.next));
+        }
+        self.flush(now, out);
+    }
+}
+impl Tcp {
+    fn iss(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(64001);
+        self.serial
+    }
+    fn schedule(&mut self, c: &mut NetCtx) {
+        let Some(due) = self.streams.values().filter_map(|x| x.deadline).min() else {
+            return;
+        };
+        if self.scheduled.is_some_and(|t| t <= due) {
+            return;
+        }
+        self.scheduled = Some(due);
+        c.schedule_timer(
+            due.saturating_sub(c.now().as_duration()),
+            DeviceTimerId::new(TIMER, 0),
+        );
+    }
+}
+impl IpStack {
+    pub fn tcp_listen(&mut self, addr: Addr, backlog: usize) -> Result<(), &'static str> {
+        if addr.port() == 0
+            || backlog == 0
+            || !addr.ip().is_unspecified() && !self.owns_ip(*addr.ip())
+        {
+            return Err("invalid listener");
+        }
+        let t = self.tcp.get_or_insert_with(Default::default);
+        if t.listeners.len() >= LIMIT
+            || t.listeners.keys().any(|a| {
+                a.port() == addr.port()
+                    && (addr.ip().is_unspecified() || a.ip().is_unspecified() || a == &addr)
+            })
+        {
+            return Err("listener unavailable");
+        }
+        t.listeners.insert(addr, backlog.min(LIMIT));
+        Ok(())
+    }
+    pub fn tcp_unlisten(&mut self, addr: Addr) {
+        if let Some(t) = &mut self.tcp {
+            t.listeners.remove(&addr);
+            t.streams.retain(|_, x| x.listener != Some(addr));
+        }
+    }
+    pub fn tcp_accept(&mut self, addr: Addr) -> Option<Stream> {
+        let x = self
+            .tcp
+            .as_mut()?
+            .streams
+            .values_mut()
+            .find(|x| x.listener == Some(addr) && matches!(x.state, Established | CloseWait))?;
+        x.listener = None;
+        Some(x.key)
+    }
+    pub fn tcp_connect(
+        &mut self,
+        c: &mut NetCtx,
+        port: u16,
+        peer: Addr,
+    ) -> Result<Stream, &'static str> {
+        let src = self
+            .lookup_route(*peer.ip())
+            .and_then(|r| self.interface(r.out_iface)?.ip)
+            .ok_or("no route")?;
+        if peer.port() == 0
+            || peer.ip().is_multicast()
+            || peer.ip().is_broadcast()
+            || peer.ip().is_unspecified()
+        {
+            return Err("invalid endpoint");
+        }
+        let now = c.now().as_duration();
+        let mss = self.path_mtu(*peer.ip(), now).unwrap_or(1500) - 40;
+        let t = self.tcp.get_or_insert_with(Default::default);
+        let available = |port| {
+            !t.listeners.keys().any(|a| a.port() == port)
+                && !t.streams.contains_key(&Stream {
+                    local: Addr::new(src, port),
+                    peer,
+                })
+        };
+        let port = if port == 0 {
+            (49152..=65535)
+                .find(|p| available(*p))
+                .ok_or("no free port")?
+        } else if available(port) {
+            port
+        } else {
+            return Err("port in use");
+        };
+        if t.streams.len() >= LIMIT {
+            return Err("connection limit");
+        }
+        let key = Stream {
+            local: Addr::new(src, port),
+            peer,
+        };
+        let mut x = Connection::new(key, t.iss(), mss);
+        let syn = x.syn(now);
+        t.streams.insert(key, x);
+        t.schedule(c);
+        self.emit_tcp(c, key, vec![syn]);
+        Ok(key)
+    }
+    pub fn tcp_status(&self, key: Stream) -> Option<Status> {
+        let x = self.tcp.as_ref()?.streams.get(&key)?;
+        Some(Status {
+            state: x.state,
+            congestion_window: x.cwnd,
+            peer_window: x.window,
+            unacknowledged: x.flight(),
+            queued: x.tx.len(),
+            available: x.rx.len(),
+            retransmissions: x.retransmissions,
+            eof: x.eof,
+        })
+    }
+    pub fn tcp_write(
+        &mut self,
+        c: &mut NetCtx,
+        key: Stream,
+        bytes: &[u8],
+    ) -> Result<usize, &'static str> {
+        let t = self.tcp.as_mut().ok_or("no connection")?;
+        let x = t.streams.get_mut(&key).ok_or("no connection")?;
+        if !matches!(x.state, Established | CloseWait) || x.closing {
+            return Err("not writable");
+        }
+        let n = bytes.len().min(TX - x.tx.len());
+        x.tx.extend(&bytes[..n]);
+        let mut out = vec![];
+        x.flush(c.now().as_duration(), &mut out);
+        t.schedule(c);
+        self.emit_tcp(c, key, out);
+        Ok(n)
+    }
+    pub fn tcp_read(&mut self, c: &mut NetCtx, key: Stream, count: usize) -> Option<Vec<u8>> {
+        let x = self.tcp.as_mut()?.streams.get_mut(&key)?;
+        let bytes: Vec<_> = x.rx.drain(..count.min(x.rx.len())).collect();
+        if !bytes.is_empty() {
+            let ack = x.segment(ACK, x.next);
+            self.emit_tcp(c, key, vec![ack]);
+        }
+        Some(bytes)
+    }
+    pub fn tcp_shutdown(&mut self, c: &mut NetCtx, key: Stream) -> Result<(), &'static str> {
+        let t = self.tcp.as_mut().ok_or("no connection")?;
+        let x = t.streams.get_mut(&key).ok_or("no connection")?;
+        if !matches!(x.state, Established | CloseWait) || x.closing {
+            return Err("not writable");
+        }
+        x.closing = true;
+        let mut out = vec![];
+        x.flush(c.now().as_duration(), &mut out);
+        t.schedule(c);
+        self.emit_tcp(c, key, out);
+        Ok(())
+    }
+    fn emit_tcp(&mut self, c: &mut NetCtx, key: Stream, out: Vec<Segment>) {
+        for mut packet in out {
+            packet.checksum =
+                packet.compute_checksum((*key.local.ip()).into(), (*key.peer.ip()).into());
+            if let Err(e) = self.send_ipv4_from(
+                c,
+                *key.local.ip(),
+                *key.peer.ip(),
+                Ipv4Protocol::Tcp,
+                packet.encode(),
+            ) {
+                c.log(LogKind::FrameDrop, None, format!("TCP send failed {e:?}"));
+            }
+        }
+    }
+    pub(crate) fn tcp_mtu(&mut self, c: &mut NetCtx, dst: std::net::Ipv4Addr, mtu: usize) {
+        let Some(t) = &mut self.tcp else {
+            return;
+        };
+        let mut sends = vec![];
+        for (&key, x) in &mut t.streams {
+            if *key.peer.ip() != dst || x.mss <= mtu - 40 {
+                continue;
+            }
+            x.mss = mtu - 40;
+            if x.flight() > 0 && !x.tx.is_empty() {
+                // Re-segment unacknowledged bytes starting at SND.UNA.
+                x.next = x.una;
+                x.cwnd = 2 * x.mss;
+                x.retransmissions += 1;
+                let mut out = vec![];
+                x.flush(c.now().as_duration(), &mut out);
+                sends.push((key, out));
+            }
+        }
+        for (key, out) in sends {
+            self.emit_tcp(c, key, out);
+        }
+    }
+    pub(crate) fn tcp_tick(&mut self, c: &mut NetCtx) {
+        let now = c.now().as_duration();
+        let Some(t) = &mut self.tcp else {
+            return;
+        };
+        if t.scheduled != Some(now) {
+            return;
+        }
+        t.scheduled = None;
+        let mut sends = vec![];
+        for (&key, x) in &mut t.streams {
+            if x.deadline.is_some_and(|d| d <= now) {
+                let mut out = vec![];
+                x.retry(now, &mut out);
+                sends.push((key, out));
+            }
+        }
+        t.streams.retain(|_, x| x.state != Closed);
+        t.schedule(c);
+        for (key, out) in sends {
+            self.emit_tcp(c, key, out);
+        }
+    }
+    pub(crate) fn receive_tcp(&mut self, c: &mut NetCtx, p: Ipv4Packet) {
+        if p.dst.is_broadcast()
+            || p.src.is_multicast()
+            || p.src.is_unspecified()
+            || p.src.is_broadcast()
+        {
+            return;
+        }
+        let Ok(seg) = Segment::decode(&p.payload) else {
+            return;
+        };
+        if sund_packet::checksum::pseudo_header_checksum(
+            &p.src.octets(),
+            &p.dst.octets(),
+            6,
+            &p.payload,
+        ) != 0
+        {
+            c.log(LogKind::FrameDrop, None, "invalid TCP checksum");
+            return;
+        }
+        let key = Stream {
+            local: Addr::new(p.dst, seg.dst_port),
+            peer: Addr::new(p.src, seg.src_port),
+        };
+        let now = c.now().as_duration();
+        let mss = self.path_mtu(p.src, now).unwrap_or(1500) - 40;
+        let t = self.tcp.get_or_insert_with(Default::default);
+        let mut out = vec![];
+        if let Some(x) = t.streams.get_mut(&key) {
+            x.mss = x.mss.min(mss);
+            x.input(seg, now, &mut out);
+            if x.state == Closed {
+                t.streams.remove(&key);
+            }
+        } else if !seg.is_rst() {
+            let mut addr = key.local;
+            if !t.listeners.contains_key(&addr) {
+                addr.set_ip(std::net::Ipv4Addr::UNSPECIFIED);
+            }
+            if seg.is_syn()
+                && !seg.is_ack()
+                && let Some(&limit) = t.listeners.get(&addr)
+            {
+                if t.streams.len() >= LIMIT
+                    || t.streams
+                        .values()
+                        .filter(|x| x.listener == Some(addr))
+                        .count()
+                        >= limit
+                {
+                    return;
+                }
+                let mut x = Connection::new(key, t.iss(), mss);
+                x.peer_syn(&seg);
+                x.listener = Some(addr);
+                x.state = SynReceived;
+                out.push(x.syn(now));
+                t.streams.insert(key, x);
+            } else if seg.is_ack() {
+                out.push(Segment::new(seg.dst_port, seg.src_port, RST, seg.ack, 0));
+            } else {
+                let ack = seg.seq.wrapping_add(
+                    seg.payload.len() as u32 + u32::from(seg.is_syn()) + u32::from(seg.is_fin()),
+                );
+                out.push(Segment::new(seg.dst_port, seg.src_port, RST | ACK, 0, ack));
+            }
+        }
+        t.schedule(c);
+        self.emit_tcp(c, key, out);
+    }
+}

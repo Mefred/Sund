@@ -29,6 +29,7 @@ pub mod stp;
 pub mod svi;
 pub mod switch_dev;
 pub mod switch_kernel;
+pub mod tcp;
 
 use sund_core::NodeId;
 use sund_sim::device::Device;

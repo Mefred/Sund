@@ -481,6 +481,7 @@ pub struct IpStack {
     pub(crate) rip_pending: bool,
     pub(crate) udp_sockets: Option<std::collections::BTreeMap<std::net::SocketAddrV4, crate::sockets::Socket>>,
     pub(crate) datagrams:Option<Box<crate::datagram::Datagrams>>,
+    pub(crate) tcp: Option<Box<crate::tcp::Tcp>>,
     pub nat: Option<Box<crate::nat::Nat>>,
     pub filters: Option<Box<crate::acl::Filters>>,
     /// Device identity.
@@ -573,6 +574,7 @@ impl IpStack {
             forwarding,
             udp_sockets: None,
             datagrams:None,
+            tcp: None,
             nat: None,
             filters: None,
             origin_ttl: if forwarding { DEFAULT_TTL } else { HOST_TTL },
@@ -1264,12 +1266,7 @@ impl IpStack {
                     format!("malformed UDP from {}: {e}", pkt.src),
                 ),
             },
-            // TCP has no transport/services yet: answer with ICMP port
-            // unreachable so behavior stays honest on the wire.
-            Ipv4Protocol::Tcp => {
-                let icmp = Icmpv4::dest_unreachable(CODE_PORT_UNREACHABLE, &pkt.encode());
-                let _ = self.send_ipv4(ctx, pkt.src, Ipv4Protocol::Icmp, icmp.encode());
-            }
+            Ipv4Protocol::Tcp => self.receive_tcp(ctx,pkt),
             other => {
                 ctx.log(
                     sund_sim::LogKind::Info,
@@ -2386,6 +2383,7 @@ impl IpStack {
     pub fn handle_timer(&mut self, ctx: &mut NetCtx, timer: sund_sim::device::DeviceTimerId) {
         match timer.kind {
             crate::datagram::EXPIRY=>self.expire_fragments(ctx),
+            crate::tcp::TIMER=>self.tcp_tick(ctx),
             crate::nat::TIMER => {
                 if let Some(n) = &mut self.nat {
                     n.tick(ctx);

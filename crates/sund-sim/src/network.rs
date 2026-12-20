@@ -887,6 +887,14 @@ pub(crate) fn start_tx(
                         summary.push_str(&format!(" {}", icmp.summary()));
                     }
                 }
+                Ipv4Protocol::Tcp if ip.fragment_offset == 0 => {
+                    if let Ok(t) = sund_packet::tcp::TcpSegment::decode(&ip.payload) {
+                        let flags = [(2,"SYN"),(16,"ACK"),(1,"FIN"),(4,"RST"),(8,"PSH")]
+                            .into_iter().filter(|(bit,_)| t.flags & bit != 0)
+                            .map(|(_,name)|name).collect::<Vec<_>>().join(",");
+                        summary.push_str(&format!(" {} → {} [{flags}] seq {} ack {} win {} len {}",t.src_port,t.dst_port,t.seq,t.ack,t.window,t.payload.len()));
+                    }
+                }
                 Ipv4Protocol::Udp => {
                     if let Ok(udp) = sund_packet::udp::UdpDatagram::decode(&ip.payload) {
                         let service = match (udp.src_port, udp.dst_port) {

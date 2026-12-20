@@ -118,3 +118,124 @@ fn reordered_fragments_duplicates_overlap_and_expiry() {
             .any(|e| e.text.contains("reassembly timeout"))
     );
 }
+
+use sund_devices::tcp::{State, Stream};
+fn pair(n: &mut Network) -> (Stream, Stream) {
+    let server = Addr::new(B, 80);
+    pc(n, 2, |s, _| s.tcp_listen(server, 8).unwrap());
+    let a = pc(n, 1, |s, c| s.tcp_connect(c, 0, server).unwrap());
+    run(n, 50);
+    let b = pc(n, 2, |s, _| s.tcp_accept(server).unwrap());
+    assert_eq!(a.peer, b.local);
+    assert_eq!(a.local, b.peer);
+    (a, b)
+}
+#[test]
+fn tcp_window_half_close_and_time_wait() {
+    let mut n = lab();
+    let (a, b) = pair(&mut n);
+    let bytes = (0..50000).map(|x| x as u8).collect::<Vec<_>>();
+    pc(&mut n, 1, |s, c| {
+        assert_eq!(s.tcp_write(c, a, &bytes).unwrap(), bytes.len())
+    });
+    run(&mut n, 200);
+    let state = pc(&mut n, 1, |s, _| s.tcp_status(a).unwrap());
+    assert_eq!(state.peer_window, 0);
+    assert!(state.congestion_window > 2920);
+    let mut received = Vec::new();
+    for _ in 0..6 {
+        received.extend(pc(&mut n, 2, |s, c| s.tcp_read(c, b, 12000).unwrap()));
+        run(&mut n, 100);
+    }
+    assert_eq!(received, bytes);
+    pc(&mut n, 1, |s, c| s.tcp_shutdown(c, a).unwrap());
+    run(&mut n, 100);
+    pc(&mut n, 2, |s, c| {
+        assert_eq!(s.tcp_status(b).unwrap().state, State::CloseWait);
+        s.tcp_write(c, b, b"done").unwrap();
+        s.tcp_shutdown(c, b).unwrap();
+    });
+    run(&mut n, 100);
+    pc(&mut n, 1, |s, c| {
+        assert_eq!(s.tcp_status(a).unwrap().state, State::TimeWait);
+        assert_eq!(s.tcp_read(c, a, 100).unwrap(), b"done");
+    });
+    run(&mut n, 121000);
+    assert!(pc(&mut n, 1, |s, _| s.tcp_status(a)).is_none());
+}
+#[test]
+fn tcp_reset_and_loss_replay() {
+    let mut n = lab();
+    let bad = pc(&mut n, 1, |s, c| {
+        s.tcp_connect(c, 0, Addr::new(B, 89)).unwrap()
+    });
+    run(&mut n, 100);
+    assert!(pc(&mut n, 1, |s, _| s.tcp_status(bad)).is_none());
+    assert!(n.log().entries().any(|e| e.text.contains("RST")));
+    let (a, b) = pair(&mut n);
+    n.disconnect(NodeId(0), 1).unwrap();
+    pc(&mut n, 1, |s, c| s.tcp_write(c, a, b"recovered").unwrap());
+    run(&mut n, 1200);
+    assert_eq!(
+        pc(&mut n, 1, |s, _| s.tcp_status(a).unwrap().retransmissions),
+        1
+    );
+    let baseline = n.fork();
+    for _ in 0..2 {
+        n = baseline.fork();
+        n.connect(
+            (NodeId(0), 1),
+            (NodeId(2), 0),
+            LinkConfig::ethernet(100000000),
+        )
+        .unwrap();
+        run(&mut n, 3000);
+        assert_eq!(
+            pc(&mut n, 2, |s, c| s.tcp_read(c, b, 100).unwrap()),
+            b"recovered"
+        );
+        assert_eq!(pc(&mut n, 1, |s, _| s.tcp_status(a).unwrap().queued), 0);
+    }
+}
+
+#[test]
+fn tcp_resegments_after_path_mtu_feedback() {
+    let mut n = lab();
+    let (a, b) = pair(&mut n);
+    n.device_as_mut::<Router>(NodeId(0))
+        .unwrap()
+        .stack
+        .set_mtu(1, 576)
+        .unwrap();
+    let data = vec![3; 4096];
+    pc(&mut n, 1, |s, c| s.tcp_write(c, a, &data).unwrap());
+    run(&mut n, 500);
+    assert_eq!(
+        pc(&mut n, 2, |s, c| s.tcp_read(c, b, 9999).unwrap()).len(),
+        data.len()
+    );
+}
+#[test]
+fn simultaneous_open_and_close() {
+    let mut n = lab();
+    let a = pc(&mut n, 1, |s, c| {
+        s.tcp_connect(c, 1200, Addr::new(B, 1300)).unwrap()
+    });
+    let b = pc(&mut n, 2, |s, c| {
+        s.tcp_connect(c, 1300, Addr::new(A, 1200)).unwrap()
+    });
+    run(&mut n, 100);
+    for (id, key) in [(1, a), (2, b)] {
+        pc(&mut n, id, |s, c| {
+            assert_eq!(s.tcp_status(key).unwrap().state, State::Established);
+            s.tcp_shutdown(c, key).unwrap();
+        });
+    }
+    run(&mut n, 100);
+    for (id, key) in [(1, a), (2, b)] {
+        assert_eq!(
+            pc(&mut n, id, |s, _| s.tcp_status(key).unwrap().state),
+            State::TimeWait
+        );
+    }
+}
