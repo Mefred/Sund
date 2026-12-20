@@ -99,6 +99,10 @@ impl Packet {
             (58, Some(136)) => "NDP advertisement",
             (58, Some(128)) => "ICMPv6 echo request",
             (58, Some(129)) => "ICMPv6 echo reply",
+            (58, Some(137)) => "NDP redirect",
+            (58, Some(1)) => "ICMPv6 destination unreachable",
+            (58, Some(2)) => "ICMPv6 packet too big",
+            (58, Some(4)) => "ICMPv6 parameter problem",
             (58, Some(3)) => "ICMPv6 time exceeded",
             _ => "IPv6",
         };

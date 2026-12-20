@@ -1,5 +1,6 @@
 //! IPv6 forwarding, static routes, ICMPv6 and Ethernet neighbor resolution.
 pub mod dhcp;
+mod redirect;
 mod routers;
 use crate::IpStack;
 use std::{collections::BTreeMap, net::Ipv6Addr as Ip, time::Duration};
@@ -54,6 +55,7 @@ pub struct V6 {
     pub pool: Option<dhcp::Pool>,
     tentative: Option<Candidate>,
     duplicate: Option<Ip>,
+    redirects: BTreeMap<Key, (Ip, u32)>,
     routers: BTreeMap<Ip, routers::Advertisement>,
     discovery: u32,
     lease: u32,
@@ -186,6 +188,7 @@ impl V6 {
         self.conflicts
             .retain(|&(j, ip)| j != i || ip.is_unicast_link_local());
         self.nud.retain(|&(j, _), _| j != i);
+        self.redirects.retain(|&(j, _), _| i != j);
         self.secondary.remove(&i);
         self.addresses.remove(&i);
         if let Some(p) = prefix {
@@ -257,6 +260,9 @@ impl V6 {
         if let Some((len, i, gw)) = best
             && direct.is_none_or(|p| self.source_for(p, dst).1 < len)
         {
+            if !self.routing && self.redirects.get(&(i, dst)).is_some_and(|r| r.0 == gw) {
+                return Some((i, dst));
+            }
             return Some((i, gw));
         }
         direct.map(|p| (p, dst))
@@ -310,6 +316,7 @@ impl V6 {
     fn solicit(&mut self, s: &mut IpStack, c: &mut NetCtx, key: Key) {
         let (port, target) = key;
         if !s.operational(port) || self.pending[&key].attempt >= 3 {
+            self.redirects.remove(&key);
             if let Some(q) = self.pending.remove(&key) {
                 for packet in q.frames {
                     if !self.all().any(|(_, a)| a.0 == packet.src) {
@@ -357,6 +364,7 @@ impl V6 {
             return;
         };
         if attempt >= 3 || !s.operational(i) || !self.active().any(|(j, _)| i == j) {
+            self.redirects.remove(&key);
             self.neighbors.remove(&key);
             if self.auto && i == 0 && self.routers.remove(&target).is_some() {
                 self.install_router(s, c);
@@ -448,6 +456,9 @@ impl V6 {
         // Only optionless DAD solicitations may use an unspecified source.
         if p.src.is_unspecified() {
             return;
+        }
+        if p.next == 58 && p.data[0] == 137 {
+            return self.receive_redirect(s, c, i, f, &p);
         }
         if p.next == 58 && matches!(p.data[0], 133 | 134) {
             self.discovery_message(s, c, i, f, &p);
@@ -560,12 +571,15 @@ impl V6 {
             if p.hops <= 1 {
                 return self.error(s, c, &p, 3, 0, 0);
             }
-            let Some((out, _)) = self.lookup(s, p.dst) else {
+            let Some((out, next)) = self.lookup(s, p.dst) else {
                 return self.error(s, c, &p, 1, 0, 0);
             };
             let mtu = self.mtu.get(&out).copied().unwrap_or(1500);
             if p.data.len() + 40 > usize::from(mtu) {
                 return self.error(s, c, &p, 2, 0, mtu.into());
+            }
+            if i == out && next == p.dst {
+                self.send_redirect(s, c, i, f, &p)
             }
             p.hops -= 1;
             self.send(s, c, p);
@@ -637,6 +651,7 @@ impl IpStack {
                     c.schedule_timer(Duration::from_millis(1001), t);
                 }
             }
+            REDIRECT_EXPIRE => v.redirects.retain(|_, entry| entry.1 != t.aux),
             ADVERTISE => {
                 if let Some((&i, &(period, _))) = v.periodic.iter().find(|(_, x)| x.1 == t.aux) {
                     v.advertise(s, c, i, ALL_NODES, NODES_MAC);
@@ -782,6 +797,7 @@ pub const CHECK: u16 = 24;
 pub const READY: u16 = 25;
 pub const NUD: u16 = 26;
 pub const ADVERTISE: u16 = 27;
+pub const REDIRECT_EXPIRE: u16 = 28;
 pub const DAD: u16 = 16;
 const ALL_NODES: Ip = Ip::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
 const NODES_MAC: MacAddr = MacAddr([51, 51, 0, 0, 0, 1]);

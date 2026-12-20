@@ -714,3 +714,42 @@ fn zero_router_lifetime_withdraws_only_the_sender_and_retains_slaac() {
     assert_ne!(gateway(&s).unwrap(), first);
     assert!(cmd(&mut s, "PC0", "ping 2001:db8:1::2").contains("Received = 4"));
 }
+
+#[test]
+fn redirect_shortens_same_lan_path_and_expires() {
+    let mut doc = lab().doc;
+    let mut peer = doc.nodes[0].clone();
+    peer.name = "Peer".into();
+    peer.config = vec!["ipconfig /ipv6 2001:db8:1:0:1::10/64".into()];
+    doc.nodes.push(peer);
+    let mut link = doc.links[0].clone();
+    link.a.node = "Peer".into();
+    link.b.port = "Fa0/3".into();
+    doc.links.push(link);
+    let mut s = Studio::open("redirect.sbf", &doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    enable(&mut s);
+    let mac = s
+        .net
+        .device_as::<sund_devices::Router>(sund_core::NodeId(2))
+        .unwrap()
+        .stack
+        .interface(0)
+        .unwrap()
+        .mac;
+    let gw = sund_devices::ipv6::link_local(mac);
+    cmd(&mut s, "PC0", "ipconfig /ipv6 2001:db8:1::10/80");
+    cmd(&mut s, "PC0", &format!("ipconfig /gw6 {gw}"));
+    let trace = "tracert 2001:db8:1:0:1::10";
+    assert!(cmd(&mut s, "PC0", trace).starts_with("2 "));
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("IPv6 redirect installed"))
+    );
+    assert!(cmd(&mut s, "PC0", trace).starts_with("1 "));
+    advance(&mut s, 601);
+    assert!(cmd(&mut s, "PC0", trace).starts_with("2 "));
+}
