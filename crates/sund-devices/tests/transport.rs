@@ -289,3 +289,65 @@ fn udp_peer_filter_and_unconnected_delivery_preserve_boundaries() {
         assert_eq!(s.udp_bind(service), Ok(service));
     });
 }
+
+#[test]
+fn ipv6_rejects_bad_udp_checksums_and_suppresses_recursive_errors() {
+    use sund_devices::ipv6::Prefix;
+    use sund_packet::{EtherType, Frame, ipv6::Packet, udp::UdpDatagram};
+    let mut n = lab();
+    let src = "2001:db8::1".parse().unwrap();
+    let dst = "2001:db8::2".parse().unwrap();
+    let router = &mut n.device_as_mut::<Router>(NodeId(0)).unwrap().stack;
+    router.with_v6(|v, _| {
+        v.set(0, Some(Prefix(src, 64)));
+        v.routing = true;
+    });
+    let router_mac = router.interface(0).unwrap().mac;
+    let host_mac = pc(&mut n, 1, |s, _| {
+        s.with_v6(|v, _| v.set(0, Some(Prefix(dst, 64))));
+        s.interface(0).unwrap().mac
+    });
+    let send = |n: &mut Network, p: Packet| {
+        n.transmit_as(
+            NodeId(0),
+            0,
+            Frame::new(host_mac, router_mac, EtherType::Ipv6, p.encode().unwrap()),
+        );
+        run(n, 100);
+    };
+    let errors = |n: &Network, pattern: &str| {
+        n.log()
+            .entries()
+            .filter(|e| e.text.contains(pattern))
+            .count()
+    };
+    let mut packet = Packet {
+        src,
+        dst,
+        hops: 64,
+        class_flow: 0,
+        next: 17,
+        data: UdpDatagram::new(1000, 2000, vec![9]).encode(),
+    };
+    send(&mut n, packet.clone());
+    assert_eq!(errors(&n, "invalid IPv6 UDP checksum"), 1);
+    assert_eq!(errors(&n, "ICMPv6 destination unreachable"), 0);
+    packet.next = 250;
+    send(&mut n, packet);
+    assert!(errors(&n, "ICMPv6 parameter problem") > 0);
+    // An incoming error with an expired hop limit must never elicit another error.
+    let remote = "2001:db8:1::4".parse().unwrap();
+    let error = Packet::icmp(dst, remote, 1, 1, &[0; 4]);
+    n.transmit_as(
+        NodeId(1),
+        0,
+        Frame::new(
+            router_mac,
+            host_mac,
+            EtherType::Ipv6,
+            error.encode().unwrap(),
+        ),
+    );
+    run(&mut n, 100);
+    assert_eq!(errors(&n, "ICMPv6 time exceeded"), 0);
+}
