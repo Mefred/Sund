@@ -94,7 +94,7 @@ pub struct V6 {
     periodic: BTreeMap<u16, (u16, u32)>,
     pub lifetime: BTreeMap<u16, u16>,
     pub suppress: std::collections::BTreeSet<u16>,
-    pub mtu: BTreeMap<u16, u16>,
+    pub mtu: BTreeMap<u16, usize>,
     pub addresses: BTreeMap<u16, Prefix>,
     pub routes: BTreeMap<Prefix, Ip>,
     pub neighbors: BTreeMap<Key, (MacAddr, Duration)>,
@@ -369,7 +369,7 @@ impl V6 {
         let (i, src) = self.socket_path(s, dst)?;
         Some((
             src,
-            usize::from(self.mtu.get(&i).copied().unwrap_or(1500)) - 60,
+            self.mtu.get(&i).copied().unwrap_or(1500).min(65575) - 60,
         ))
     }
     pub(crate) fn tcp_emit(
@@ -694,7 +694,9 @@ impl V6 {
                 if p.data.get(14) == Some(&6) {
                     return self.tcp_error(s, c, &p);
                 }
-                if p.data.get(14) == Some(&17) {
+                if p.data.get(14) == Some(&17)
+                    || (p.data.get(14) == Some(&0) && p.data.get(48) == Some(&17))
+                {
                     self.udp_error(c, i, &p);
                     return;
                 }
@@ -724,13 +726,24 @@ impl V6 {
                 return;
             }
             match p.data[0] {
-                128 if p.src.is_unicast_link_local() => Self::emit(
-                    s,
-                    c,
-                    i,
-                    f.src,
-                    Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..]),
-                ),
+                128 if p.src.is_unicast_link_local()
+                    && p.wire_len() <= self.mtu.get(&i).copied().unwrap_or(1500) =>
+                {
+                    Self::emit(
+                        s,
+                        c,
+                        i,
+                        f.src,
+                        Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..]),
+                    )
+                }
+                128 if p.data.len() > 65535 => {
+                    if self.lookup(s, p.src).is_some_and(|(j, _)| {
+                        p.wire_len() <= self.mtu.get(&j).copied().unwrap_or(1500)
+                    }) {
+                        self.send(s, c, Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..]))
+                    }
+                }
                 128 => self.send_fragmentable(
                     s,
                     c,
@@ -761,8 +774,8 @@ impl V6 {
                 return self.error(s, c, &p, 1, 0, 0);
             };
             let mtu = self.mtu.get(&out).copied().unwrap_or(1500);
-            if p.data.len() + 40 > usize::from(mtu) {
-                return self.error(s, c, &p, 2, 0, mtu.into());
+            if p.wire_len() > mtu {
+                return self.error(s, c, &p, 2, 0, mtu as u32);
             }
             if i == out && (next == p.dst || next.is_unicast_link_local()) {
                 self.send_redirect(s, c, i, f, &p, next)
@@ -790,7 +803,7 @@ impl V6 {
         }
         let (i, _) = self.lookup(s, dst).ok_or("No IPv6 route")?;
         let link = self.mtu.get(&i).copied().unwrap_or(1500);
-        if dst.is_unicast_link_local() && size > link {
+        if dst.is_unicast_link_local() && usize::from(size) > link {
             return Err("Exceeds link-local MTU");
         }
         self.reply = None;
@@ -809,7 +822,7 @@ impl V6 {
             s,
             c,
             Packet::icmp(src, dst, hops, 128, &body),
-            if size > link { 1280 } else { link },
+            if usize::from(size) > link { 1280 } else { link },
             Some(i),
         );
         c.schedule_timer(Duration::from_secs(4), DeviceTimerId::new(TIMEOUT, id));

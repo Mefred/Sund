@@ -31,9 +31,12 @@ pub fn pseudo_header_checksum(src: &[u8], dst: &[u8], protocol: u8, payload: &[u
     let mut total = sum + sum_words(dst);
     total = (total & 0xFFFF) + (total >> 16);
     // Protocol (padded) and payload length.
-    total += (protocol as u32) + (payload.len() as u32 & 0xFFFF);
+    total += (protocol as u64) + (payload.len() as u64 & 0xFFFF);
     total = (total & 0xFFFF) + (total >> 16);
 
+    if src.len() == 16 {
+        total += (payload.len() as u64 >> 16) & 0xffff;
+    }
     total += sum_words(payload);
     while total >> 16 != 0 {
         total = (total & 0xFFFF) + (total >> 16);
@@ -41,14 +44,14 @@ pub fn pseudo_header_checksum(src: &[u8], dst: &[u8], protocol: u8, payload: &[u
     !(total as u16)
 }
 
-fn sum_words(data: &[u8]) -> u32 {
-    let mut sum: u32 = 0;
+fn sum_words(data: &[u8]) -> u64 {
+    let mut sum: u64 = 0;
     let mut chunks = data.chunks_exact(2);
     for c in &mut chunks {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
+        sum += u16::from_be_bytes([c[0], c[1]]) as u64;
     }
     if let [odd] = chunks.remainder() {
-        sum += u16::from_be_bytes([*odd, 0]) as u32;
+        sum += u16::from_be_bytes([*odd, 0]) as u64;
     }
     sum
 }

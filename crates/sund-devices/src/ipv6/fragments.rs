@@ -48,14 +48,17 @@ impl V6 {
         s: &mut IpStack,
         c: &mut NetCtx,
         p: Packet,
-        mtu: u16,
+        mtu: usize,
         zone: Option<u16>,
     ) {
-        if p.data.len() + 40 <= mtu as usize {
+        if p.wire_len() <= mtu {
             return self.send_on(s, c, p, zone);
         }
+        if p.data.len() > 65535 {
+            return;
+        }
         let id = self.next_id();
-        let size = (mtu as usize - 48) & !7;
+        let size = (mtu - 48) & !7;
         for (index, part) in p.data.chunks(size).enumerate() {
             let offset = index * size;
             let more = offset + part.len() < p.data.len();

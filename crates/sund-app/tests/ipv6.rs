@@ -1128,3 +1128,55 @@ fn link_local_transport_uses_each_routers_own_zone() {
         assert_eq!(ip.tcp_read(c, b, 10).unwrap(), b"zones");
     });
 }
+
+#[test]
+fn jumbo_udp_echo_and_packet_too_big_across_two_routers() {
+    let mut s = lab();
+    enable(&mut s);
+    for r in ["R0", "R1"] {
+        for line in [
+            "conf t",
+            "int gi0/0",
+            "ipv6 mtu 200000",
+            "exit",
+            "int gi0/1",
+            "ipv6 mtu 200000",
+            "end",
+        ] {
+            cmd(&mut s, r, line);
+        }
+    }
+    let copy = s.doc.to_sbf().unwrap();
+    let mut s = Studio::open("jumbo.sbf", &copy).unwrap().0;
+    advance(&mut s, 3);
+    let remote = "[2001:db8:2::10]:7".parse().unwrap();
+    host(&mut s, 4, |ip, _| {
+        ip.with_v6(|v, _| v.mtu.insert(0, 200000));
+        ip.udp6_echo(remote).unwrap();
+    });
+    let bytes = vec![255; 150001];
+    let a = host(&mut s, 0, |ip, c| {
+        let a = ip.udp6_bind("[::]:0".parse().unwrap()).unwrap();
+        ip.udp6_connect(a, Some(remote)).unwrap();
+        assert!(ip.udp6_send_to(c, a, None, bytes.clone()).is_err());
+        ip.with_v6(|v, _| v.mtu.insert(0, 200000));
+        assert!(ip.udp6_send_to(c, a, None, vec![0; 199945]).is_err());
+        ip.udp6_send_to(c, a, None, bytes.clone()).unwrap();
+        a
+    });
+    advance(&mut s, 3);
+    host(&mut s, 0, |ip, _| {
+        assert_eq!(ip.udp6_recv_from(a).unwrap().payload, bytes);
+    });
+    for line in ["enable", "conf t", "int gi0/1", "ipv6 mtu 90000", "end"] {
+        cmd(&mut s, "R0", line);
+    }
+    host(&mut s, 0, |ip, c| {
+        ip.udp6_send_to(c, a, None, bytes.clone()).unwrap()
+    });
+    advance(&mut s, 2);
+    host(&mut s, 0, |ip, c| {
+        assert_eq!(ip.udp6_take_error(a).unwrap().info, 90000);
+        assert!(ip.udp6_send_to(c, a, None, bytes).is_err());
+    });
+}

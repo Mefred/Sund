@@ -198,7 +198,11 @@ pub fn interface(iface: &mut Node) {
         "Enable router advertisements",
         RESUME,
     );
-    iface.add(&[L("ipv6"), L("mtu"), P(Number)], "IPv6 MTU 1280-1500", MTU);
+    iface.add(
+        &[L("ipv6"), L("mtu"), P(Number)],
+        "IPv6 MTU 1280-262144",
+        MTU,
+    );
     iface.add(&[L("no"), L("ipv6"), L("mtu")], "Reset IPv6 MTU", RESET_MTU);
     iface.add(
         &[L("no"), L("ipv6"), L("address"), P(Word)],
@@ -508,10 +512,10 @@ pub fn execute(
                             MTU => {
                                 v.mtu.insert(
                                     i,
-                                    last.parse::<u16>()
+                                    last.parse::<usize>()
                                         .ok()
-                                        .filter(|n| (1280..=1500).contains(n))
-                                        .ok_or("Expected MTU 1280-1500")?,
+                                        .filter(|n| (1280..=262144).contains(n))
+                                        .ok_or("Expected MTU 1280-262144")?,
                                 );
                             }
                             _ => {

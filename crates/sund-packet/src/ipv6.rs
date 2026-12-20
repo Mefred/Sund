@@ -11,7 +11,34 @@ pub struct Packet {
     pub class_flow: u32,
     pub data: Vec<u8>,
 }
+/// Maximum simulated IPv6 packet size including all headers.
+pub const MAX_MTU: usize = 262144;
+fn invalid_jumbo() -> PacketError {
+    PacketError::Unsupported {
+        context: "IPv6 Jumbo Payload option",
+        value: 194,
+    }
+}
+// Keep the canonical Jumbo-only Hop-by-Hop header out of the transport view.
+// Never normalize away other options or accept a Fragment header in a jumbo.
+fn jumbo_chain(mut next: u8, mut data: &[u8]) -> PacketResult<()> {
+    for _ in 0..16 {
+        let len = match next {
+            0 | 44 => return Err(invalid_jumbo()),
+            43 | 60 if data.len() >= 2 => (data[1] as usize + 1) * 8,
+            51 if data.len() >= 2 => (data[1] as usize + 2) * 4,
+            43 | 60 | 51 => return Err(invalid_jumbo()),
+            _ => return Ok(()),
+        };
+        next = data[0];
+        data = data.get(len..).ok_or_else(invalid_jumbo)?;
+    }
+    Err(invalid_jumbo())
+}
 impl Packet {
+    pub fn wire_len(&self) -> usize {
+        self.data.len() + if self.data.len() > 65535 { 48 } else { 40 }
+    }
     pub fn decode(b: &[u8]) -> PacketResult<Self> {
         let head = b.get(..40).ok_or(PacketError::Truncated {
             offset: b.len(),
@@ -24,30 +51,66 @@ impl Packet {
             });
         }
         let n = u16::from_be_bytes([b[4], b[5]]) as usize;
-        let data = b.get(40..40 + n).ok_or(PacketError::Truncated {
+        let (offset, n, next) = if n == 0 && b[6] == 0 {
+            if b.len() < 48 || b[41..44] != [0, 194, 4] {
+                return Err(invalid_jumbo());
+            }
+            let len = u32::from_be_bytes(b[44..48].try_into().unwrap()) as usize;
+            if !(65544..=MAX_MTU - 40).contains(&len) {
+                return Err(invalid_jumbo());
+            }
+            (48, len - 8, b[40])
+        } else {
+            (40, n, b[6])
+        };
+        let data = b.get(offset..offset + n).ok_or(PacketError::Truncated {
             offset: b.len(),
             context: "IPv6 payload",
         })?;
+        if offset == 48 {
+            jumbo_chain(next, data)?
+        } else if next == 0 && data.len() >= 2 {
+            let end = ((data[1] as usize + 1) * 8).min(data.len());
+            let mut i = 2;
+            while i < end {
+                if data[i] == 194 {
+                    return Err(invalid_jumbo());
+                }
+                i += if data[i] == 0 {
+                    1
+                } else {
+                    2 + data.get(i + 1).copied().unwrap_or_default() as usize
+                };
+            }
+        }
         Ok(Self {
             class_flow: u32::from_be_bytes(head[..4].try_into().unwrap()) & 0x0fffffff,
             src: Ipv6Addr::from(<[u8; 16]>::try_from(&head[8..24]).unwrap()),
             dst: Ipv6Addr::from(<[u8; 16]>::try_from(&head[24..40]).unwrap()),
             hops: b[7],
-            next: b[6],
+            next,
             data: data.to_vec(),
         })
     }
     pub fn encode(&self) -> PacketResult<Vec<u8>> {
-        let len = u16::try_from(self.data.len()).map_err(|_| PacketError::Unsupported {
-            context: "IPv6 jumbo payload",
-            value: self.data.len() as u64,
-        })?;
-        let mut b = Vec::with_capacity(40 + self.data.len());
+        let len = u16::try_from(self.data.len()).unwrap_or_default();
+        let jumbo = self.data.len() > 65535;
+        if jumbo {
+            if self.wire_len() > MAX_MTU {
+                return Err(invalid_jumbo());
+            }
+            jumbo_chain(self.next, &self.data)?;
+        }
+        let mut b = Vec::with_capacity(self.wire_len());
         b.extend((0x60000000 | (self.class_flow & 0x0fffffff)).to_be_bytes());
         b.extend(len.to_be_bytes());
-        b.extend([self.next, self.hops]);
+        b.extend([if jumbo { 0 } else { self.next }, self.hops]);
         b.extend(self.src.octets());
         b.extend(self.dst.octets());
+        if jumbo {
+            b.extend([self.next, 0, 194, 4]);
+            b.extend(((self.data.len() + 8) as u32).to_be_bytes());
+        }
         b.extend(&self.data);
         Ok(b)
     }
@@ -164,4 +227,48 @@ mod tests {
         assert!(!Packet::decode(&bytes).unwrap().valid_icmp());
         assert_eq!(solicited(dst).0.to_string(), "ff02::1:ff00:2");
     }
+}
+
+#[test]
+fn jumbo_lengths_and_checksum() {
+    use crate::udp::UdpDatagram;
+    let src = Ipv6Addr::LOCALHOST;
+    let dst = Ipv6Addr::UNSPECIFIED;
+    let udp = UdpDatagram::new(1, 7, vec![255; 150001]).with_checksum(src.into(), dst.into());
+    let p = Packet {
+        src,
+        dst,
+        hops: 64,
+        next: 17,
+        class_flow: 0,
+        data: udp.encode(),
+    };
+    let raw = p.encode().unwrap();
+    assert_eq!(raw[4..7], [0, 0, 0]);
+    assert_eq!(raw[40..44], [17, 0, 194, 4]);
+    assert_eq!(raw[44..48], 150017u32.to_be_bytes());
+    assert_eq!(raw[52..54], [0, 0]);
+    let mut pseudo = src.octets().to_vec();
+    pseudo.extend(dst.octets());
+    pseudo.extend(150009u32.to_be_bytes());
+    pseudo.extend(17u32.to_be_bytes());
+    pseudo.extend(&raw[48..]);
+    assert!(crate::checksum::checksum_ok(&pseudo));
+    assert_eq!(Packet::decode(&raw).unwrap(), p);
+    assert_eq!(UdpDatagram::decode(&raw[48..]).unwrap(), udp);
+    for (index, value) in [
+        (5, 8),
+        (40, 44),
+        (41, 1),
+        (42, 0),
+        (43, 3),
+        (44, 255),
+        (45, 0),
+    ] {
+        let mut bad = raw.clone();
+        bad[index] = value;
+        assert!(Packet::decode(&bad).is_err());
+    }
+    assert!(Packet::decode(&raw[..raw.len() - 1]).is_err());
+    assert!(Packet { next: 44, ..p }.encode().is_err());
 }

@@ -7,6 +7,7 @@ use sund_packet::udp::UdpDatagram;
 #[derive(Clone, Debug)]
 struct Sent {
     addr: Addr,
+    size: usize,
     zone: u32,
     src: Ip,
     dst: Ip,
@@ -17,7 +18,7 @@ struct Sent {
 pub(super) struct Feedback {
     recent: std::collections::VecDeque<Sent>,
     errors: BTreeMap<Addr, Reply>,
-    mtu: BTreeMap<(Ip, u32), (u16, Duration)>,
+    mtu: BTreeMap<(Ip, u32), (usize, Duration)>,
 }
 fn endpoint(ip: Ip, port: u16) -> Addr {
     Addr::new(ip, port, 0, 0)
@@ -139,7 +140,9 @@ impl V6 {
             .get(&(dst, peer.scope_id()))
             .filter(|(_, until)| *until > now)
             .map_or(link, |(m, _)| link.min(*m));
-        if payload.len() > 65527 || (!fragment && payload.len() > usize::from(mtu) - 48) {
+        let jumbo = payload.len() > 65527;
+        let size = payload.len() + if jumbo { 56 } else { 48 };
+        if size > sund_packet::ipv6::MAX_MTU || ((jumbo || !fragment) && size > mtu) {
             return Err("exceeds IPv6 MTU");
         }
         let src = if addr.ip().is_unspecified() {
@@ -156,6 +159,7 @@ impl V6 {
             self.feedback.recent.pop_front();
         }
         self.feedback.recent.push_back(Sent {
+            size,
             zone: peer.scope_id(),
             addr,
             src,
@@ -174,7 +178,7 @@ impl V6 {
                 class_flow: 0,
                 data,
             },
-            if fragment { 1280 } else { mtu },
+            if fragment && !jumbo { 1280 } else { mtu },
             Some(i),
         );
         Ok(())
@@ -183,27 +187,36 @@ impl V6 {
     // decremented in flight. Match both addresses, ports, length and checksum.
     pub(super) fn udp_error(&mut self, c: &NetCtx, i: u16, p: &Packet) {
         let q = &p.data[8..];
-        if q.len() < 48 || q[0] >> 4 != 6 || q[4..6] != q[44..46] || p.dst.octets() != q[8..24] {
+        if q.len() < 48 || q[0] >> 4 != 6 || p.dst.octets() != q[8..24] {
             return;
         }
         let now = c.now().as_duration();
+        let (header, size) = if q[6] == 0 {
+            if q.len() < 56 || q[4..6] != [0, 0] || q[40..44] != [17, 0, 194, 4] {
+                return;
+            }
+            let len = u32::from_be_bytes(q[44..48].try_into().unwrap()) as usize;
+            if !(65544..=sund_packet::ipv6::MAX_MTU - 40).contains(&len) {
+                return;
+            }
+            (&q[48..56], 40 + len)
+        } else {
+            (&q[40..48], 40 + u16::from_be_bytes([q[4], q[5]]) as usize)
+        };
         let Some(index) = self.feedback.recent.iter().position(|r| {
             r.zone == endpoint_on(i, p.dst, 0).scope_id()
                 && r.until > now
                 && r.src == p.dst
                 && r.dst.octets() == q[24..40]
-                && r.header == q[40..48]
+                && r.size == size
+                && r.header == header
         }) else {
             return;
         };
         let info = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
         let kind = p.data[0];
         let code = p.data[1];
-        if kind == 2
-            && (code != 0
-                || info < 1280
-                || info >= 40 + u32::from(u16::from_be_bytes([q[4], q[5]])))
-        {
+        if kind == 2 && (code != 0 || info < 1280 || info >= size as u32) {
             return;
         }
         let sent = self.feedback.recent.remove(index).unwrap();
@@ -216,8 +229,8 @@ impl V6 {
                     .feedback
                     .mtu
                     .entry((sent.dst, sent.zone))
-                    .or_insert((info as u16, now + Duration::from_secs(600)));
-                entry.0 = entry.0.min(info as u16);
+                    .or_insert((info as usize, now + Duration::from_secs(600)));
+                entry.0 = entry.0.min(info as usize);
             }
         }
         self.feedback.errors.insert(

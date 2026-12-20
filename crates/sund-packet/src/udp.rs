@@ -53,7 +53,7 @@ impl UdpDatagram {
     }
 
     fn encode_header(&self) -> [u8; 8] {
-        let len = (8 + self.payload.len()) as u16;
+        let len = u16::try_from(self.wire_len()).unwrap_or(0);
         let mut h = [0u8; 8];
         h[0..2].copy_from_slice(&self.src_port.to_be_bytes());
         h[2..4].copy_from_slice(&self.dst_port.to_be_bytes());
@@ -87,7 +87,12 @@ impl UdpDatagram {
             });
         }
         let len = u16::from_be_bytes([data[4], data[5]]) as usize;
-        if len < 8 || len > data.len() {
+        let len = if data.len() > 65535 && len == 0 {
+            data.len()
+        } else {
+            len
+        };
+        if len < 8 || len > data.len() || (data.len() > 65535 && len != data.len()) {
             return Err(PacketError::Unsupported {
                 context: "udp length",
                 value: len as u64,
