@@ -202,7 +202,8 @@ pub fn execute(
         let service = if id == AUTO { "SLAAC" } else { "DHCPv6" };
         net.act_on_device(node, |d, c| {
             if let Some(pc) = d.as_any_mut().downcast_mut::<Pc>() {
-                pc.stack.with_v6(|v, _| {
+                pc.stack.with_v6(|v, s| {
+                    v.check_address(s, c, 0, None);
                     if id == AUTO {
                         v.autoconfigure(c)
                     } else {
@@ -470,6 +471,7 @@ pub fn execute(
                             } else {
                                 v.add(i, p)
                             }
+                            v.check_address(s, c, i, Some(p.0));
                         }
                     }
                     ROUTING | STOP => v.routing = id == ROUTING,
@@ -514,10 +516,11 @@ pub fn execute(
                             let name = &s.interface(i).unwrap().name;
                             if id == BRIEF {
                                 lines.push(format!(
-                                    "{name} {} {a}",
-                                    if s.operational(i) { "up" } else { "down" }
+                                    "{name} {} {a} {}",
+                                    if s.operational(i) { "up" } else { "down" },
+                                    v.state(i, a.0)
                                 ));
-                            } else if s.operational(i) {
+                            } else if s.operational(i) && v.state(i, a.0) == "preferred" {
                                 lines.push(format!("C {} via {name}", a.network()));
                             }
                         }
@@ -530,10 +533,11 @@ pub fn execute(
                         }
                     }
                     NEIGHBORS => {
-                        for (&(i, ip), &(mac, until)) in &v.neighbors {
-                            if until > c.now().as_duration() {
+                        for (&(i, ip), &(mac, _)) in &v.neighbors {
+                            {
                                 lines.push(format!(
-                                    "{ip} {} {}",
+                                    "{ip} {} {} {}",
+                                    v.neighbor_state((i, ip), c.now().as_duration()),
                                     mac.to_cisco_string(),
                                     s.interface(i).unwrap().name
                                 ));

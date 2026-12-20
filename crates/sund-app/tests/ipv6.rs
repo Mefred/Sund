@@ -193,7 +193,7 @@ fn tentative_slaac_never_routes_and_manual_override_cancels_dad() {
         .0;
     assert!(
         s.net
-            .run_bounded(std::time::Duration::from_millis(500), 5000)
+            .run_bounded(std::time::Duration::from_millis(1500), 5000)
     );
     let pc = s
         .net
@@ -496,4 +496,26 @@ fn ipv6_svis_multiple_prefixes_and_reopen() {
         assert!(out.contains("Received = 4"), "{out}");
         s = Studio::open("svi.sbf", &s.doc.to_sbf().unwrap()).unwrap().0;
     }
+}
+
+#[test]
+fn manual_duplicate_is_excluded_and_neighbor_revalidated() {
+    let mut s = lab();
+    advance(&mut s, 2);
+    cmd(&mut s, "PC0", "ipconfig /ipv6 2001:db8:1::1/64");
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("tentative"));
+    advance(&mut s, 2);
+    assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("duplicate"));
+    assert!(!cmd(&mut s, "PC0", "show ipv6 route").contains("C 2001:db8:1::/64"));
+    cmd(&mut s, "PC0", "ipconfig /ipv6 2001:db8:1::42/64");
+    let ping = "ping 2001:db8:1::1";
+    assert!(cmd(&mut s, "PC0", ping).contains("Received = 4"));
+    for _ in 0..2 {
+        cmd(&mut s, "PC0", "ping 2001:db8:1::99");
+    }
+    assert!(cmd(&mut s, "PC0", "show ipv6 neighbors").contains("STALE"));
+    assert!(cmd(&mut s, "PC0", ping).contains("Received = 4"));
+    assert!(cmd(&mut s, "PC0", "show ipv6 neighbors").contains("DELAY"));
+    advance(&mut s, 8);
+    assert!(cmd(&mut s, "PC0", "show ipv6 neighbors").contains("REACHABLE"));
 }

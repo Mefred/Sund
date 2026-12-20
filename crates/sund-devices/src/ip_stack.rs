@@ -779,7 +779,7 @@ impl IpStack {
     /// Stable per source/destination selection keeps fragments on the same path.
     pub fn flow_route(&self, src: Ipv4Addr, ip: Ipv4Addr) -> Option<Route> {
         let mut best = None;
-        let mut count = 0;
+        let mut alternatives = Vec::new();
         let hash = u32::from(src).wrapping_mul(0x9e3779b1) ^ u32::from(ip);
         let rank = |r: &Route| (std::cmp::Reverse(r.prefix_len()), r.distance);
         for candidate in self
@@ -791,19 +791,19 @@ impl IpStack {
         {
             if best.as_ref().is_none_or(|r| rank(&candidate) < rank(r)) {
                 best = Some(candidate);
-                count = 1;
+                alternatives.clear();
             } else if best.as_ref().is_some_and(|r| {
                 r.kind == RouteKind::Static
                     && candidate.kind == r.kind
                     && rank(r) == rank(&candidate)
             }) {
-                count += 1;
-                if hash % count == count - 1 {
-                    best = Some(candidate);
-                }
+                alternatives.push(candidate);
             }
         }
-        best
+        match hash as usize % (alternatives.len() + 1) {
+            0 => best,
+            n => Some(alternatives.swap_remove(n - 1)),
+        }
     }
 
     fn connected_routes(&self) -> impl Iterator<Item = Route> + '_ {
@@ -2569,6 +2569,7 @@ impl IpStack {
             crate::ospf::TIMER => self.ospf_tick(ctx),
             crate::rip::TIMER => self.rip_tick(ctx),
             crate::ipv6::dhcp::RETRY..=crate::ipv6::dhcp::ROUTER_EXPIRE
+            | crate::ipv6::CHECK..=crate::ipv6::NUD
             | crate::ipv6::DAD
             | crate::ipv6::DISCOVER
             | crate::ipv6::EXPIRE

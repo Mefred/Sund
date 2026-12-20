@@ -59,6 +59,9 @@ pub struct V6 {
     lease: u32,
     attempts: u8,
     pub routing: bool,
+    checking: BTreeMap<Key, u32>,
+    conflicts: std::collections::BTreeSet<Key>,
+    nud: BTreeMap<Key, (u32, u8)>,
     secondary: BTreeMap<u16, Vec<Prefix>>,
     pub lifetime: BTreeMap<u16, u16>,
     pub suppress: std::collections::BTreeSet<u16>,
@@ -84,10 +87,62 @@ impl V6 {
                 .map(move |p| (i, p))
         })
     }
+    pub fn state(&self, i: u16, ip: Ip) -> &'static str {
+        if self.conflicts.contains(&(i, ip)) {
+            "duplicate"
+        } else if self.checking.contains_key(&(i, ip)) {
+            "tentative"
+        } else {
+            "preferred"
+        }
+    }
+    fn active(&self) -> impl Iterator<Item = (u16, Prefix)> + '_ {
+        self.all().filter(|(i, a)| {
+            self.state(*i, a.0) == "preferred"
+                && !self
+                    .conflicts
+                    .iter()
+                    .any(|(j, x)| j == i && x.is_unicast_link_local())
+        })
+    }
+    pub fn check_address(&mut self, s: &IpStack, c: &mut NetCtx, i: u16, ip: Option<Ip>) {
+        let Some(port) = s.interface(i) else { return };
+        for addr in std::iter::once(link_local(port.mac)).chain(ip) {
+            let key = (i, addr);
+            if self.checking.contains_key(&key) {
+                continue;
+            }
+            let token = self.next_id();
+            self.conflicts.remove(&key);
+            self.checking.insert(key, token);
+            c.schedule_timer(Duration::ZERO, DeviceTimerId::new(CHECK, token));
+        }
+    }
+    fn check_timer(&mut self, s: &mut IpStack, c: &mut NetCtx, t: DeviceTimerId) {
+        let Some((&key, _)) = self.checking.iter().find(|(_, token)| **token == t.aux) else {
+            return;
+        };
+        let (i, addr) = key;
+        if t.kind == CHECK && s.operational(i) {
+            let (dst, mac) = solicited(addr);
+            let mut body = vec![0; 4];
+            body.extend(addr.octets());
+            Self::emit(
+                s,
+                c,
+                i,
+                mac,
+                Packet::icmp(Ip::UNSPECIFIED, dst, 255, 135, &body),
+            );
+            c.schedule_timer(Duration::from_secs(1), DeviceTimerId::new(READY, t.aux));
+        } else {
+            self.checking.remove(&key);
+        }
+    }
     fn source_for(&self, i: u16, ip: Ip) -> Prefix {
-        self.all()
-            .filter(|(j, a)| *j == i && a.contains(ip))
-            .max_by_key(|(_, a)| a.1)
+        self.active()
+            .filter(|(j, _)| *j == i)
+            .max_by_key(|(_, a)| (a.contains(ip), a.1))
             .map_or(self.addresses[&i], |(_, a)| a)
     }
     pub fn add(&mut self, i: u16, a: Prefix) {
@@ -107,10 +162,16 @@ impl V6 {
         if !self.all().any(|pair| pair == (i, a)) {
             return Err("Address not configured");
         }
-        let keep: Vec<_> = self.all().filter(|&(j, p)| j == i && p != a).collect();
-        self.set(i, None);
-        for (_, p) in keep {
-            self.add(i, p)
+        self.conflicts.remove(&(i, a.0));
+        self.checking.remove(&(i, a.0));
+        if self.addresses.get(&i) == Some(&a) {
+            if let Some(other) = self.secondary.get_mut(&i).filter(|list| !list.is_empty()) {
+                self.addresses.insert(i, other.remove(0));
+            } else {
+                self.set(i, None)
+            }
+        } else if let Some(other) = self.secondary.get_mut(&i) {
+            other.retain(|&p| p != a)
         }
         Ok(())
     }
@@ -119,6 +180,11 @@ impl V6 {
             self.tentative = None;
             self.duplicate = None;
         }
+        self.checking
+            .retain(|&(j, ip), _| j != i || ip.is_unicast_link_local());
+        self.conflicts
+            .retain(|&(j, ip)| j != i || ip.is_unicast_link_local());
+        self.nud.retain(|&(j, _), _| j != i);
         self.secondary.remove(&i);
         self.addresses.remove(&i);
         if let Some(p) = prefix {
@@ -169,7 +235,7 @@ impl V6 {
         {
             return Some(0);
         }
-        self.all()
+        self.active()
             .filter(|(p, a)| s.operational(*p) && a.contains(ip))
             .max_by_key(|(_, a)| a.1)
             .map(|(p, _)| p)
@@ -205,9 +271,12 @@ impl V6 {
             return;
         };
         let now = c.now().as_duration();
-        if let Some(&(mac, until)) = self.neighbors.get(&key)
-            && until > now
-        {
+        if let Some(&(mac, until)) = self.neighbors.get(&key) {
+            if until <= now && !self.nud.contains_key(&key) {
+                let token = self.next_id();
+                self.nud.insert(key, (token, 0));
+                c.schedule_timer(Duration::from_secs(5), DeviceTimerId::new(NUD, token));
+            }
             Self::emit(s, c, key.0, mac, p);
             return;
         }
@@ -260,11 +329,48 @@ impl V6 {
         Self::emit(s, c, port, mac, Packet::icmp(source, dst, 255, 135, &body));
         c.schedule_timer(Duration::from_secs(1), DeviceTimerId::new(RESOLVE, q.id));
     }
+    pub fn neighbor_state(&self, key: Key, now: Duration) -> &'static str {
+        match self.nud.get(&key) {
+            Some((_, 0)) => "DELAY",
+            Some(_) => "PROBE",
+            None if self.neighbors.get(&key).is_some_and(|p| p.1 > now) => "REACHABLE",
+            _ => "STALE",
+        }
+    }
+    fn nud_timer(&mut self, s: &mut IpStack, c: &mut NetCtx, token: u32) {
+        let Some((&key, &(_, attempt))) = self.nud.iter().find(|(_, v)| v.0 == token) else {
+            return;
+        };
+        let (i, target) = key;
+        self.nud.remove(&key);
+        let Some(&(mac, _)) = self.neighbors.get(&key) else {
+            return;
+        };
+        if attempt >= 3 || !s.operational(i) || !self.active().any(|(j, _)| i == j) {
+            self.neighbors.remove(&key);
+            return;
+        }
+        let mut body = vec![0; 4];
+        body.extend(target.octets());
+        body.extend([1, 1]);
+        body.extend(s.interface(i).unwrap().mac.0);
+        Self::emit(
+            s,
+            c,
+            i,
+            mac,
+            Packet::icmp(self.source_for(i, target).0, target, 255, 135, &body),
+        );
+        self.nud.insert(key, (token, attempt + 1));
+        c.schedule_timer(Duration::from_secs(1), DeviceTimerId::new(NUD, token));
+    }
     fn learn(&mut self, s: &mut IpStack, c: &mut NetCtx, key: Key, mac: MacAddr) {
         let now = c.now().as_duration();
-        self.neighbors.retain(|_, (_, until)| *until > now);
-        if self.neighbors.len() >= 1024 {
-            self.neighbors.pop_first();
+        self.nud.remove(&key);
+        if self.neighbors.len() >= 1024 && !self.neighbors.contains_key(&key) {
+            if let Some((expired, _)) = self.neighbors.pop_first() {
+                self.nud.remove(&expired);
+            }
         }
         self.neighbors
             .insert(key, (mac, now + Duration::from_secs(30)));
@@ -321,6 +427,9 @@ impl V6 {
         if p.next == 58 && matches!(p.data[0], 135 | 136) && self.dad_message(s, c, i, f, &p) {
             return;
         }
+        if self.conflicts.contains(&(i, link_local(mac))) {
+            return;
+        }
         // Only optionless DAD solicitations may use an unspecified source.
         if p.src.is_unspecified() {
             return;
@@ -343,9 +452,10 @@ impl V6 {
             }
             let target = Ip::from(<[u8; 16]>::try_from(&p.data[8..24]).unwrap());
             if p.data[0] == 135
-                && (self.all().any(|(j, a)| j == i && a.0 == target) || target == link_local(mac))
+                && (self.active().any(|(j, a)| j == i && a.0 == target)
+                    || target == link_local(mac))
                 && p.data[24] == 1
-                && (p.dst, f.dst) == solicited(target)
+                && ((p.dst, f.dst) == solicited(target) || (p.dst == target && f.dst == mac))
             {
                 self.learn(s, c, (i, p.src), f.src);
                 let mut body = vec![if self.routing { 224 } else { 96 }, 0, 0, 0];
@@ -357,9 +467,9 @@ impl V6 {
                 && p.data[24] == 2
                 && p.data[4] & 64 != 0
                 && target == p.src
-                && self.all().any(|(j, a)| j == i && a.0 == p.dst)
+                && self.active().any(|(j, a)| j == i && a.0 == p.dst)
                 && f.dst == mac
-                && self.pending.contains_key(&(i, target))
+                && (self.pending.contains_key(&(i, target)) || self.nud.contains_key(&(i, target)))
             {
                 self.learn(s, c, (i, target), f.src);
             }
@@ -370,7 +480,7 @@ impl V6 {
         }
         let ours = p.dst == link_local(mac)
             || self
-                .all()
+                .active()
                 .any(|(port, a)| a.0 == p.dst && s.operational(port));
         if ours {
             if p.next != 58 {
@@ -490,6 +600,18 @@ impl IpStack {
             return;
         }
         self.with_v6(|v, s| match t.kind {
+            CHECK | READY => v.check_timer(s, c, t),
+            DISCOVER | dhcp::RETRY
+                if s.interface(0)
+                    .is_some_and(|p| v.state(0, link_local(p.mac)) != "preferred") =>
+            {
+                if s.interface(0)
+                    .is_some_and(|p| v.state(0, link_local(p.mac)) == "tentative")
+                {
+                    c.schedule_timer(Duration::from_millis(1001), t);
+                }
+            }
+            NUD => v.nud_timer(s, c, t.aux),
             dhcp::RETRY..=dhcp::ROUTER_EXPIRE => v.dhcp_timer(s, c, t),
             DAD if v.auto && v.lease == t.aux => {
                 if let Some(candidate) = v.tentative.take() {
@@ -578,6 +700,16 @@ pub fn probe(
         Some(&mut d.as_any_mut().downcast_mut::<crate::Router>()?.stack)
     }
 
+    if net
+        .act_on_device(node, |d, _| {
+            endpoint(d)?.v6.as_ref().map(|v| !v.checking.is_empty())
+        })
+        .flatten()
+        == Some(true)
+        && !net.run_bounded(Duration::from_secs(1), 100_000)
+    {
+        return Err("IPv6 DAD budget exceeded");
+    }
     net.act_on_device(node, |d, c| {
         if let Some(sw) = d.as_any_mut().downcast_mut::<crate::Switch>() {
             sw.kernel.sync_svis(c)
@@ -613,6 +745,9 @@ pub fn probe(
         .act_on_device(node, |d, _| endpoint(d)?.v6.as_ref()?.reply)
         .flatten())
 }
+pub const CHECK: u16 = 24;
+pub const READY: u16 = 25;
+pub const NUD: u16 = 26;
 pub const DAD: u16 = 16;
 const ALL_NODES: Ip = Ip::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
 const NODES_MAC: MacAddr = MacAddr([51, 51, 0, 0, 0, 1]);
@@ -697,6 +832,18 @@ impl V6 {
         {
             return true;
         }
+        if self.checking.remove(&(i, target)).is_some() {
+            self.conflicts.insert((i, target));
+            c.log(
+                LogKind::Info,
+                Some(i),
+                format!("IPv6 duplicate address {target}"),
+            );
+            return true;
+        }
+        if self.conflicts.contains(&(i, target)) {
+            return true;
+        }
         if i == 0 && self.tentative.as_ref().is_some_and(|a| a.addr == target) {
             self.tentative = None;
             self.duplicate = Some(target);
@@ -712,7 +859,7 @@ impl V6 {
                 format!("{} duplicate address {target}", self.source()),
             );
         } else if probe
-            && (self.all().any(|(j, a)| j == i && a.0 == target)
+            && (self.active().any(|(j, a)| j == i && a.0 == target)
                 || (self.addresses.contains_key(&i)
                     && target == link_local(s.interface(i).unwrap().mac)))
         {
@@ -795,7 +942,7 @@ impl V6 {
             else {
                 return;
             };
-            if self.suppress.contains(&i) {
+            if self.suppress.contains(&i) || self.state(i, a.0) != "preferred" {
                 return;
             }
             // RA fixed fields, source link-layer address, autonomous on-link prefix.

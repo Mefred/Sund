@@ -479,7 +479,14 @@ const fs = require("node:fs");
     assert.ok(assigned);
     for (const address of [assigned[1], "2001:db8:1::1/64"]) {
       await device(2);
-      for (const c of ["conf t", "int gi0/0", "ipv6 address " + address, "end"])
+      for (const c of [
+        "conf t",
+        "int gi0/0",
+        address === assigned[1]
+          ? "ipv6 address " + address
+          : "no ipv6 address " + assigned[1],
+        "end",
+      ])
         await command(c);
       await device(0);
       await command("ipconfig /auto6");
@@ -491,6 +498,11 @@ const fs = require("node:fs");
         address === assigned[1] ? /SLAAC duplicate address/ : /SLAAC assigned/,
       );
     }
+    await command("tracert 2001:db8:2::10");
+    assert.match(
+      await page.innerText("#output"),
+      /3 2001:db8:2::10 Echo reply/,
+    );
     await command("ping 2001:db8:2::10");
     assert.match(await page.innerText("#output"), /ICMPv6.*Received = 4/);
     await click("activity");
