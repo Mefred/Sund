@@ -1004,3 +1004,63 @@ fn multiple_slaac_prefixes_have_independent_preference_expiry_and_replay() {
         assert!(states(&mut s).is_empty());
     }
 }
+
+#[test]
+fn better_router_redirect_scoped_route_replay_and_gateway_change() {
+    use sund_core::NodeId;
+    use sund_devices::{Router, ipv6::link_local};
+    let mut doc = lab().doc;
+    doc.links[2].a = sund_topology::Endpoint::new("SW0", "Fa0/3");
+    doc.nodes[3].config[1] = "ipv6 address 2001:db8:1::2/64".into();
+    let mut s = Studio::open("better.sbf", &doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    let ll = |id| {
+        link_local(
+            s.net
+                .device_as::<Router>(NodeId(id))
+                .unwrap()
+                .stack
+                .interface(0)
+                .unwrap()
+                .mac,
+        )
+    };
+    let (gw, next) = (ll(2), ll(3));
+    for line in [
+        "enable",
+        "conf t",
+        "ipv6 unicast-routing",
+        &format!("ipv6 route 2001:db8:2::/64 Gi0/0 {next}"),
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    for line in ["enable", "conf t", "ipv6 unicast-routing", "end"] {
+        cmd(&mut s, "R1", line);
+    }
+    cmd(&mut s, "PC0", &format!("ipconfig /gw6 {gw}"));
+    let mut s = Studio::open("better.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    let trace = "tracert 2001:db8:2::10";
+    let first = cmd(&mut s, "PC0", trace);
+    assert!(first.starts_with("3 "), "{first}");
+    assert!(cmd(&mut s, "PC0", trace).starts_with("2 "));
+    let hop = |s: &mut Studio| {
+        host(s, 0, |ip, _| {
+            ip.v6
+                .as_ref()
+                .unwrap()
+                .lookup(ip, "2001:db8:2::10".parse().unwrap())
+                .unwrap()
+                .1
+        })
+    };
+    assert_eq!(hop(&mut s), next);
+    cmd(&mut s, "PC0", "ipconfig /gw6 2001:db8:1::1");
+    assert_eq!(
+        hop(&mut s),
+        "2001:db8:1::1".parse::<std::net::Ipv6Addr>().unwrap()
+    );
+}

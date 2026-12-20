@@ -417,3 +417,59 @@ fn ipv6_reassembly_out_of_order_atomic_overlap_and_timeout() {
             .any(|e| e.text.contains("ICMPv6 time exceeded"))
     );
 }
+
+#[test]
+fn ipv6_redirect_requires_current_first_hop_and_recent_quotation() {
+    use sund_devices::ipv6::{Prefix, link_local};
+    use sund_packet::{EtherType, Frame, ipv6::Packet, udp::UdpDatagram};
+    let mut n = lab();
+    let src = "2001:db8::2".parse().unwrap();
+    let dst: std::net::Ipv6Addr = "2001:db8:1::9".parse().unwrap();
+    let better = "fe80::20".parse::<std::net::Ipv6Addr>().unwrap();
+    let router = &mut n.device_as_mut::<Router>(NodeId(0)).unwrap().stack;
+    router.with_v6(|v, _| v.set(0, Some(Prefix("2001:db8::1".parse().unwrap(), 64))));
+    let mac = router.interface(0).unwrap().mac;
+    let gw = link_local(mac);
+    let host_mac = pc(&mut n, 1, |s, c| {
+        s.with_v6(|v, _| {
+            v.set(0, Some(Prefix(src, 64)));
+            v.routes.insert(Prefix("::".parse().unwrap(), 0), gw);
+        });
+        let a = s.udp6_bind("[::]:9999".parse().unwrap()).unwrap();
+        s.udp6_send_to(c, a, Some("[2001:db8:1::9]:8080".parse().unwrap()), vec![])
+            .unwrap();
+        s.interface(0).unwrap().mac
+    });
+    run(&mut n, 200);
+    let redirect = |n: &mut Network, from, hops, port| {
+        let data = UdpDatagram::new(port, 8080, vec![])
+            .with_checksum(src.into(), dst.into())
+            .encode();
+        let p = Packet {
+            src,
+            dst,
+            hops: 64,
+            next: 17,
+            class_flow: 0,
+            data,
+        };
+        let mut body = vec![0; 4];
+        body.extend(better.octets());
+        body.extend(dst.octets());
+        body.extend([4, 7, 0, 0, 0, 0, 0, 0]);
+        body.extend(p.encode().unwrap());
+        let redirect = Packet::icmp(from, src, hops, 137, &body);
+        n.handle_frame_at(
+            NodeId(1),
+            0,
+            Frame::new(host_mac, mac, EtherType::Ipv6, redirect.encode().unwrap()),
+        );
+        pc(n, 1, |s, _| {
+            s.v6.as_ref().unwrap().lookup(s, dst).unwrap().1
+        })
+    };
+    assert_eq!(redirect(&mut n, better, 255, 9999), gw);
+    assert_eq!(redirect(&mut n, gw, 254, 9999), gw);
+    assert_eq!(redirect(&mut n, gw, 255, 9998), gw);
+    assert_eq!(redirect(&mut n, gw, 255, 9999), better);
+}

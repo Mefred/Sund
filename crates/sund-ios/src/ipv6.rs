@@ -114,6 +114,23 @@ pub fn configure(global: &mut Node, iface: &mut Node) {
         "Remove static IPv6 route",
         DELETE,
     );
+    global.add(
+        &[L("ipv6"), L("route"), P(Word), P(Interface), P(Ipv6)],
+        "Static route via scoped link-local next hop",
+        ROUTE,
+    );
+    global.add(
+        &[
+            L("no"),
+            L("ipv6"),
+            L("route"),
+            P(Word),
+            P(Interface),
+            P(Ipv6),
+        ],
+        "Remove scoped static route",
+        DELETE,
+    );
     interface(iface);
 }
 pub const LIFE: u16 = 330;
@@ -544,25 +561,43 @@ pub fn execute(
                         if id == GATEWAY && v.auto {
                             return Err("Configure a manual address before overriding SLAAC");
                         };
+                        let scope = args
+                            .iter()
+                            .find_map(|a| a.get(Interface))
+                            .map(|name| s.logical_port(name).ok_or("Unknown routed interface"))
+                            .transpose()?;
                         let dst = if id == GATEWAY {
                             Prefix(Ip::UNSPECIFIED, 0)
                         } else {
-                            Prefix::parse(args[args.len() - 2].as_str())
-                                .filter(|p| p.network() == *p)
-                                .ok_or("Invalid IPv6 network prefix")?
+                            Prefix::parse(
+                                args[args.len() - 2 - usize::from(scope.is_some())].as_str(),
+                            )
+                            .filter(|p| p.network() == *p)
+                            .ok_or("Invalid IPv6 network prefix")?
                         };
                         let via = last
                             .parse::<Ip>()
                             .ok()
-                            .filter(|a| valid(*a) && (id == GATEWAY || !a.is_unicast_link_local()))
-                            .ok_or("Expected global unicast next hop")?;
+                            .filter(|a| {
+                                valid(*a)
+                                    && (id == GATEWAY
+                                        || scope.is_some() == a.is_unicast_link_local())
+                            })
+                            .ok_or("Link-local next hops require a routed interface")?;
                         if id == DELETE {
-                            if v.routes.get(&dst) != Some(&via) {
+                            if v.routes.get(&dst) != Some(&via)
+                                || v.scopes.get(&dst).copied() != scope
+                            {
                                 return Err("Route not configured");
                             }
                             v.routes.remove(&dst);
+                            v.scopes.remove(&dst);
                         } else {
                             v.routes.insert(dst, via);
+                            v.scopes.remove(&dst);
+                            if let Some(port) = scope {
+                                v.scopes.insert(dst, port);
+                            }
                         }
                     }
                     TABLE | BRIEF => {
@@ -592,8 +627,13 @@ pub fn execute(
                         }
                         if id == TABLE {
                             for (p, &gw) in &v.routes {
-                                if v.connected(s, gw).is_some() {
-                                    lines.push(format!("S {p} via {gw}"));
+                                if let Some(port) = v.gateway_port(s, *p, gw) {
+                                    let suffix = if v.scopes.contains_key(p) {
+                                        format!(", {}", s.interface(port).unwrap().name)
+                                    } else {
+                                        String::new()
+                                    };
+                                    lines.push(format!("S {p} via {gw}{suffix}"));
                                 }
                             }
                         }

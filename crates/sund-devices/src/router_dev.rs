@@ -441,6 +441,13 @@ impl IpStack {
 
 impl IpStack {
     pub(crate) fn static_config(&self, lines: &mut Vec<String>) {
+        if let Some(v) = &self.v6 {
+            for (prefix, &port) in &v.scopes {
+                if let (Some(iface), Some(gw)) = (self.interface(port), v.routes.get(prefix)) {
+                    lines.push(format!("ipv6 route {prefix} {} {gw}", iface.name));
+                }
+            }
+        }
         for (&id, &i) in &self.static_routes.tracks {
             if let Some(iface) = self.interface(i) {
                 lines.push(format!("track {id} interface {} line-protocol", iface.name));

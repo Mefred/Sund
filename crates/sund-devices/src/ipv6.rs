@@ -63,7 +63,9 @@ pub struct V6 {
     parts: fragments::Queue,
     feedback: udp::Feedback,
     udp: BTreeMap<std::net::SocketAddrV6, crate::sockets::Socket<std::net::SocketAddrV6>>,
-    redirects: BTreeMap<Key, (Ip, u32)>,
+    pub scopes: BTreeMap<Prefix, u16>,
+    recent: std::collections::VecDeque<redirect::Sent>,
+    redirects: BTreeMap<Key, redirect::Path>,
     slaac: BTreeMap<Ip, slaac::Lease>,
     pub prefix_lifetimes: BTreeMap<(u16, Prefix), (u32, u32)>,
     routers: BTreeMap<Ip, routers::Advertisement>,
@@ -217,6 +219,7 @@ impl V6 {
         self.conflicts
             .retain(|&(j, ip)| j != i || ip.is_unicast_link_local());
         self.nud.retain(|&(j, _), _| j != i);
+        self.recent.clear();
         self.redirects.retain(|&(j, _), _| i != j);
         self.prefix_lifetimes.retain(|&(j, _), _| j != i);
         self.secondary.remove(&i);
@@ -253,6 +256,9 @@ impl V6 {
             lines.push(format!("ipconfig /ipv6 {a}"));
         }
         for (net, via) in &self.routes {
+            if self.scopes.contains_key(net) {
+                continue;
+            }
             lines.push(if pc {
                 format!("ipconfig /gw6 {via}")
             } else {
@@ -276,6 +282,12 @@ impl V6 {
             .max_by_key(|(_, a)| a.1)
             .map(|(p, _)| p)
     }
+    pub fn gateway_port(&self, s: &IpStack, prefix: Prefix, via: Ip) -> Option<u16> {
+        if let Some(&port) = self.scopes.get(&prefix) {
+            return (s.operational(port) && self.active().any(|(j, _)| j == port)).then_some(port);
+        }
+        self.connected(s, via)
+    }
     pub fn lookup(&self, s: &IpStack, dst: Ip) -> Option<Key> {
         let direct = self.connected(s, dst);
         if dst.is_unicast_link_local() {
@@ -285,13 +297,16 @@ impl V6 {
             .routes
             .iter()
             .filter(|(a, _)| a.contains(dst))
-            .filter_map(|(a, &gw)| Some((a.1, self.connected(s, gw)?, gw)))
+            .filter_map(|(a, &gw)| Some((a.1, self.gateway_port(s, *a, gw)?, gw)))
             .max();
         if let Some((len, i, gw)) = best
             && direct.is_none_or(|p| self.source_for(p, dst).1 < len)
         {
-            if !self.routing && self.redirects.get(&(i, dst)).is_some_and(|r| r.0 == gw) {
-                return Some((i, dst));
+            if !self.routing
+                && let Some(path) = self.redirects.get(&(i, dst))
+                && path.gateway == gw
+            {
+                return Some((i, path.target));
             }
             return Some((i, gw));
         }
@@ -341,6 +356,9 @@ impl V6 {
             return;
         };
         let now = c.now().as_duration();
+        if !self.routing && key.1.is_unicast_link_local() && !p.dst.is_unicast_link_local() {
+            self.remember_redirect(c, key, &p);
+        }
         if let Some(&(mac, until)) = self.neighbors.get(&key) {
             if until <= now && !self.nud.contains_key(&key) {
                 let token = self.next_id();
@@ -375,7 +393,9 @@ impl V6 {
     fn solicit(&mut self, s: &mut IpStack, c: &mut NetCtx, key: Key) {
         let (port, target) = key;
         if !s.operational(port) || self.pending[&key].attempt >= 3 {
-            self.redirects.remove(&key);
+            self.redirects.retain(|&(port, _), path| {
+                port != key.0 || (path.target != key.1 && path.gateway != key.1)
+            });
             if let Some(q) = self.pending.remove(&key) {
                 for packet in q.frames {
                     if !self.all().any(|(_, a)| a.0 == packet.src) {
@@ -423,7 +443,9 @@ impl V6 {
             return;
         };
         if attempt >= 3 || !s.operational(i) || !self.active().any(|(j, _)| i == j) {
-            self.redirects.remove(&key);
+            self.redirects.retain(|&(port, _), path| {
+                port != key.0 || (path.target != key.1 && path.gateway != key.1)
+            });
             self.neighbors.remove(&key);
             if self.auto && i == 0 && self.routers.remove(&target).is_some() {
                 self.install_router(s, c);
@@ -667,8 +689,8 @@ impl V6 {
             if p.data.len() + 40 > usize::from(mtu) {
                 return self.error(s, c, &p, 2, 0, mtu.into());
             }
-            if i == out && next == p.dst {
-                self.send_redirect(s, c, i, f, &p)
+            if i == out && (next == p.dst || next.is_unicast_link_local()) {
+                self.send_redirect(s, c, i, f, &p, next)
             }
             p.hops -= 1;
             self.send(s, c, p);
@@ -748,7 +770,7 @@ impl IpStack {
             }
             slaac::AUTOCHECK..=INVALIDATE if v.auto => v.slaac_timer(s, c, t),
             EXPIRE_PARTS => v.expire_parts(s, c, t.aux),
-            REDIRECT_EXPIRE => v.redirects.retain(|_, entry| entry.1 != t.aux),
+            REDIRECT_EXPIRE => v.redirects.retain(|_, entry| entry.token != t.aux),
             ADVERTISE => {
                 if let Some((&i, &(period, _))) = v.periodic.iter().find(|(_, x)| x.1 == t.aux) {
                     v.advertise(s, c, i, ALL_NODES, NODES_MAC);
