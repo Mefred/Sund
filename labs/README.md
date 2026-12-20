@@ -290,3 +290,42 @@ On Gi0/0 of R1 and R2, set just the Hello interval to 2. The mismatch
 with R0 persists until you also set their dead intervals to 8. Advance
 time, confirm two Full neighbors per router and repeat the link failure.
 The silent peer now expires after roughly eight virtual seconds.
+
+### [OSPF broadcast election](broadcast.sund)
+
+R0 through R3 share SW0. Before advancing time, configure the four routers
+using the example below for R1. Substitute the interface and priority from
+the table for each router.
+
+| Router | Transit port | Priority | Expected initial role |
+|---|---|---:|---|
+| R0 | Gi0/1 | 0 | DROther |
+| R1 | Gi0/0 | 100 | DR |
+| R2 | Gi0/0 | 0 | DROther |
+| R3 | Gi0/0 | 50 | BDR |
+
+```text
+enable
+configure terminal
+router ospf 1
+ network 0.0.0.0 255.255.255.255 area 0
+ exit
+interface Gi0/0
+ ip ospf network broadcast
+ ip ospf priority 100
+ ip ospf hello-interval 2
+ ip ospf dead-interval 8
+ end
+```
+
+Advance one minute. On R0 run `show ip ospf`, `show ip ospf neighbor`,
+`show ip ospf database` and `show ip route`. R0 forms Full adjacencies
+with R1 and R3. R2 stays at 2-Way. The Network-LSA advertised by R1
+lists all four router IDs. Despite the 2-Way state, traffic from PC0 to
+10.2.0.10 goes directly to R2 at 192.0.2.3.
+
+Grade for four points for the election and transit membership, two per
+remote LAN route and two for the ping. Disconnect R1 and advance time.
+R3 takes over and the 10.3.0.0/24 route disappears. The other LAN stays
+reachable. Reconnect R1. Its higher priority does not displace R3, so
+the routes recover but the original election objective stays incomplete.

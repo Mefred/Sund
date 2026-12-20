@@ -4,7 +4,7 @@
 
 1. Test mixed spanning-tree boundaries, add routed port-channels,
    standby member priorities and long LACP timers.
-2. Build on the shared VLAN and routing tests with OSPF broadcast DR/BDR election and Network-LSAs using per-peer exchanges,
+2. Build on the shared VLAN and routing tests with OSPF multicast flooding and partition recovery,
    manual and link-local address conflict checks, DHCPv6 relay and dual-stack SVIs. Exercise faults and recovery.
 3. Extend activity authoring to desktop, add revisioned initial states and
    student restrictions, and design an optional independent grader.
@@ -39,7 +39,7 @@
 
 ## Phase 3 — Depth
 
-* OSPF broadcast networks and multi-area routing, OSPFv3, DHCPv6 prefix delegation, NAT pools and ICMP error translation.
+* OSPF AllDRouters multicast and multi-area routing, OSPFv3, DHCPv6 prefix delegation, NAT pools and ICMP error translation.
 * Routed switch ports, dedicated server devices (HTTP/FTP/SSH plus richer DHCP/DNS),
   activity evaluation v2 against real state.
 * Broaden PT topology import (additional devices/features) only where the

@@ -197,7 +197,12 @@ runs on a fork so acquired neighbor state cannot change the live lab.
 
 ### OSPF data flow
 
-The packet crate encodes and validates OSPFv2 messages and Router-LSAs.
+The packet crate encodes and validates OSPFv2 messages, Router-LSAs and Network-LSAs.
+Database summaries, requests, updates and acknowledgments use the LSA
+type, link-state ID and advertising router as a composite key. This keeps
+the two advertisements distinct when a DR uses its interface IP as router ID.
+The broadcast election runs on the virtual tick. A physical attachment
+change restarts discovery for broadcast ports and their VLAN subinterfaces.
 The routed IP stack owns process state on routers and multilayer switches.
 The process keys adjacencies by logical interface and source IPv4 address.
 Each adjacency tracks DD sequence, requests and retransmissions. Flooding

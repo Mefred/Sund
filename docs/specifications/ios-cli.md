@@ -232,6 +232,12 @@ retransmission queue. Both should drain after convergence.
 Installed O routes have administrative distance 110. Extended ACLs
 accept `ospf` for IPv4 protocol 89.
 
+For a broadcast election, use `ip ospf network broadcast` and
+`ip ospf priority N` on each participating interface. Priority 0 excludes
+the router from election. The maximum is 255 and `no ip ospf priority`
+restores 1. Inspect DR and BDR interface addresses with `show ip ospf`.
+`show ip ospf database` lists Network-LSAs and attached router IDs.
+
 After enabling the process, use interface command
 `ip ospf network point-to-multipoint` for a shared subnet.
 `ip ospf network point-to-point` or `no ip ospf network` restores the default.

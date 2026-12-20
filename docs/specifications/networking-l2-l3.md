@@ -278,22 +278,34 @@ Subsequent exchanges use unicast over ARP. Each Full peer contributes a
 separate link and the local transit address contributes a zero-cost /32 stub.
 Configure the same mode on every router sharing the transit subnet.
 IPv4 protocol 89 carries multicast Hellos, Database Descriptions, Link
-State Requests, single Router-LSA updates and acknowledgments. Hello and dead intervals default to 10 and
+State Requests, single-LSA updates and acknowledgments. Hello and dead intervals default to 10 and
 40 virtual seconds. The sender puts both configured intervals in each
 Hello. A mismatch is logged and discarded before discovery or renewal.
 A one-second process tick evaluates each neighbor against the local
 interface dead interval. The exchange stall timeout is independent. After bidirectional Hellos, the higher router ID
-controls the exchange sequence. Peers compare up to 72 Router-LSA
+controls the exchange sequence. Peers compare up to 72 LSA
 headers per description and request missing or newer sequences in
-batches of up to 121. Only Full neighbors become transit links in SPF.
+batches of up to 121. Only Full neighbors exchange databases.
 The responder repeats its last answer when a duplicate poll arrives.
 An exchange with no progress for 40 seconds restarts neighbor discovery. Retransmission uses five seconds, refresh uses 1800
 seconds and expiry uses 3600 seconds. SPF requires reciprocal links
-and selects a single path. The database limit is 512 routers and the
+and selects a single path. The database limit is 512 learned LSAs and the
 process supports up to 59 active interfaces and 59 total neighbors.
 
-Authentication, other LSA types, variable MTU negotiation,
-DR/BDR election, multiple areas and ECMP remain unsupported.
+In broadcast mode, eligible routers wait one dead interval or until an
+existing backup or lone DR announces itself. Selection favors declared
+incumbents, then higher interface priority and higher router ID. Priority
+zero routers cannot lead. Each DR or BDR forms a Full adjacency with every
+bidirectional peer. Other pairs stay at 2-Way. The DR originates a Type 2
+Network-LSA containing its own ID and the IDs of Full peers. A router
+advertises a transit link once it has a Full adjacency to the DR, or is
+the DR with a Full peer. SPF checks transit membership in both directions
+and uses the destination router's interface address as the direct next hop.
+
+Broadcast Hellos use 224.0.0.5. Database exchange and reliable flooding
+use individual unicast deliveries over ARP. Shared multicast flooding via
+224.0.0.6, authentication, other LSA types, variable MTU negotiation,
+multiple areas and ECMP remain unsupported.
 
 ### Stateful DHCPv6 on Ethernet
 

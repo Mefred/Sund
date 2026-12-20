@@ -80,6 +80,9 @@ and compressor version. Readers reject unknown versions and trailing data.
 | 13 EtherChannel | Group varint (1–4096), mode byte (0 active, 1 passive, 2 on, 3 auto, 4 desirable), positive minimum bundled member count as varint |
 | 14 DHCPv6 lease | Server device name string. Match the PC address, client MAC and server identity against a live binding |
 | 15 PAT echo | Router name in the common device field, source PC string, destination IPv4 and expected global IPv4 in network byte order (four bytes each) |
+| 16 OSPF election | Observer in the common device field, interface string, DR and BDR interface IPv4 addresses in network order. Requires Full adjacency to remote leaders and local membership in the elected network |
+
+OSPF network mode and priority use IOS strings. Adjacencies, election results and LSAs are rebuilt on load.
 
 NAT configuration uses IOS strings. Transient bindings and expiry timers are omitted.
 

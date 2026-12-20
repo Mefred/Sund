@@ -39,7 +39,7 @@ differences are validated by controlled observation where possible (see
 | TCP/UDP stacks | 🔶 | TCP unimplemented; UDP decode/checksum and service dispatch done |
 | DHCP / DNS | 🔶 | DHCPv4 DORA + server pool, DNS `A`/NXDOMAIN on routers/hosts; one DHCP helper per ingress, VLAN snooping with trusted ports, positive DNS cache. No automatic renewal |
 | RIPv2 | 🔶 | Multicast responses, poison reverse, timeout and triggered updates. No ECMP or authentication |
-| OSPFv2 | 🔶 | Single-area point-to-point and point-to-multipoint links, paged database exchange, Full adjacencies, Router-LSAs, SPF, cost, configurable Hello/dead timers, ACLs and route grading. No DR election, multi-area or authentication |
+| OSPFv2 | 🔶 | Single-area point-to-point, multipoint and [broadcast election](../../labs/broadcast.sund), paged exchange, Router/Network-LSAs, SPF, cost, Hello/dead timers, ACLs and grading. Per-peer unicast flooding on shared networks. No multi-area or authentication |
 | EIGRP / BGP | 📋 | No dynamic adjacencies |
 | IPv4 ACLs | 🔶 | Numbered standard and extended lists, inbound and transit outbound, counters |
 | NAT/PAT | 🔶 | Router static IPv4 mappings, proxy ARP and one numbered ACL interface overload rule. ICMP echo, UDP and TCP header translation, idle expiry and [graded lab](../../labs/nat.sund). No pools, fragments, ICMP error translation or hairpinning |
