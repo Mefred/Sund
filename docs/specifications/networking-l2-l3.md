@@ -302,10 +302,24 @@ advertises a transit link once it has a Full adjacency to the DR, or is
 the DR with a Full peer. SPF checks transit membership in both directions
 and uses the destination router's interface address as the direct next hop.
 
-Broadcast Hellos use 224.0.0.5. Database exchange and reliable flooding
-use individual unicast deliveries over ARP. Shared multicast flooding via
-224.0.0.6, authentication, other LSA types, variable MTU negotiation,
-multiple areas and ECMP remain unsupported.
+Broadcast Hellos use 224.0.0.5 (AllSPFRouters). For a new flood, ordinary
+routers send to 224.0.0.6 (AllDRouters). Only the DR and backup accept
+this group. The DR repeats the update on 224.0.0.5. Leaders use that
+group for their own floods. The backup defers retransmission to allow
+the DR to deliver the update first. The corresponding Ethernet groups
+are 01:00:5e:00:00:05 and 01:00:5e:00:00:06.
+
+Sund implements a subset of [RFC 2328 section 13](https://www.rfc-editor.org/rfc/rfc2328.html#section-13).
+The next process tick sends delayed acknowledgments for new AllSPFRouters
+updates. A matching incoming LSA can implicitly acknowledge a pending
+transmission. The backup explicitly acknowledges the DR's repeat.
+Database exchange, direct acknowledgments and five-second targeted retries
+use unicast over ARP. Each update or acknowledgment carries one LSA or
+header. After a partition merge, an initial database description can
+restart a one-sided adjacency without waiting for the stall timer.
+
+Authentication, other LSA types, variable MTU negotiation, multiple areas
+and ECMP remain unsupported.
 
 ### Stateful DHCPv6 on Ethernet
 

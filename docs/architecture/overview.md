@@ -205,8 +205,11 @@ The broadcast election runs on the virtual tick. A physical attachment
 change restarts discovery for broadcast ports and their VLAN subinterfaces.
 The routed IP stack owns process state on routers and multilayer switches.
 The process keys adjacencies by logical interface and source IPv4 address.
-Each adjacency tracks DD sequence, requests and retransmissions. Flooding
-excludes only the source peer so updates can reach peers on the same port. A virtual
+Each adjacency tracks DD sequence, requests and retransmissions.
+A new broadcast flood uses one frame per interface and LSA key. Each peer
+retains its own deadline for unicast repair. The backup defers forwarding
+to the DR. Point-to-multipoint interfaces use individual unicast deliveries.
+A virtual
 one-second timer drives neighbor expiry, retries and flooding. SPF results
 compete with connected, static and RIP routes in the forwarding lookup.
 The activity grader queries that same lookup for protocol and next hop.

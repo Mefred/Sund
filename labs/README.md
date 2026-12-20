@@ -329,3 +329,39 @@ remote LAN route and two for the ping. Disconnect R1 and advance time.
 R3 takes over and the 10.3.0.0/24 route disappears. The other LAN stays
 reachable. Reconnect R1. Its higher priority does not displace R3, so
 the routes recover but the original election objective stays incomplete.
+
+### Inspect broadcast flooding
+
+After solving the broadcast election lab, select OSPF in the event log.
+On R0, change the LAN interface cost and advance time.
+
+```text
+configure terminal
+interface Gi0/0
+ ip ospf cost 12
+ end
+```
+
+Look for R0's Router-LSA going to 224.0.0.6, followed by R1 sending
+the same sequence to 224.0.0.5. R2 should acknowledge to 224.0.0.6.
+On R2, `show ip route` should list 10.1.0.0/24 at [110/13] via 192.0.2.1.
+After five more seconds, check `show ip ospf neighbor detail` for empty
+retransmission queues.
+
+### [OSPF partition recovery](partition.sund)
+
+This preconfigured exercise puts R0 and R1 on SW0 and R2 and R3 on SW1.
+Advance one minute to let spanning tree and OSPF converge. Confirm PC0
+can ping 10.2.0.10. Remove the cable between the switches' Fa0/5 ports.
+Leave all router interfaces connected and advance another 20 seconds.
+
+R1 remains DR on the left and R3 becomes DR on the right. Neither side
+has an eligible backup. R0 loses its route to 10.2.0.0/24 and the ping
+fails. Reconnect Fa0/5 to Fa0/5 and allow at least a minute for spanning
+tree forwarding, election and database exchange. Verify the following.
+
+- All four routers agree on DR 192.0.2.2 and BDR 192.0.2.4.
+- Each database shows one active Network-LSA for the joined segment.
+- Each leader has three Full neighbors. The other routers have two each.
+- The ping succeeds again. Grade to check the final election, routes and
+  reachability. The score does not track whether you interrupted the link.

@@ -21,6 +21,8 @@ Try [OSPF shared transit](labs/multipoint.sund) to connect three routers
 over one switch and observe route withdrawal after a link failure.
 In [OSPF broadcast election](labs/broadcast.sund), elect a designated
 router and test backup takeover without routing user traffic through the DR.
+The [partition recovery lab](labs/partition.sund) lets you split a switched
+network and watch the two OSPF elections reconcile after reconnection.
 See the [graded lab instructions](labs/README.md).
 The [campus labs](crates/sund-app/tests/campus.rs) exercise access and
 trunk VLANs, router-on-a-stick, floating static routes and dynamic port security.

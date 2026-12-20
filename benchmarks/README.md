@@ -158,8 +158,8 @@ and 283 activity bytes.
 ### OSPF shared transit
 
 The same convergence example opens the solved six-node multipoint lab
-21 times. Both LAN routes were available after 373 events and four virtual
-seconds in every run. Median elapsed time to that point was 633.835 µs.
+21 times. Both LAN routes were available after 355 events and four virtual
+seconds in every run. Median elapsed time to that point was 622.5 µs.
 Each run then verified four ping replies. JSON occupied 4,075 bytes and
 SBF occupied 407 bytes. The 791 uncompressed bytes comprised 25 header,
 6 devices, 18 positions, 446 configuration, 24 links and 272 activity bytes.
@@ -169,8 +169,13 @@ SBF occupied 407 bytes. The 791 uncompressed bytes comprised 25 header,
 Run `cargo run --release --locked -p sund-app --example convergence`.
 The seven-node broadcast case uses two-second Hellos and an eight-second
 dead interval. All 21 SBF reopens reached bidirectional LAN routing at
-15 virtual seconds and 1,044 events. Median elapsed simulation time was
-1.83249 ms, excluding loading and the following four successful probes.
+15 virtual seconds and 971 events. Median elapsed simulation time was
+1.82938 ms, excluding loading and the following four successful probes.
 The solved project used 5,414 bytes in JSON and 551 bytes in SBF. Before
 compression, 1,112 bytes comprised 29 header, 8 devices, 19 positions,
 615 configuration, 28 links and 413 activity bytes.
+
+The previous per-neighbor broadcast implementation processed 1,044 events
+to reach the same virtual time. Multicast delivery reduced the count by
+73 (7%). Median elapsed times were close enough that these runs do not
+establish a wall-clock speedup.
