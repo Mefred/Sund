@@ -71,7 +71,10 @@ Kernels + devices:
   DNS and ICMP. It allocates socket tables, IPv6 and datagram state on demand.
   `datagram.rs` handles IPv4 fragmentation, reassembly and quoted PMTU
   feedback. `tcp.rs` owns stream sequence spaces, receive and send queues,
-  congestion and virtual retransmission deadlines. `sockets.rs` dispatches
+  congestion and virtual retransmission deadlines. The same connection handles
+  both families. `tcp/options.rs` encodes scaled windows and updates the SACK
+  scoreboard. `tcp/v6.rs` handles IPv6 checksums, closed ports and ICMPv6
+  path MTU feedback. `sockets.rs` dispatches
   application datagrams. None of these modules opens an operating system socket.
   The saved configuration reproduces interface and route settings. Live sockets,
   packet queues and learned caches belong to a simulation run.
@@ -196,7 +199,9 @@ PCs, routers and multilayer switches allocate IPv6 state on demand. The fixed he
 codec live in sund-packet. The sund-devices IPv6 module owns routing,
 neighbor queues, address lifetimes and echo correlation. Its `routers`
 module tracks independent router lifetimes for SLAAC and DHCPv6. Its
-`redirect` module validates temporary on-link paths. The IPv6 UDP adapter
+`redirect` module validates a better first hop against a recent quote and
+the current next hop. `fragments` owns the bounded destination reassembly
+queue. Transit packets retain their fragment headers. The IPv6 UDP adapter
 shares the IPv4 socket queue and peer filtering implementation and
 correlates ICMPv6 feedback before adjusting path MTU. Console and
 assessment probes use the same bounded event driver. Activity grading
@@ -223,12 +228,14 @@ The activity grader queries that same lookup for protocol and next hop.
 
 ### SLAAC address ownership
 
-The shared IPv6 stack keeps the tentative global address, router and MAC
-outside the forwarding tables. A virtual one-second timer commits the
-candidate only if its lease identifier still matches. A duplicate probe,
-an owner advertisement or manual configuration cancels that assignment.
-The file stores the automatic configuration request. Reopening repeats
-router discovery and checks the address on the current link.
+The `ipv6/slaac.rs` module tracks tentative, preferred and deprecated
+addresses independently. A virtual one-second DAD timer installs a candidate
+only if its token still matches. Conflicting probes invalidate that candidate
+alone. Refreshing a prefix replaces its lifetime tokens, so an old timer
+cannot expire a newer lease. Source selection prefers a non-deprecated
+address, then an on-link prefix and a longer matching address prefix.
+Manual configuration cancels automatic state. The file stores the automatic
+request and router settings. Reopening repeats discovery and DAD.
 
 ### DHCPv6 lifecycle
 

@@ -164,10 +164,57 @@ configuration request. Reopening schedules fresh discovery.
 To reproduce a conflict, copy the generated address with its /64 prefix.
 On R0, configure that address on Gi0/0 with `ipv6 address ADDRESS/64`.
 Repeat `ipconfig /auto6` on PC0. Verify the duplicate warning and the
-absence of a default route. Restore `ipv6 address 2001:db8:1::1/64` on
-R0 and repeat `ipconfig /auto6`. The ping to PC1 should succeed again.
+absence of a default route. Remove the conflicting address on R0 with
+`no ipv6 address ADDRESS/64` and repeat `ipconfig /auto6` on PC0.
+The ping to PC1 should succeed again.
 
 Run `cargo test -p sund-app --test svi --test ipv6` for the automated versions.
+
+### IPv6 transport and address lifetimes
+
+Start with the routes from [IPv6 branch](#ipv6-branch) installed. Keep the
+original address on Gi0/0 of R0. In the PC0 console run the following.
+
+```text
+tracert 2001:db8:2::10
+ping 2001:db8:2::10 size 8192
+```
+
+Expect PC1 on hop 3. Inspect the packet timeline for IPv6 fragments.
+Compare identification and byte offsets across both links. Each router
+forwards the fragments independently. The destination reassembles the
+request and generates a new echo reply.
+
+In privileged EXEC on R0, add a second advertised prefix.
+
+```text
+configure terminal
+interface Gi0/0
+ipv6 address 2001:db8:3::1/64
+ipv6 nd prefix 2001:db8:3::/64 240 120
+end
+```
+
+Run `ipconfig /auto6` and `show ipv6 interface brief` on PC0. Look for a
+preferred address on each /64. Save as SBF, reopen and advance a few
+seconds for fresh discovery. In interface configuration on R0, enter
+`ipv6 nd ra suppress all`. Advance 180 seconds. The first address should
+expire and the second should be deprecated. The second address stays
+usable on the LAN until its 240-second valid lifetime expires. Restore
+advertisements with `no ipv6 nd ra suppress all` and repeat discovery.
+
+The Rust tests exercise socket behavior that the PC console does not
+expose. Run these from the repository root.
+
+```sh
+cargo test -p sund-devices --lib tcp::options
+cargo test -p sund-devices --test transport
+cargo test -p sund-app --test ipv6
+```
+
+The TCP tests include a 200,000-byte transfer through a scaled receive
+window, selective repair of two holes across sequence wrap, and a
+90,000-byte IPv6 stream through a 1280-byte transit MTU.
 
 ### [OSPF branch](ospf.sund)
 

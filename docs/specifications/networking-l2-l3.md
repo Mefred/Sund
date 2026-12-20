@@ -155,9 +155,12 @@ show both endpoints of a routed connection.
   locally until the application reduces its datagram size or the entry
   expires. In the [IPv6 UDP test](../../crates/sund-app/tests/ipv6.rs)
   a 1280-byte path allows 1232 payload bytes after IPv6 and UDP headers.
-* `tcp_listen`, `tcp_accept`, `tcp_unlisten` and `tcp_connect` manage endpoints.
-  Use `tcp_status`, `tcp_read`, `tcp_write` and `tcp_shutdown` for live streams.
-  Each stack allows 256 streams. Receive and transmit capacities are 16 KiB
+* `tcp_listen`, `tcp_accept` and `tcp_connect` manage IPv4 endpoints.
+  For IPv6 use `tcp6_listen`, `tcp6_accept` and `tcp6_connect` with
+  `SocketAddrV6`. The same port can have one wildcard listener per family.
+  Both families share `tcp_unlisten`, `tcp_status`, `tcp_read`, `tcp_write`
+  and `tcp_shutdown`. Scoped link-local application endpoints remain unsupported.
+  Each stack allows 256 streams. Receive and transmit capacities are 128 KiB
   and 256 KiB per stream. ACKs advance the byte sequence, and the smaller
   of the receive window and congestion window bounds new transmissions.
 * The [TCP](https://www.rfc-editor.org/rfc/rfc9293.html) subset supports
@@ -168,7 +171,19 @@ show both endpoints of a routed connection.
   Retransmission backs off from a one-second minimum up to 64 seconds
   ([RFC 6298](https://www.rfc-editor.org/rfc/rfc6298.html)).
   Classic Reno inflates the window during fast recovery and deflates it on the
-  next advancing ACK. Window scaling, SACK and IPv6 TCP remain open.
+  next advancing ACK when no selective holes remain.
+* [Window scaling](https://www.rfc-editor.org/rfc/rfc7323.html) is negotiated
+  on SYN. SYN windows stay unscaled. Sund advertises shift 2 and clamps peer
+  shifts at 14. A peer without this option uses a 16-bit window.
+* [Selective ACKs](https://www.rfc-editor.org/rfc/rfc2018.html) report up to
+  four merged ranges, most recent first. The sender retains up to 128 ranges
+  relative to the first unacknowledged byte. Fast retransmit repairs the
+  first hole and a partial ACK can trigger the next repair. Timeout discards
+  selective state. Only cumulative ACKs free bytes. The implementation uses
+  bounded Reno recovery and does not implement DSACK or a complete RFC 6675
+  pipe estimator. `tcp_status` exposes negotiation and selectively acknowledged
+  bytes. IPv6 Packet Too Big feedback must quote a sequence in flight before
+  reducing the MSS and triggering resegmentation.
 
 ## 5. ICMP (RFC 792)
 
@@ -281,11 +296,10 @@ relay and numbered ACLs. Routed physical switch ports remain open.
 
 ## IPv6 subset
 
-PCs use a single global address. Routers and multilayer switches support
+PCs support a manual address or multiple SLAAC addresses. Routers and multilayer switches support
 multiple addresses per routed interface, including subinterfaces and SVIs.
-The stack uses
-longest-prefix selection among connected networks and static routes via
-on-link next hops. IPv6 forwarding requires its own enable command.
+The stack uses longest-prefix selection among connected networks and static routes via
+on-link next hops. A configured interface scopes link-local next hops. IPv6 forwarding requires its own enable command.
 ICMPv6 uses the IPv6 pseudo-header checksum. Routers decrement hop limits
 and can return time exceeded, unreachable and packet-too-big messages.
 Unknown next headers can trigger parameter problem with pointer 6.
@@ -295,7 +309,8 @@ the fixed-header subset of [RFC 4443](https://www.rfc-editor.org/rfc/rfc4443.htm
 Neighbor solicitation uses solicited-node multicast and Ethernet address
 options. The cache is keyed by interface and IPv6 address. Resolution
 retries at one-second intervals for three attempts. Pending resolution
-holds at most eight packets per neighbor and 128 neighbors. Up to 1024
+holds eight ordinary packets per neighbor and 128 neighbors. Fragment
+trains may use up to 64 slots per neighbor to accommodate a maximum datagram. Up to 1024
 learned entries remain reachable for 30 virtual seconds. First use after
 expiry starts a five-second delay, then three unicast probes at one-second
 intervals before eviction ([RFC 4861](https://www.rfc-editor.org/rfc/rfc4861.html)). Echo probes correlate
@@ -310,22 +325,42 @@ Neighbor Solicitation from :: targets the solicited-node multicast group.
 During the next virtual second a competing probe or an owner's all-nodes
 advertisement rejects the candidate. An assigned owner replies without
 learning the unspecified source. A conflict requires a fresh request.
-An unchanged lease refresh skips the probe. Packet loss can hide conflicts. The simulated router sends
-a configurable router lifetime (default 180 seconds), a 180-second valid
-lifetime and a 120-second preferred lifetime. Periodic multicast is opt-in
-at fixed intervals of 4–1800 seconds. Suppression blocks both solicited
-and periodic advertisements. The host tracks up to 32 default routers for a
-single advertised /64. Router withdrawal, expiry or unicast probe failure
-selects a remaining eligible router without clearing the host address.
-A zero router lifetime removes only the sender. Prefix validity and
-DHCPv6 leases expire independently of the selected default route.
-A router forwarding back onto the ingress LAN can send an ICMPv6
-Redirect with a quoted packet. A host accepts an on-link destination
-only when the sending link-local router and MAC match its current path
-and the quotation identifies a live echo probe. These entries expire
-after 600 seconds and are cleared on neighbor failure or readdressing.
-Redirects to another router, arbitrary ND options, IPv6 extension headers and fragmentation,
-DHCPv6 relay and dynamic IPv6 routing remain open.
+An unchanged lease refresh skips the probe. Packet loss can hide conflicts.
+Each advertised /64 has its own valid and preferred lifetime, defaulting
+to 180 and 120 seconds. Router lifetime defaults to 180 seconds. The host
+tracks up to 32 SLAAC addresses and 32 routers. A deprecated address remains
+usable until expiry. A preferred address takes precedence for new traffic.
+Lifetime reductions use the unauthenticated advertisement protection in
+[RFC 4862 section 5.5.3](https://www.rfc-editor.org/rfc/rfc4862.html#section-5.5.3).
+Periodic multicast is opt-in at intervals of 4–1800 seconds. Suppression
+blocks solicited and periodic advertisements. Router withdrawal, expiry or
+unicast probe failure selects a remaining eligible router without clearing
+the host address. A zero router lifetime removes only the sender.
+
+### Redirects and fragmentation
+
+A router forwarding back onto the ingress LAN can recommend the on-link
+destination or a better link-local next hop. A host checks the hop limit,
+source, interface, neighbor MAC and current route. It compares the quoted
+addresses, next header, length and first eight payload bytes with up to
+128 transmissions from the last 60 seconds. Temporary paths expire after
+600 seconds or on neighbor failure. File replay omits this learned state.
+
+Use `udp6_send_fragmented` to allow source fragmentation for payloads
+through 65,527 bytes. The normal `udp6_send_to` reports oversize errors.
+The source uses a conservative 1280-byte MTU for fragment trains.
+Transit routers forward each fragment independently and return Packet
+Too Big on MTU failure. Destination reassembly uses the source, destination
+and identification. At most 32 assemblies with 2048 pieces each are kept
+for 60 seconds. Overlap invalidates the assembly. Atomic fragments bypass
+the queue. Timeout generates ICMPv6 Time Exceeded code 1 when fragment zero
+is available. The decoder walks bounded Hop-by-Hop and Destination Options
+around a Fragment header and rejects fragmented Neighbor Discovery.
+See [RFC 8200](https://www.rfc-editor.org/rfc/rfc8200.html),
+[RFC 5722](https://www.rfc-editor.org/rfc/rfc5722.html) and
+[RFC 6980](https://www.rfc-editor.org/rfc/rfc6980.html).
+Jumbograms, IPsec, general routing headers, DHCPv6 relay and dynamic
+IPv6 routing remain open.
 
 ### Single-area OSPFv2
 

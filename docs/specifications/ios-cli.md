@@ -209,7 +209,9 @@ and RIPv2 use the same commands as routers. Verify with `show ip interface
 brief`, `show ip route`, `show ip arp` and `ping`.
 
 Routers and multilayer switches accept `ipv6 unicast-routing`, interface `ipv6 address ADDRESS/LEN`
-and global `ipv6 route NETWORK/LEN NEXT_HOP`. Use the corresponding
+and global `ipv6 route NETWORK/LEN NEXT_HOP`. A router needs the
+egress interface for a link-local gateway, for example
+`ipv6 route 2001:db8:2::/64 Gi0/0 fe80::2`. Use the corresponding
 `no` forms. Repeat the interface command to add addresses, remove one with
 `no ipv6 address ADDRESS/LEN` or clear all with `no ipv6 address`. On a
 subinterface configure dot1Q encapsulation first. Use `ipv6 mtu 1280`,
@@ -217,12 +219,17 @@ subinterface configure dot1Q encapsulation first. Use `ipv6 mtu 1280`,
 `ipv6 nd ra suppress all` to exercise MTU and discovery behavior.
 The corresponding `no` commands omit numeric values. A lifetime of zero withdraws
 the default router while keeping the advertised prefix available.
+Each configured global /64 is advertised by default. The command
+`ipv6 nd prefix 2001:db8:3::/64 240 120` sets valid and preferred lifetimes
+in seconds for a matching interface prefix. The preferred lifetime cannot
+exceed the valid lifetime. Use `no ipv6 nd prefix 2001:db8:3::/64` to
+restore defaults.
 PCs accept `ipconfig /ipv6 ADDRESS/LEN`, `ipconfig /gw6 ADDRESS` and
 `ipconfig /auto6`. Both support `ping ADDRESS`, `show ipv6 interface brief`,
 `show ipv6 route` and `show ipv6 neighbors`.
 
-For an automatic address, `show ipv6 interface brief` reports tentative
-or duplicate status until the address is usable. After resolving a conflict,
+For automatic addressing, `show ipv6 interface brief` lists assigned
+addresses and reports tentative, duplicate, preferred or deprecated status. After resolving a conflict,
 retry `ipconfig /auto6`.
 
 ### Packet diagnostics
@@ -230,7 +237,10 @@ retry `ipconfig /auto6`.
 From a PC run `tracert ADDRESS`. Router consoles use `traceroute ADDRESS`.
 Both send ICMP echo with increasing hop limits up to 30. An asterisk
 indicates no matching reply. Use `ping 2001:db8:2::10 size 1400` for a
-single IPv6 size probe. The range is 52–1500 bytes including the IP header.
+single IPv6 size probe. The range is 52–65535 bytes including the IP header.
+A global unicast probe larger than the local MTU uses IPv6 source
+fragmentation. A probe that fits locally can elicit Packet Too Big from
+a downstream router with a smaller MTU.
 
 IPv4 ping accepts optional keywords in this order.
 
