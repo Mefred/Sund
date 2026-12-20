@@ -91,6 +91,7 @@ impl SwitchKernel {
             && !f.dst.is_broadcast()
             && f.dst != crate::rip::MAC
             && f.dst != sund_packet::ospf::MAC
+            && f.dst != sund_packet::ospf::ALL_DR_MAC
         {
             return false;
         }

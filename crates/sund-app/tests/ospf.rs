@@ -392,3 +392,96 @@ fn priority_zero_and_router_id_tie_break() {
     let state = cmd(&mut s, "R0", "show ip ospf");
     assert!(state.contains("DR 192.0.2.4 BDR 192.0.2.2"), "{state}");
 }
+
+fn change_lan_cost(s: &mut Studio) {
+    for c in ["enable", "conf t", "int gi0/0", "ip ospf cost 12", "end"] {
+        cmd(s, "R0", c);
+    }
+}
+
+#[test]
+fn broadcast_flood_once_per_segment() {
+    let mut s = broadcast_lab();
+    run(&mut s, 30);
+    let start = s.net.log().total();
+    change_lan_cost(&mut s);
+    run(&mut s, 12);
+    let frames: Vec<_> = s
+        .net
+        .log()
+        .since(start)
+        .filter(|e| {
+            e.flight.is_some()
+                && e.node != Some(NodeId(5))
+                && e.text.contains("OSPF LS Update 192.0.2.1 ")
+        })
+        .map(|e| e.text.clone())
+        .collect();
+    assert_eq!(frames.len(), 2, "{frames:#?}");
+    assert!(
+        frames[0].contains("192.0.2.1 -> 224.0.0.6 ttl 1"),
+        "{frames:#?}"
+    );
+    assert!(
+        frames[1].contains("192.0.2.2 -> 224.0.0.5 ttl 1"),
+        "{frames:#?}"
+    );
+    assert!(s.net.log().since(start).any(|e| e.node == Some(NodeId(2))
+        && e.flight.is_some()
+        && e.text.contains("OSPF LS Ack")
+        && e.text.contains("-> 224.0.0.6 ")));
+    let routes = cmd(&mut s, "R2", "show ip route");
+    assert!(
+        routes.contains("10.1.0.0/24 [110/13] via 192.0.2.1"),
+        "{routes}"
+    );
+    for r in [0, 1, 2, 6] {
+        let p = s
+            .net
+            .device_as::<Router>(NodeId(r))
+            .unwrap()
+            .stack
+            .ospf
+            .as_ref()
+            .unwrap();
+        assert!(p.neighbors.values().all(|n| n.retransmission_count() == 0));
+    }
+}
+
+#[test]
+fn broadcast_loss_repaired_by_unicast() {
+    let mut s = broadcast_lab();
+    run(&mut s, 30);
+    // R2 misses the DR's flood. Remove the filter before the dead timer.
+    for c in [
+        "enable",
+        "conf t",
+        "access-list 110 deny ospf host 192.0.2.2 host 224.0.0.5",
+        "access-list 110 permit ip any any",
+        "int gi0/0",
+        "ip access-group 110 in",
+        "end",
+    ] {
+        cmd(&mut s, "R2", c);
+    }
+    change_lan_cost(&mut s);
+    run(&mut s, 4);
+    let routes = cmd(&mut s, "R2", "show ip route");
+    assert!(routes.contains("10.1.0.0/24 [110/2]"), "{routes}");
+    for c in ["conf t", "int gi0/0", "no ip access-group 110 in", "end"] {
+        cmd(&mut s, "R2", c);
+    }
+    let start = s.net.log().total();
+    run(&mut s, 6);
+    assert!(s.net.log().since(start).any(|e| e.flight.is_some()
+        && e.text.contains("-> 192.0.2.3 ttl 1")
+        && e.text.contains("OSPF LS Update 192.0.2.1 ")));
+    let routes = cmd(&mut s, "R2", "show ip route");
+    assert!(routes.contains("10.1.0.0/24 [110/13]"), "{routes}");
+    assert_eq!(
+        cmd(&mut s, "R2", "show ip ospf neighbor")
+            .matches("Full")
+            .count(),
+        2
+    );
+}

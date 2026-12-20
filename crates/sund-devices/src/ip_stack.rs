@@ -1059,6 +1059,9 @@ impl IpStack {
             || (self.ospf.is_some()
                 && frame.dst == sund_packet::ospf::MAC
                 && frame.payload.get(16..20) == Some(&sund_packet::ospf::GROUP.octets()))
+            || (frame.dst == sund_packet::ospf::ALL_DR_MAC
+                && frame.payload.get(16..20) == Some(&sund_packet::ospf::ALL_DR.octets())
+                && self.ospf.as_ref().is_some_and(|p| p.listens_to_dr(port)))
             || (self.rip.is_some()
                 && frame.dst == crate::rip::MAC
                 && frame.payload.get(16..20) == Some(&crate::rip::GROUP.octets())))
@@ -1186,6 +1189,7 @@ impl IpStack {
         // Limited broadcast is delivered to local UDP services (DHCP) on
         // every host/router. Helpers originate a separate routed DHCP datagram.
         if pkt.dst == sund_packet::ospf::GROUP
+            || pkt.dst == sund_packet::ospf::ALL_DR
             || (pkt.protocol == Ipv4Protocol::Other(89)
                 && self.interface(port).and_then(|i| i.ip) == Some(pkt.dst))
         {

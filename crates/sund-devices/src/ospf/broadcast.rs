@@ -22,7 +22,7 @@ impl Election {
             "DROther"
         }
     }
-    fn leader(&self, addr: Ip) -> bool {
+    pub(super) fn leader(&self, addr: Ip) -> bool {
         self.dr == addr || self.bdr == addr
     }
 }
@@ -49,6 +49,30 @@ fn choose(peers: impl Iterator<Item = Candidate>) -> (Ip, Ip) {
     let bdr = backup.map_or(Ip::UNSPECIFIED, |b| b.3);
     let dr = designated.map_or(bdr, |d| d.2);
     (dr, if dr == bdr { Ip::UNSPECIFIED } else { bdr })
+}
+
+impl Process {
+    pub(crate) fn listens_to_dr(&self, port: u16) -> bool {
+        self.elections
+            .get(&port)
+            .is_some_and(|e| !e.waiting && e.leader(e.local))
+    }
+}
+impl Election {
+    // The DR repeats an ordinary router's flood on AllSPFRouters.
+    // The backup tracks delivery but allows the DR to transmit first.
+    pub(super) fn flood_deadline(&self, source: Ip, now: u64) -> Option<u64> {
+        if self.leader(source) {
+            return None;
+        }
+        if self.local == self.dr {
+            Some(0)
+        } else if self.local == self.bdr {
+            Some(now + 5)
+        } else {
+            None
+        }
+    }
 }
 
 impl Process {

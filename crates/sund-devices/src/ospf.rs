@@ -29,7 +29,7 @@ pub struct Neighbor {
     bdr: Ip,
     two: bool,
     exchange: Exchange,
-    // Last send time by origin. A new instance replaces the old retransmission.
+    // Zero marks a new flood. Nonzero deadlines trigger individual retries.
     pending: BTreeMap<Key, u64>,
 }
 impl Neighbor {
@@ -85,6 +85,7 @@ pub struct Process {
     db: BTreeMap<Key, Entry>,
     paths: BTreeMap<Prefix, (u32, Route)>,
     hello: BTreeMap<u16, u64>,
+    acknowledgments: BTreeMap<(u16, Key), [u8; 20]>,
     dirty: bool,
     running_area: Option<u32>,
 }
@@ -105,6 +106,7 @@ impl Process {
     }
     pub(crate) fn reset_port(&mut self, port: u16) {
         self.elections.remove(&port);
+        self.acknowledgments.retain(|(i, _), _| *i != port);
         self.neighbors.retain(|&(i, _), _| i != port);
         self.hello.remove(&port);
         self.dirty = true;
@@ -163,6 +165,15 @@ impl Process {
         let (Some(router), Some(area), Some(src)) = (self.id, self.area(), iface.ip) else {
             return;
         };
+        let (group, mac) = if peer.is_none()
+            && self.broadcast.contains(&i)
+            && matches!(message, Message::Update(_) | Message::Ack(_))
+            && !self.listens_to_dr(i)
+        {
+            (ospf::ALL_DR, ospf::ALL_DR_MAC)
+        } else {
+            (ospf::GROUP, ospf::MAC)
+        };
         let Some(bytes) = (Packet {
             router,
             area,
@@ -171,7 +182,7 @@ impl Process {
         .encode() else {
             return;
         };
-        let mut ip = Ipv4Packet::new(src, ospf::GROUP, Ipv4Protocol::Other(89), bytes);
+        let mut ip = Ipv4Packet::new(src, group, Ipv4Protocol::Other(89), bytes);
         ip.ttl = 1;
         if let Some(dst) =
             peer.filter(|_| self.multipoint.contains(&i) || self.broadcast.contains(&i))
@@ -183,13 +194,26 @@ impl Process {
         s.emit(
             c,
             i,
-            Frame::new(ospf::MAC, iface.mac, EtherType::Ipv4, ip.encode()),
+            Frame::new(mac, iface.mac, EtherType::Ipv4, ip.encode()),
         );
     }
     fn install(&mut self, lsa: Lsa, now: u64, except: Option<(u16, Ip)>) {
-        for (&port, n) in &mut self.neighbors {
-            if n.exchange.state != State::Init && Some(port) != except {
-                n.pending.insert(lsa.key(), 0);
+        let key = lsa.key();
+        for (&peer, n) in &mut self.neighbors {
+            // Never retry a superseded instance against an old deadline.
+            n.pending.remove(&key);
+            if n.exchange.state == State::Init || Some(peer) == except {
+                continue;
+            }
+            if let Some((i, src)) = except
+                && i == peer.0
+                && let Some(e) = self.elections.get(&i)
+            {
+                if let Some(due) = e.flood_deadline(src, now) {
+                    n.pending.insert(key, due);
+                }
+            } else {
+                n.pending.insert(key, 0);
             }
         }
         self.db.insert(lsa.key(), Entry { lsa, received: now });
@@ -210,6 +234,12 @@ impl Process {
         let Some(p) = Packet::decode(&ip.payload) else {
             return;
         };
+        if ip.dst == ospf::ALL_DR
+            && (!self.listens_to_dr(i)
+                || !matches!(p.message, Message::Update(_) | Message::Ack(_)))
+        {
+            return;
+        }
         let Some(me) = self.id else { return };
         let iface = s.interface(i).unwrap();
         if p.router == me || Some(p.area) != self.area() || !iface.on_subnet(ip.src) {
@@ -355,7 +385,28 @@ impl Process {
                 if old.is_none() && self.db.len() >= 512 {
                     return;
                 }
-                self.send(s, c, i, Some(ip.src), Message::Ack(lsa.header().unwrap()));
+                let header = lsa.header().unwrap();
+                let implicit = self
+                    .db
+                    .get(&origin)
+                    .and_then(|e| e.lsa.header())
+                    .is_some_and(|h| h[2..] == header[2..])
+                    && n.pending.remove(&origin).is_some();
+                // The backup already saw the original AllDRouters flood.
+                // Its implicit acknowledgment of the DR's repeat still
+                // requires a delayed acknowledgment back to the DR.
+                let backup_echo = implicit
+                    && self.elections.get(&i).is_some_and(|e| {
+                        e.dr == ip.src && s.interface(i).and_then(|p| p.ip) == Some(e.bdr)
+                    });
+                if self.broadcast.contains(&i)
+                    && ip.dst == ospf::GROUP
+                    && (backup_echo || old.is_none_or(|seq| seq < lsa.sequence))
+                {
+                    self.acknowledgments.insert((i, origin), header);
+                } else if !implicit {
+                    self.send(s, c, i, Some(ip.src), Message::Ack(header));
+                }
                 if lsa.origin == me {
                     // A previous DR may relearn its obsolete advertisement after
                     // rejoining. Flush it even when the local copy has expired.
@@ -404,6 +455,7 @@ impl Process {
         if self.id != Some(id) || self.running_area != self.area() {
             self.running_area = self.area();
             self.id = Some(id);
+            self.acknowledgments.clear();
             self.elections.clear();
             self.neighbors.clear();
             self.db.clear();
@@ -422,6 +474,7 @@ impl Process {
                 "OSPF process suspended: exceeds 59 active interfaces",
             );
             self.paths.clear();
+            self.acknowledgments.clear();
             self.elections.clear();
             self.neighbors.clear();
             self.db.clear();
@@ -572,6 +625,12 @@ impl Process {
                 None,
             );
         }
+        for ((port, _), header) in std::mem::take(&mut self.acknowledgments) {
+            if self.elections.contains_key(&port) {
+                self.send(s, c, port, None, Message::Ack(header));
+            }
+        }
+        let mut flooded = BTreeSet::new();
         for (&(i, addr), n) in &self.neighbors {
             if n.exchange.state == State::ExStart {
                 continue;
@@ -580,14 +639,18 @@ impl Process {
                 if now < due {
                     continue;
                 }
+                let multicast = due == 0 && self.broadcast.contains(&i);
+                if multicast && !flooded.insert((i, origin)) {
+                    continue;
+                }
                 if let Some(e) = self.db.get(&origin) {
-                    self.send(s, c, i, Some(addr), e.update(now));
+                    self.send(s, c, i, (!multicast).then_some(addr), e.update(now));
                 }
             }
         }
         for n in self.neighbors.values_mut() {
             n.pending.retain(|k, due| {
-                if *due <= now {
+                if *due <= now && n.exchange.state != State::ExStart {
                     *due = now + 5;
                 }
                 self.db.contains_key(k)

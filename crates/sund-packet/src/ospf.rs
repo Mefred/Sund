@@ -4,6 +4,8 @@ use std::net::Ipv4Addr as Ip;
 
 pub const GROUP: Ip = Ip::new(224, 0, 0, 5);
 pub const MAC: crate::MacAddr = crate::MacAddr([1, 0, 94, 0, 0, 5]);
+pub const ALL_DR: Ip = Ip::new(224, 0, 0, 6);
+pub const ALL_DR_MAC: crate::MacAddr = crate::MacAddr([1, 0, 94, 0, 0, 6]);
 pub const MAX_LINKS: usize = 119;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Link {
