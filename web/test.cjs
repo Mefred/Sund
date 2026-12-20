@@ -659,6 +659,15 @@ const fs = require("node:fs");
     await page.waitForSelector("dialog[open]");
     assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
     await clickDialog();
+    for (const c of ["conf t", "int gi0/0", "ip ospf cost 12", "end"])
+      await command(c);
+    await click("skip");
+    await device(2);
+    await command("show ip route");
+    assert.match(
+      await page.innerText("#output"),
+      /10\.1\.0\.0\/24 \[110\/13\] via 192\.0\.2\.1/,
+    );
     assert.deepEqual(errors, []);
     console.log(
       "Native/WASM parity, routed ping, assessment and file round trip passed",

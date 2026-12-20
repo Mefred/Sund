@@ -329,6 +329,12 @@ impl Process {
         match p.message {
             Message::Description(d) => {
                 let before = n.exchange.state;
+                // A role change during partition repair can reset only one
+                // side. A new initial DD restarts that peer's synchronization.
+                if d.flags & ospf::INIT != 0 && matches!(before, State::Full | State::Loading) {
+                    n.pending.clear();
+                    n.exchange = Exchange::start(me > n.id, now, &self.db);
+                }
                 let reply = n.exchange.receive(d, &self.db, now);
                 if before != n.exchange.state {
                     c.log(

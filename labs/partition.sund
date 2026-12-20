@@ -1,0 +1,271 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "OSPF partition recovery",
+  "nodes": [
+    {
+      "name": "R0",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 10.1.0.1 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 192.0.2.1 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "router ospf 1",
+        "network 0.0.0.0 255.255.255.255 area 0",
+        "exit",
+        "interface Gi0/1",
+        "ip ospf network broadcast",
+        "ip ospf priority 0",
+        "ip ospf hello-interval 2",
+        "ip ospf dead-interval 8",
+        "exit"
+      ]
+    },
+    {
+      "name": "R1",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 192.0.2.2 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 10.3.0.1 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "router ospf 1",
+        "network 0.0.0.0 255.255.255.255 area 0",
+        "exit",
+        "interface Gi0/0",
+        "ip ospf network broadcast",
+        "ip ospf priority 100",
+        "ip ospf hello-interval 2",
+        "ip ospf dead-interval 8",
+        "exit"
+      ]
+    },
+    {
+      "name": "R2",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 192.0.2.3 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface Gi0/1",
+        "ip address 10.2.0.1 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "router ospf 1",
+        "network 0.0.0.0 255.255.255.255 area 0",
+        "exit",
+        "interface Gi0/0",
+        "ip ospf network broadcast",
+        "ip ospf priority 0",
+        "ip ospf hello-interval 2",
+        "ip ospf dead-interval 8",
+        "exit"
+      ]
+    },
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.1.0.10 255.255.255.0",
+        "ipconfig /dg 10.1.0.1"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.2.0.10 255.255.255.0",
+        "ipconfig /dg 10.2.0.1"
+      ]
+    },
+    {
+      "name": "SW0",
+      "kind": "switch"
+    },
+    {
+      "name": "R3",
+      "kind": "router",
+      "config": [
+        "interface Gi0/0",
+        "ip address 192.0.2.4 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "router ospf 1",
+        "network 0.0.0.0 255.255.255.255 area 0",
+        "exit",
+        "interface Gi0/0",
+        "ip ospf network broadcast",
+        "ip ospf priority 50",
+        "ip ospf hello-interval 2",
+        "ip ospf dead-interval 8",
+        "exit"
+      ]
+    },
+    {
+      "name": "SW1",
+      "kind": "switch"
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "R0",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R2",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "PC1",
+        "port": "Fa0"
+      }
+    },
+    {
+      "a": {
+        "node": "R0",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "R1",
+        "port": "Gi0/0"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/2"
+      }
+    },
+    {
+      "a": {
+        "node": "R2",
+        "port": "Gi0/0"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/3"
+      }
+    },
+    {
+      "a": {
+        "node": "R3",
+        "port": "Gi0/0"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/4"
+      }
+    },
+    {
+      "a": {
+        "node": "SW0",
+        "port": "Fa0/5"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/5"
+      }
+    }
+  ],
+  "positions": {
+    "R0": [
+      160,
+      180
+    ],
+    "R1": [
+      320,
+      40
+    ],
+    "R2": [
+      720,
+      180
+    ],
+    "PC0": [
+      20,
+      180
+    ],
+    "PC1": [
+      860,
+      180
+    ],
+    "SW0": [
+      320,
+      180
+    ],
+    "R3": [
+      560,
+      40
+    ],
+    "SW1": [
+      560,
+      180
+    ]
+  },
+  "activity": {
+    "instructions": "Advance one minute. Inspect the DR and BDR and ping PC1. Disconnect the Fa0/5 link between switches, observe the two elections and lost routes, then reconnect it. Allow spanning tree and OSPF to converge before grading.",
+    "objectives": [
+      {
+        "title": "Elect R1 and R3 on the shared segment",
+        "points": 4,
+        "check": {
+          "type": "ospf-election",
+          "device": "R0",
+          "interface": "Gi0/1",
+          "dr": "192.0.2.2",
+          "bdr": "192.0.2.4"
+        }
+      },
+      {
+        "title": "Learn the branch LAN via OSPF",
+        "points": 2,
+        "check": {
+          "type": "ospf-route",
+          "device": "R0",
+          "destination": "10.2.0.10",
+          "gateway": "192.0.2.3"
+        }
+      },
+      {
+        "title": "Reach branch PC",
+        "points": 2,
+        "check": {
+          "type": "connectivity",
+          "from": "PC0",
+          "to": "10.2.0.10",
+          "min_success_pct": 100
+        }
+      },
+      {
+        "title": "Learn R1 LAN via OSPF",
+        "points": 2,
+        "check": {
+          "type": "ospf-route",
+          "device": "R0",
+          "destination": "10.3.0.10",
+          "gateway": "192.0.2.2"
+        }
+      }
+    ]
+  }
+}

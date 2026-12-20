@@ -132,6 +132,21 @@ impl Exchange {
         self.last.clone().map(Message::Description)
     }
     pub fn poll(&mut self, now: u64, db: &BTreeMap<Key, Entry>) -> Option<Message> {
+        // Normally the higher ID starts the exchange immediately. If
+        // only the lower ID lost its adjacency, solicit negotiation after
+        // one retry interval instead of waiting for the stall timeout.
+        if self.state == State::ExStart
+            && !self.master
+            && now >= self.progress + 5
+            && now >= self.due
+        {
+            self.due = now + 5;
+            return Some(Message::Description(Description {
+                sequence: self.sequence,
+                flags: INIT | MORE | MASTER,
+                headers: vec![],
+            }));
+        }
         if self.state == State::Loading {
             let count = self.wanted.len();
             self.wanted

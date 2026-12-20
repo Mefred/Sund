@@ -485,3 +485,59 @@ fn broadcast_loss_repaired_by_unicast() {
         2
     );
 }
+
+#[test]
+fn broadcast_partition_and_merge() {
+    let doc = Studio::open(
+        "partition.sund",
+        include_bytes!("../../../labs/partition.sund"),
+    )
+    .unwrap()
+    .0
+    .doc;
+    let mut s = Studio::open("partition.sbf", &doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    run(&mut s, 65);
+    let initial = s.grade().unwrap();
+    assert!(initial.contains("Score 10/10"), "{initial}");
+    for _ in 0..2 {
+        s.net.disconnect(NodeId(5), 4).unwrap();
+        run(&mut s, 22);
+        for (r, dr) in [("R0", "192.0.2.2"), ("R2", "192.0.2.4")] {
+            let state = cmd(&mut s, r, "show ip ospf");
+            assert!(
+                state.contains(&format!("DR {dr} BDR 0.0.0.0")),
+                "{r}: {state}"
+            );
+        }
+        assert!(!cmd(&mut s, "R0", "show ip route").contains("10.2.0.0/24"));
+        assert!(cmd(&mut s, "PC0", "ping 10.2.0.10").contains("Received = 0"));
+        s.net
+            .connect(
+                (NodeId(5), 4),
+                (NodeId(7), 4),
+                sund_sim::LinkConfig::ethernet(100000000),
+            )
+            .unwrap();
+        run(&mut s, 65);
+        for r in ["R0", "R1", "R2", "R3"] {
+            let state = cmd(&mut s, r, "show ip ospf");
+            assert!(state.contains("DR 192.0.2.2 BDR 192.0.2.4"), "{r}: {state}");
+            let db = cmd(&mut s, r, "show ip ospf database");
+            assert_eq!(db.matches("Network-LSA").count(), 1, "{r}: {db}");
+            let adj = cmd(&mut s, r, "show ip ospf neighbor detail");
+            assert_eq!(
+                adj.matches("Full").count(),
+                if matches!(r, "R1" | "R3") { 3 } else { 2 },
+                "{r}: {adj}"
+            );
+            assert!(
+                !adj.lines()
+                    .any(|l| l.contains("Retransmission queue") && !l.ends_with("queue 0")),
+                "{adj}"
+            );
+        }
+        assert!(cmd(&mut s, "PC0", "ping 10.2.0.10").contains("Received = 4"));
+    }
+}
