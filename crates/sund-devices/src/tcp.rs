@@ -48,6 +48,8 @@ pub struct Status {
     pub available: usize,
     pub retransmissions: u32,
     pub eof: bool,
+    pub smoothed_rtt: Option<Duration>,
+    pub retransmission_timeout: Duration,
 }
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Tcp {
@@ -74,6 +76,10 @@ struct Connection {
     threshold: usize,
     duplicates: u8,
     deadline: Option<Duration>,
+    sample: Option<Duration>,
+    srtt: Option<Duration>,
+    variation: Duration,
+    rto: Duration,
     backoff: u8,
     retransmissions: u32,
     closing: bool,
@@ -97,10 +103,30 @@ impl Connection {
             threshold: 65535,
             duplicates: 0,
             deadline: None,
+            sample: None,
+            srtt: None,
+            variation: Duration::ZERO,
+            rto: SECOND,
             backoff: 0,
             retransmissions: 0,
             closing: false,
             eof: false,
+        }
+    }
+    // RFC 6298. Time only the first segment of a fresh flight. Retransmission
+    // invalidates the sample because its cumulative ACK would be ambiguous.
+    fn measure(&mut self, now: Duration) {
+        if let Some(start) = self.sample.take() {
+            let rtt = now.saturating_sub(start);
+            self.srtt = Some(if let Some(mean) = self.srtt {
+                self.variation = (self.variation * 3 + mean.abs_diff(rtt)) / 4;
+                (mean * 7 + rtt) / 8
+            } else {
+                self.variation = rtt / 2;
+                rtt
+            });
+            self.rto = (self.srtt.unwrap() + (self.variation * 4).max(Duration::from_millis(1)))
+                .clamp(SECOND, Duration::from_secs(64));
         }
     }
     fn flight(&self) -> usize {
@@ -121,8 +147,11 @@ impl Connection {
         s
     }
     fn syn(&mut self, now: Duration) -> Segment {
+        if self.flight() == 0 {
+            self.sample = Some(now)
+        }
         self.next = self.una.wrapping_add(1);
-        self.deadline = Some(now + SECOND);
+        self.deadline = Some(now + self.rto);
         self.segment(
             if self.state == SynSent {
                 SYN
@@ -173,6 +202,9 @@ impl Connection {
         let limit = self.tx.len().min(self.window).min(self.cwnd);
         while self.flight() < limit {
             let pos = self.flight();
+            if pos == 0 {
+                self.sample = Some(now)
+            }
             let n = (limit - pos).min(self.mss);
             out.push(self.data(pos, n));
             self.next = self.next.wrapping_add(n as u32);
@@ -183,7 +215,7 @@ impl Connection {
             self.state = if self.eof { LastAck } else { FinWait1 };
         }
         if !self.tx.is_empty() || self.flight() > 0 {
-            self.deadline.get_or_insert(now + SECOND);
+            self.deadline.get_or_insert(now + self.rto);
         }
     }
     fn close(&mut self) {
@@ -221,8 +253,10 @@ impl Connection {
         };
         s.seq = self.una;
         self.retransmissions += 1;
+        self.sample = None;
+        self.rto = (self.rto * 2).min(Duration::from_secs(64));
         self.backoff += 1;
-        self.deadline = Some(now + Duration::from_secs(1 << self.backoff.min(6)));
+        self.deadline = Some(now + self.rto);
         out.push(s);
     }
     fn input(&mut self, p: Segment, now: Duration, out: &mut Vec<Segment>) {
@@ -246,6 +280,7 @@ impl Connection {
             }
             self.una = self.next;
             self.state = Established;
+            self.measure(now);
             self.backoff = 0;
             self.deadline = None;
             out.push(self.segment(ACK, self.next));
@@ -264,6 +299,7 @@ impl Connection {
             }
             self.state = Established;
             self.una = self.next;
+            self.measure(now);
             self.backoff = 0;
             self.deadline = None;
             if p.is_syn() {
@@ -294,9 +330,10 @@ impl Connection {
         self.window = p.window as usize;
         if acknowledged != 0 {
             self.una = p.ack;
+            self.measure(now);
             self.backoff = 0;
             self.duplicates = 0;
-            self.deadline = (self.flight() != 0).then_some(now + SECOND);
+            self.deadline = (self.flight() != 0).then_some(now + self.rto);
             match self.state {
                 LastAck => {
                     self.close();
@@ -331,9 +368,10 @@ impl Connection {
             if self.duplicates == 3 {
                 self.threshold = (self.flight() / 2).max(2 * self.mss);
                 self.cwnd = self.threshold;
+                self.sample = None;
                 self.retransmissions += 1;
                 out.push(self.data(0, self.flight().min(self.mss)));
-                self.deadline = Some(now + SECOND);
+                self.deadline = Some(now + self.rto);
             }
         }
         let fin = p.is_fin();
@@ -487,6 +525,8 @@ impl IpStack {
             available: x.rx.len(),
             retransmissions: x.retransmissions,
             eof: x.eof,
+            smoothed_rtt: x.srtt,
+            retransmission_timeout: x.rto,
         })
     }
     pub fn tcp_write(
@@ -562,6 +602,7 @@ impl IpStack {
                 x.retransmissions += 1;
                 let mut out = vec![];
                 x.flush(c.now().as_duration(), &mut out);
+                x.sample = None;
                 sends.push((key, out));
             }
         }

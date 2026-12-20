@@ -100,7 +100,7 @@ impl TcpSegment {
         buf.extend_from_slice(&self.dst_port.to_be_bytes());
         buf.extend_from_slice(&self.seq.to_be_bytes());
         buf.extend_from_slice(&self.ack.to_be_bytes());
-        buf.push((data_offset << 4) | 0);
+        buf.push(data_offset << 4);
         buf.push(self.flags & 0x3F);
         buf.extend_from_slice(&self.window.to_be_bytes());
         buf.extend_from_slice(&checksum.to_be_bytes());
@@ -142,12 +142,25 @@ impl TcpSegment {
                 context: "tcp header with options",
             });
         }
-        // Options on the wire include end-of-options padding (zero bytes);
-        // strip trailing padding so roundtrips are stable.
-        let mut options = data[20..header_len].to_vec();
-        while options.last() == Some(&0) {
-            options.pop();
+        // A zero is EOL only at an option boundary. MSS 1024 ends in 0x00.
+        let wire = &data[20..header_len];
+        let mut end = 0;
+        while end < wire.len() {
+            match wire[end] {
+                0 => break,
+                1 => end += 1,
+                _ => {
+                    let len = wire.get(end + 1).copied().unwrap_or(0) as usize;
+                    if len < 2 || end + len > wire.len() {
+                        // Preserve malformed option data for packet inspection.
+                        end = wire.len();
+                        break;
+                    }
+                    end += len;
+                }
+            }
         }
+        let options = wire[..end].to_vec();
         Ok(TcpSegment {
             src_port: u16::from_be_bytes([data[0], data[1]]),
             dst_port: u16::from_be_bytes([data[2], data[3]]),
@@ -207,9 +220,19 @@ mod tests {
     }
 
     #[test]
+    fn mss_with_zero_low_byte_is_not_padding() {
+        let mut seg = TcpSegment::new(1, 2, TcpFlags::SYN, 5, 0);
+        seg.options = vec![1, OPT_KIND_MSS, 4, 4, 0];
+        assert_eq!(
+            TcpSegment::decode(&seg.encode()).unwrap().options,
+            seg.options
+        );
+    }
+
+    #[test]
     fn options_are_padded_to_word_boundary() {
         let mut seg = TcpSegment::new(1, 2, TcpFlags::ACK, 5, 6);
-        seg.options = vec![1, 1, 3]; // 3 bytes -> padded to 4
+        seg.options = vec![1, 1, 1]; // 3 bytes -> padded to 4
         assert_eq!(seg.header_len(), 24);
         let d = TcpSegment::decode(&seg.encode()).unwrap();
         assert_eq!(d.options, seg.options);
@@ -222,7 +245,7 @@ mod tests {
         seg.payload = b"hello".to_vec();
         let d = TcpSegment::decode(&seg.encode()).unwrap();
         assert_eq!(d.payload, b"hello");
-        assert!(d.is_ack() && d.is_syn() == false);
+        assert!(d.is_ack() && !d.is_syn());
     }
 
     #[test]

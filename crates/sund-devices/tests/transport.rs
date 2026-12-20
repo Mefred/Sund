@@ -173,6 +173,8 @@ fn tcp_reset_and_loss_replay() {
     assert!(pc(&mut n, 1, |s, _| s.tcp_status(bad)).is_none());
     assert!(n.log().entries().any(|e| e.text.contains("RST")));
     let (a, b) = pair(&mut n);
+    let initial = pc(&mut n, 1, |s, _| s.tcp_status(a).unwrap());
+    assert!(initial.smoothed_rtt.is_some());
     n.disconnect(NodeId(0), 1).unwrap();
     pc(&mut n, 1, |s, c| s.tcp_write(c, a, b"recovered").unwrap());
     run(&mut n, 1200);
@@ -180,6 +182,9 @@ fn tcp_reset_and_loss_replay() {
         pc(&mut n, 1, |s, _| s.tcp_status(a).unwrap().retransmissions),
         1
     );
+    let retry = pc(&mut n, 1, |s, _| s.tcp_status(a).unwrap());
+    assert_eq!(retry.retransmission_timeout, Duration::from_secs(2));
+    assert_eq!(retry.smoothed_rtt, initial.smoothed_rtt);
     let baseline = n.fork();
     for _ in 0..2 {
         n = baseline.fork();

@@ -236,12 +236,15 @@ fn router_on_a_stick_graded_round_trip() {
     for line in [
         "enable",
         "conf t",
+        "ipv6 unicast-routing",
         "interface gi0/0.11",
         "encapsulation dot1Q 10",
+        "ipv6 address 2001:db8:10::1/64",
         "ip address 10.0.10.1 255.255.255.0",
         "exit",
         "interface gi0/0.22",
         "encapsulation dot1Q 20 native",
+        "ipv6 address 2001:db8:20::1/64",
         "ip address 10.0.20.1 255.255.255.0",
         "end",
     ] {
@@ -292,9 +295,14 @@ fn router_on_a_stick_graded_round_trip() {
     }
     let report = s.grade().unwrap();
     assert!(report.contains("Score 30/30"), "{report}");
+    for (pc, v) in [("PC0", 10), ("PC1", 20)] {
+        cmd(&mut s, pc, &format!("ipconfig /ipv6 2001:db8:{v}::2/64"));
+        cmd(&mut s, pc, &format!("ipconfig /gw6 2001:db8:{v}::1"));
+    }
     let (mut copy, _) = Studio::open("activity.sbf", &s.doc.to_sbf().unwrap()).unwrap();
     assert_eq!(copy.doc, s.doc);
     assert!(copy.grade().unwrap().contains("Score 30/30"));
+    assert!(cmd(&mut copy, "PC0", "ping 2001:db8:20::2").contains("Received = 4"));
     assert!(cmd(&mut copy, "PC0", "ping 10.0.20.2").contains("Received = 4"));
     assert!(
         copy.net
