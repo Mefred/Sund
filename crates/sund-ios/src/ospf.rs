@@ -24,6 +24,10 @@ const ACTIVE: u16 = 291;
 pub const DETAIL: u16 = 292;
 pub const MULTI: u16 = 293;
 pub const SINGLE: u16 = 294;
+pub const HELLO: u16 = 295;
+const DEAD: u16 = 296;
+const NO_HELLO: u16 = 297;
+pub const NO_DEAD: u16 = 298;
 pub fn register(global: &mut Node) -> Node {
     global.add(
         &[L("router"), L("ospf"), P(Number)],
@@ -69,6 +73,21 @@ pub fn register(global: &mut Node) -> Node {
     n
 }
 pub fn interface(n: &mut Node) {
+    for (name, set, reset) in [
+        ("hello-interval", HELLO, NO_HELLO),
+        ("dead-interval", DEAD, NO_DEAD),
+    ] {
+        n.add(
+            &[L("ip"), L("ospf"), L(name), P(Number)],
+            "Interval in seconds (1-65535)",
+            set,
+        );
+        n.add(
+            &[L("no"), L("ip"), L("ospf"), L(name)],
+            "Restore default interval",
+            reset,
+        );
+    }
     n.add(
         &[L("ip"), L("ospf"), L("network"), L("point-to-multipoint")],
         "Discover multiple peers on one subnet",
@@ -203,11 +222,19 @@ pub fn execute(
                     p.networks.insert(pair, area);
                 }
             }
-            COST | RESET | MULTI | SINGLE => {
+            COST | RESET | MULTI | SINGLE | HELLO..=NO_DEAD => {
                 let Mode::IfConfig(i) = mode else {
                     return Err("Select a routed interface");
                 };
-                if matches!(h, MULTI | SINGLE) {
+                if (HELLO..=NO_DEAD).contains(&h){
+                    let (hello,dead)=p.timers(i);
+                    match h{
+                        HELLO=>p.set_timers(i,number()?,dead),
+                        DEAD=>p.set_timers(i,hello,number()?),
+                        NO_HELLO=>p.set_timers(i,10,dead),
+                        _=>p.set_timers(i,hello,40),
+                    }
+                }else if matches!(h, MULTI | SINGLE) {
                     p.set_multipoint(i, h == MULTI);
                 } else if h == COST {
                     p.costs.insert(i, number()?);
@@ -220,7 +247,7 @@ pub fn execute(
                     "Neighbor ID     State     Dead time  Address          Interface".to_owned(),
                 );
                 for (&(i, _), n) in &p.neighbors {
-                    let remaining = 40u64.saturating_sub(now.saturating_sub(n.seen));
+                    let remaining = u64::from(p.timers(i).1).saturating_sub(now.saturating_sub(n.seen));
                     rows.push(format!(
                         "{} {} {remaining}s {} {}",
                         n.id,
@@ -244,6 +271,11 @@ pub fn execute(
                 }
             }
             SHOW => {
+                for (&i,&(hello,dead)) in &p.intervals{
+                    if let Some(iface)=s.interfaces.get(i as usize).and_then(Option::as_ref){
+                        rows.push(format!("{} Hello {hello}s Dead {dead}s",iface.name));
+                    }
+                }
                 for &i in &p.multipoint {
                     if let Some(iface) = s.interfaces.get(i as usize).and_then(Option::as_ref) {
                         rows.push(format!("{} point-to-multipoint", iface.name));
@@ -255,7 +287,7 @@ pub fn execute(
                     }
                 }
                 rows.push(format!(
-                    "OSPF {} router ID {} area {} default point-to-point, Hello 10s Dead 40s",
+                    "OSPF {} router ID {} area {} default point-to-point, default Hello 10s Dead 40s",
                     p.number,
                     p.id.or(p.configured_id)
                         .map_or_else(|| "pending".into(), |i| i.to_string()),

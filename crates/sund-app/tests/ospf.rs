@@ -253,3 +253,42 @@ fn shared_transit_independent_adjacencies_and_recovery() {
         2
     );
 }
+
+#[test]
+fn mismatched_timers_and_fast_dead_interval() {
+    let mut s = configured();
+    run(&mut s, 12);
+    let route = |s: &mut Studio| cmd(s, "R0", "show ip route").contains("via 192.0.2.2");
+    assert!(route(&mut s));
+    for c in [
+        "conf t",
+        "int gi0/1",
+        "ip ospf hello-interval 2",
+        "ip ospf dead-interval 8",
+        "end",
+    ] {
+        cmd(&mut s, "R0", c);
+    }
+    run(&mut s, 45);
+    assert!(!route(&mut s));
+    for c in ["conf t", "int gi0/0", "ip ospf hello-interval 2", "end"] {
+        cmd(&mut s, "R1", c);
+    }
+    run(&mut s, 12);
+    assert!(!route(&mut s));
+    for c in ["conf t", "int gi0/0", "ip ospf dead-interval 8", "end"] {
+        cmd(&mut s, "R1", c);
+    }
+    run(&mut s, 12);
+    assert!(route(&mut s));
+    let bytes = s.doc.to_sbf().unwrap();
+    let mut s = Studio::open("timers.sbf", &bytes).unwrap().0;
+    run(&mut s, 15);
+    assert!(cmd(&mut s, "R0", "show ip ospf").contains("Hello 2s Dead 8s"));
+    assert!(route(&mut s));
+    s.net.disconnect(NodeId(0), 1).unwrap();
+    run(&mut s, 4);
+    assert!(route(&mut s));
+    run(&mut s, 5);
+    assert!(!route(&mut s));
+}

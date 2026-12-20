@@ -52,7 +52,12 @@ impl Description {
 pub enum Message {
     Description(Description),
     Request(Vec<Ip>),
-    Hello { mask: Ip, seen: Vec<Ip> },
+    Hello {
+        mask: Ip,
+        hello: u16,
+        dead: u32,
+        seen: Vec<Ip>,
+    },
     Update(Lsa),
     Ack([u8; 20]),
 }
@@ -175,10 +180,20 @@ impl Packet {
         b.extend(self.area.to_be_bytes());
         b.resize(24, 0);
         match &self.message {
-            Message::Hello { mask, seen } => {
+            Message::Hello {
+                mask,
+                hello,
+                dead,
+                seen,
+            } => {
                 b[1] = 1;
                 b.extend(mask.octets());
-                b.extend([0, 10, 2, 0, 0, 0, 0, 40]);
+                if *hello == 0 || *dead == 0 {
+                    return None;
+                }
+                b.extend(hello.to_be_bytes());
+                b.extend([2, 0]);
+                b.extend(dead.to_be_bytes());
                 b.resize(44, 0);
                 if seen.len() > MAX_LINKS {
                     return None;
@@ -244,11 +259,15 @@ impl Packet {
         let message = match b[1] {
             1 if (44..=44 + 4 * MAX_LINKS).contains(&b.len())
                 && b.len().is_multiple_of(4)
-                && b[28..36] == [0, 10, 2, 0, 0, 0, 0, 40]
+                && short(&b[28..]) != 0
+                && b[30..32] == [2, 0]
+                && b[32..36] != [0; 4]
                 && b[36..44] == [0; 8] =>
             {
                 Message::Hello {
                     mask: ip(&b[24..]),
+                    hello: short(&b[28..]),
+                    dead: u32::from_be_bytes(b[32..36].try_into().ok()?),
                     seen: b[44..]
                         .as_chunks::<4>()
                         .0
@@ -355,9 +374,16 @@ mod tests {
             );
         }
         for message in [
-            Message::Hello { mask, seen: vec![] },
             Message::Hello {
                 mask,
+                hello: 10,
+                dead: 40,
+                seen: vec![],
+            },
+            Message::Hello {
+                mask,
+                hello: 2,
+                dead: 8,
                 seen: vec![router, Ip::new(10, 0, 0, 8)],
             },
             Message::Description(Description {

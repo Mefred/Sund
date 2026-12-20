@@ -592,6 +592,8 @@ const fs = require("node:fs");
                 "exit",
                 i === 0 ? "int gi0/1" : "int gi0/0",
                 "ip ospf network point-to-multipoint",
+                "ip ospf hello-interval 2",
+                "ip ospf dead-interval 8",
               ]
             : []),
           "end",

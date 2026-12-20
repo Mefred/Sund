@@ -351,6 +351,14 @@ impl IpStack {
         if self.ospf.as_ref().is_some_and(|p| p.multipoint.contains(&port)) {
             lines.push(" ip ospf network point-to-multipoint".into());
         }
+        if let Some(&(hello, dead)) = self.ospf.as_ref().and_then(|p| p.intervals.get(&port)) {
+            if hello != 10 {
+                lines.push(format!(" ip ospf hello-interval {hello}"));
+            }
+            if dead != 40 {
+                lines.push(format!(" ip ospf dead-interval {dead}"));
+            }
+        }
         if let Some(cost) = self.ospf.as_ref().and_then(|p| p.costs.get(&port)) {
             lines.push(format!(" ip ospf cost {cost}"));
         }

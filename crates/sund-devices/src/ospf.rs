@@ -70,6 +70,7 @@ pub struct Process {
     pub passive: BTreeSet<u16>,
     pub costs: BTreeMap<u16, u16>,
     pub multipoint: BTreeSet<u16>,
+    pub intervals: BTreeMap<u16, (u16, u16)>,
     pub neighbors: BTreeMap<(u16, Ip), Neighbor>,
     db: BTreeMap<Ip, Entry>,
     paths: BTreeMap<Prefix, (u32, Route)>,
@@ -78,6 +79,25 @@ pub struct Process {
     running_area: Option<u32>,
 }
 impl Process {
+    pub fn timers(&self, i: u16) -> (u16, u16) {
+        self.intervals.get(&i).copied().unwrap_or((10, 40))
+    }
+    pub fn set_timers(&mut self, i: u16, hello: u16, dead: u16) {
+        if self.timers(i) == (hello, dead) {
+            return;
+        }
+        if (hello, dead) == (10, 40) {
+            self.intervals.remove(&i);
+        } else {
+            self.intervals.insert(i, (hello, dead));
+        }
+        self.reset_port(i);
+    }
+    fn reset_port(&mut self, port: u16) {
+        self.neighbors.retain(|&(i, _), _| i != port);
+        self.hello.remove(&port);
+        self.dirty = true;
+    }
     pub fn set_multipoint(&mut self, port: u16, enabled: bool) {
         let changed = if enabled {
             self.multipoint.insert(port)
@@ -85,9 +105,7 @@ impl Process {
             self.multipoint.remove(&port)
         };
         if changed {
-            self.neighbors.retain(|&(i, _), _| i != port);
-            self.hello.remove(&port);
-            self.dirty = true;
+            self.reset_port(port);
         }
     }
     pub fn database(&self, now: u64) -> impl Iterator<Item = (Ip, i32, u64)> + '_ {
@@ -178,7 +196,18 @@ impl Process {
         }
         let now = c.now().as_duration().as_secs();
         let key = (i, ip.src);
-        if let Message::Hello { mask, seen } = p.message {
+        if let Message::Hello {
+            mask,
+            hello,
+            dead,
+            seen,
+        } = p.message
+        {
+            let (expected, timeout) = self.timers(i);
+            if hello != expected || dead != u32::from(timeout) {
+                c.log(LogKind::FrameDrop,Some(i),format!("OSPF timer mismatch from {}: Hello {hello} Dead {dead}, expected {expected}/{timeout}",ip.src));
+                return;
+            }
             if Some(mask) != iface.mask {
                 return;
             }
@@ -354,7 +383,8 @@ impl Process {
             let up = !stalled
                 && !self.passive.contains(&i)
                 && ports.contains(&i)
-                && now.saturating_sub(n.seen) < 40
+                && now.saturating_sub(n.seen)
+                    < u64::from(self.intervals.get(&i).map_or(40, |t| t.1))
                 && s.interface(i).is_some_and(|p| p.on_subnet(n.address));
             if !up {
                 self.hello.remove(&i);
@@ -402,6 +432,7 @@ impl Process {
                 continue;
             }
             if self.hello.get(&i).is_none_or(|&due| now >= due) {
+                let (hello, dead) = self.timers(i);
                 self.send(
                     s,
                     c,
@@ -409,6 +440,8 @@ impl Process {
                     None,
                     Message::Hello {
                         mask,
+                        hello,
+                        dead: u32::from(dead),
                         seen: self
                             .neighbors
                             .range((i, Ip::UNSPECIFIED)..=(i, Ip::BROADCAST))
@@ -416,7 +449,7 @@ impl Process {
                             .collect(),
                     },
                 );
-                self.hello.insert(i, now + 10);
+                self.hello.insert(i, now + u64::from(hello));
             }
             let mut messages = Vec::new();
             for (_, n) in self
