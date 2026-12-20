@@ -5,7 +5,7 @@
 1. Test mixed spanning-tree boundaries, add routed port-channels,
    standby member priorities and long LACP timers.
 2. Build on the shared VLAN and routing tests with OSPF area boundaries and inter-area routes,
-   ND redirects, DHCPv6 relay and multi-router SLAAC. Exercise faults and recovery.
+   ND redirects, DHCPv6 relay and multiple SLAAC prefixes. Exercise faults and recovery.
 3. Extend activity authoring to desktop, add revisioned initial states and
    student restrictions, and design an optional independent grader.
 4. Grow the clean-room import corpus and measure heterogeneous SBF projects,
@@ -35,7 +35,7 @@
    fragmentation, PMTU discovery, static ECMP and tracking, dual-stack traces,
    IPv6 SVIs, DAD and periodic advertisements have integration coverage.
    Next priorities are TCP SACK and window scaling, IPv6 application sockets,
-   ND redirects, independent SLAAC prefix lifetimes and DHCPv4 renewal.
+   ND redirects, SLAAC address deprecation and DHCPv4 renewal.
 6. **Performance pass** 📋: release-build profiling, allocator tuning,
    snapshot-on-write for GUI undo.
 

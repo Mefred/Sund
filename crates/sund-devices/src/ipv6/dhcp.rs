@@ -105,7 +105,6 @@ pub struct Client {
     retry: u32,
     attempts: u8,
     pub binding: Option<(Ip, MacAddr, Duration)>,
-    router: Option<(Ip, MacAddr, Prefix, u32)>,
 }
 impl V6 {
     pub fn dhcp_start(&mut self, c: &mut NetCtx) {
@@ -166,11 +165,6 @@ impl V6 {
                         self.begin(c, Kind::Rebind, Some(addr), None);
                     }
                 }
-            }
-            ROUTER_EXPIRE if client.router.is_some_and(|r| r.3 == t.aux) => {
-                client.router = None;
-                self.routes.remove(&Prefix(Ip::UNSPECIFIED, 0));
-                self.restart(c, 0);
             }
             _ => {}
         }
@@ -235,50 +229,12 @@ impl V6 {
                     DeviceTimerId::new(kind, self.lease),
                 );
             }
-            self.probe_candidate(
-                s,
-                c,
-                Candidate {
-                    addr,
-                    router: p.src,
-                    mac: f.src,
-                },
-            );
+            self.probe_candidate(s, c, Candidate { addr });
         }
     }
     pub(super) fn decline(&mut self, c: &mut NetCtx) {
         if let Some((addr, server, _)) = self.client.as_mut().and_then(|cl| cl.binding.take()) {
             self.begin(c, Kind::Decline, Some(addr), Some(server));
-        }
-    }
-    pub(super) fn learn_router(
-        &mut self,
-        s: &mut IpStack,
-        c: &mut NetCtx,
-        router: Ip,
-        mac: MacAddr,
-        network: Prefix,
-        lifetime: u16,
-    ) {
-        let id = self.next_id();
-        self.client.as_mut().unwrap().router = Some((router, mac, network, id));
-        self.install_router(s, c);
-        c.schedule_timer(
-            Duration::from_secs(lifetime.into()),
-            DeviceTimerId::new(ROUTER_EXPIRE, id),
-        );
-        self.restart(c, (u64::from(lifetime) / 2).max(1));
-    }
-    pub(super) fn install_router(&mut self, s: &mut IpStack, c: &mut NetCtx) {
-        self.routes.remove(&Prefix(Ip::UNSPECIFIED, 0));
-        if let Some((router, mac, prefix, _)) = self.client.as_ref().and_then(|cl| cl.router)
-            && self
-                .addresses
-                .get(&0)
-                .is_some_and(|a| a.network() == prefix)
-        {
-            self.routes.insert(Prefix(Ip::UNSPECIFIED, 0), router);
-            self.learn(s, c, (0, router), mac);
         }
     }
 }

@@ -428,8 +428,8 @@ pub fn execute(
                                     i,
                                     last.parse::<u16>()
                                         .ok()
-                                        .filter(|n| (1..=9000).contains(n))
-                                        .ok_or("Expected lifetime 1-9000")?,
+                                        .filter(|n| *n <= 9000)
+                                        .ok_or("Expected lifetime 0-9000")?,
                                 );
                             }
                             RESET => {

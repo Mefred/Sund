@@ -559,6 +559,9 @@ fn periodic_advertisements_reach_a_host_after_solicitations_stop() {
         cmd(&mut s, "R0", line);
     }
     advance(&mut s, 40);
+    assert!(!cmd(&mut s, "PC0", "show ipv6 route").contains("S ::/0"));
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:1::1").contains("Received = 4"));
+    advance(&mut s, 150);
     assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("No IPv6 entries"));
 }
 
@@ -617,4 +620,97 @@ fn traceroute_distinguishes_missing_route_and_missing_neighbor() {
     }
     let out = cmd(&mut s, "PC0", "tracert 2001:db8:2::99");
     assert!(out.contains("Unreachable code 0"), "{out}");
+}
+
+#[test]
+fn zero_router_lifetime_withdraws_only_the_sender_and_retains_slaac() {
+    let mut doc = lab().doc;
+    let mut backup = doc.nodes[2].clone();
+    backup.name = "Backup".into();
+    backup.config = [
+        "ipv6 unicast-routing",
+        "interface Gi0/0",
+        "ipv6 address 2001:db8:1::2/64",
+        "no shutdown",
+        "exit",
+    ]
+    .map(String::from)
+    .to_vec();
+    doc.nodes.push(backup);
+    let mut link = doc.links[0].clone();
+    link.a.node = "Backup".into();
+    link.a.port = "Gi0/0".into();
+    link.b.port = "Fa0/3".into();
+    doc.links.push(link);
+    let mut s = Studio::open("backup.sbf", &doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    enable(&mut s);
+    cmd(&mut s, "PC0", "ipconfig /auto6");
+    let gateway = |s: &Studio| {
+        s.net
+            .device_as::<sund_devices::Pc>(sund_core::NodeId(0))
+            .unwrap()
+            .stack
+            .v6
+            .as_ref()
+            .unwrap()
+            .routes
+            .values()
+            .next()
+            .copied()
+    };
+    let first = gateway(&s).unwrap();
+    for (name, id) in [("R0", 2), ("Backup", 5)] {
+        let mac = s
+            .net
+            .device_as::<sund_devices::Router>(sund_core::NodeId(id))
+            .unwrap()
+            .stack
+            .interface(0)
+            .unwrap()
+            .mac;
+        if sund_devices::ipv6::link_local(mac) == first {
+            // Replay from the same state with a silent link loss instead of an RA.
+            let mut cut = s.net.fork();
+            cut.disconnect(sund_core::NodeId(id), 0).unwrap();
+            assert!(cut.run_bounded(std::time::Duration::from_secs(61), 10000));
+            let _ = sund_devices::ipv6::ping(
+                &mut cut,
+                sund_core::NodeId(0),
+                "2001:db8:2::10".parse().unwrap(),
+                1,
+            )
+            .unwrap();
+            assert!(cut.run_bounded(std::time::Duration::from_secs(10), 10000));
+            let pc = cut
+                .device_as::<sund_devices::Pc>(sund_core::NodeId(0))
+                .unwrap();
+            let replacement = pc
+                .stack
+                .v6
+                .as_ref()
+                .unwrap()
+                .routes
+                .values()
+                .next()
+                .unwrap();
+            assert_ne!(*replacement, first);
+            if name == "Backup" {
+                cmd(&mut s, name, "enable");
+            }
+            for line in [
+                "conf t",
+                "int gi0/0",
+                "ipv6 nd ra lifetime 0",
+                "ipv6 nd ra interval 5",
+                "end",
+            ] {
+                cmd(&mut s, name, line);
+            }
+        }
+    }
+    advance(&mut s, 7);
+    assert_ne!(gateway(&s).unwrap(), first);
+    assert!(cmd(&mut s, "PC0", "ping 2001:db8:1::2").contains("Received = 4"));
 }

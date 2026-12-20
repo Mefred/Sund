@@ -1,5 +1,6 @@
 //! IPv6 forwarding, static routes, ICMPv6 and Ethernet neighbor resolution.
 pub mod dhcp;
+mod routers;
 use crate::IpStack;
 use std::{collections::BTreeMap, net::Ipv6Addr as Ip, time::Duration};
 use sund_packet::{
@@ -45,8 +46,6 @@ struct Pending {
 #[derive(Clone, Debug)]
 struct Candidate {
     addr: Ip,
-    router: Ip,
-    mac: MacAddr,
 }
 #[derive(Clone, Debug, Default)]
 pub struct V6 {
@@ -55,6 +54,7 @@ pub struct V6 {
     pub pool: Option<dhcp::Pool>,
     tentative: Option<Candidate>,
     duplicate: Option<Ip>,
+    routers: BTreeMap<Ip, routers::Advertisement>,
     discovery: u32,
     lease: u32,
     attempts: u8,
@@ -358,6 +358,10 @@ impl V6 {
         };
         if attempt >= 3 || !s.operational(i) || !self.active().any(|(j, _)| i == j) {
             self.neighbors.remove(&key);
+            if self.auto && i == 0 && self.routers.remove(&target).is_some() {
+                self.install_router(s, c);
+                self.restart(c, 0);
+            }
             return;
         }
         let mut body = vec![0; 4];
@@ -640,7 +644,8 @@ impl IpStack {
                 }
             }
             NUD => v.nud_timer(s, c, t.aux),
-            dhcp::RETRY..=dhcp::ROUTER_EXPIRE => v.dhcp_timer(s, c, t),
+            dhcp::ROUTER_EXPIRE if v.auto => v.expire_router(s, c, t.aux),
+            dhcp::RETRY..=dhcp::REBIND => v.dhcp_timer(s, c, t),
             DAD if v.auto && v.lease == t.aux => {
                 if let Some(candidate) = v.tentative.take() {
                     if s.operational(0) && c.link_on_port(0).is_some() {
@@ -826,12 +831,11 @@ impl V6 {
             );
             return;
         }
-        self.routes.insert(Prefix(Ip::UNSPECIFIED, 0), a.router);
-        self.learn(s, c, (0, a.router), a.mac);
+        self.install_router(s, c);
         c.log(
             LogKind::Info,
             Some(0),
-            format!("SLAAC assigned {}/64 via {}", a.addr, a.router),
+            format!("SLAAC assigned {}/64", a.addr),
         );
     }
     // Consume DAD probes and all-nodes advertisements before normal NDP
@@ -915,6 +919,7 @@ impl V6 {
     }
     pub fn autoconfigure(&mut self, c: &mut NetCtx) {
         self.client = None;
+        self.routers.clear();
         self.lease = self.next_id();
         self.set(0, None);
         self.routes.clear();
@@ -1054,12 +1059,17 @@ impl V6 {
                 || prefix.is_unspecified()
                 || preferred > valid
                 || preferred == 0
-                || router == 0
             {
                 return;
             }
+            self.learn_router(s, c, p.src, f.src, Prefix(prefix, 64).network(), router);
+            let refresh = if router == 0 {
+                preferred
+            } else {
+                preferred.min(router.into())
+            };
+            self.restart(c, (u64::from(refresh) / 2).max(1));
             if self.client.is_some() {
-                self.learn_router(s, c, p.src, f.src, Prefix(prefix, 64).network(), router);
                 return;
             }
             let addr = Ip::from(u128::from(Prefix(prefix, 64).network().0) | eui64(mac));
@@ -1068,18 +1078,13 @@ impl V6 {
             {
                 return;
             }
-            let a = Candidate {
-                addr,
-                router: p.src,
-                mac: f.src,
-            };
-            let lifetime = u64::from(valid.min(router.into()));
+            let a = Candidate { addr };
+            let lifetime = u64::from(valid);
             self.lease = self.next_id();
             c.schedule_timer(
                 Duration::from_secs(lifetime),
                 DeviceTimerId::new(EXPIRE, self.lease),
             );
-            self.restart(c, (lifetime.min(preferred.into()) / 2).max(1));
             self.probe_candidate(s, c, a);
         }
     }

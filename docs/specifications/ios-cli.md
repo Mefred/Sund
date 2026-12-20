@@ -215,7 +215,8 @@ and global `ipv6 route NETWORK/LEN NEXT_HOP`. Use the corresponding
 subinterface configure dot1Q encapsulation first. Use `ipv6 mtu 1280`,
 `ipv6 nd ra lifetime 180`, `ipv6 nd ra interval 30` and
 `ipv6 nd ra suppress all` to exercise MTU and discovery behavior.
-The corresponding `no` commands omit numeric values.
+The corresponding `no` commands omit numeric values. A lifetime of zero withdraws
+the default router while keeping the advertised prefix available.
 PCs accept `ipconfig /ipv6 ADDRESS/LEN`, `ipconfig /gw6 ADDRESS` and
 `ipconfig /auto6`. Both support `ping ADDRESS`, `show ipv6 interface brief`,
 `show ipv6 route` and `show ipv6 neighbors`.

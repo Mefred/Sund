@@ -301,8 +301,11 @@ An unchanged lease refresh skips the probe. Packet loss can hide conflicts. The 
 a configurable router lifetime (default 180 seconds), a 180-second valid
 lifetime and a 120-second preferred lifetime. Periodic multicast is opt-in
 at fixed intervals of 4–1800 seconds. Suppression blocks both solicited
-and periodic advertisements. SLAAC uses the shorter of router and prefix
-lifetimes. This subset expects a single advertised /64 and a single router.
+and periodic advertisements. The host tracks up to 32 default routers for a
+single advertised /64. Router withdrawal, expiry or unicast probe failure
+selects a remaining eligible router without clearing the host address.
+A zero router lifetime removes only the sender. Prefix validity and
+DHCPv6 leases expire independently of the selected default route.
 Redirects, arbitrary ND options, IPv6 extension headers and fragmentation,
 DHCPv6 relay and dynamic IPv6 routing remain open.
 
