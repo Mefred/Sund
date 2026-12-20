@@ -561,3 +561,43 @@ fn periodic_advertisements_reach_a_host_after_solicitations_stop() {
     advance(&mut s, 40);
     assert!(cmd(&mut s, "PC0", "show ipv6 interface brief").contains("No IPv6 entries"));
 }
+
+#[test]
+fn scoped_link_local_echo_and_dad_conflict() {
+    let mut s = lab();
+    let mac = s
+        .net
+        .device_as::<sund_devices::Router>(sund_core::NodeId(2))
+        .unwrap()
+        .stack
+        .interface(0)
+        .unwrap()
+        .mac;
+    let gateway = sund_devices::ipv6::link_local(mac);
+    assert!(cmd(&mut s, "PC0", &format!("ping {gateway}")).contains("Received = 4"));
+    let mac = s
+        .net
+        .device_as::<sund_devices::Pc>(sund_core::NodeId(0))
+        .unwrap()
+        .stack
+        .interface(0)
+        .unwrap()
+        .mac;
+    let candidate = sund_devices::ipv6::link_local(mac);
+    let mut doc = s.doc.clone();
+    doc.nodes[0].config.clear();
+    let mut s = Studio::open("ll.sbf", &doc.to_sbf().unwrap()).unwrap().0;
+    enable(&mut s);
+    for line in [
+        "conf t",
+        "int gi0/0",
+        &format!("ipv6 address {candidate}/64"),
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    advance(&mut s, 2);
+    let result = cmd(&mut s, "PC0", "ipconfig /auto6");
+    assert!(result.contains("duplicate link-local"), "{result}");
+    assert!(!cmd(&mut s, "PC0", "show ipv6 route").contains("S ::/0"));
+}

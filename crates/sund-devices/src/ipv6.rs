@@ -97,7 +97,7 @@ impl V6 {
             "preferred"
         }
     }
-    fn active(&self) -> impl Iterator<Item = (u16, Prefix)> + '_ {
+    pub fn active(&self) -> impl Iterator<Item = (u16, Prefix)> + '_ {
         self.all().filter(|(i, a)| {
             self.state(*i, a.0) == "preferred"
                 && !self
@@ -229,12 +229,14 @@ impl V6 {
         lines
     }
     pub fn connected(&self, s: &IpStack, ip: Ip) -> Option<u16> {
-        if self.auto
-            && ip.is_unicast_link_local()
-            && s.operational(0)
-            && self.addresses.contains_key(&0)
-        {
-            return Some(0);
+        if ip.is_unicast_link_local() {
+            // An unscoped link-local destination is ambiguous on a multihomed router.
+            let mut ports = self
+                .active()
+                .filter(|(i, _)| s.operational(*i))
+                .map(|(i, _)| i);
+            let port = ports.next()?;
+            return ports.all(|i| i == port).then_some(port);
         }
         self.active()
             .filter(|(p, a)| s.operational(*p) && a.contains(ip))
@@ -243,6 +245,9 @@ impl V6 {
     }
     pub fn lookup(&self, s: &IpStack, dst: Ip) -> Option<Key> {
         let direct = self.connected(s, dst);
+        if dst.is_unicast_link_local() {
+            return direct.map(|i| (i, dst));
+        }
         let best = self
             .routes
             .iter()
@@ -319,7 +324,11 @@ impl V6 {
             );
             return;
         }
-        let source = self.source_for(port, key.1).0;
+        let source = if target.is_unicast_link_local() {
+            link_local(s.interface(port).unwrap().mac)
+        } else {
+            self.source_for(port, target).0
+        };
         let q = self.pending.get_mut(&key).unwrap();
         q.attempt += 1;
         let mut body = vec![0; 4];
@@ -469,7 +478,7 @@ impl V6 {
                 && p.data[24] == 2
                 && p.data[4] & 64 != 0
                 && target == p.src
-                && self.active().any(|(j, a)| j == i && a.0 == p.dst)
+                && (p.dst == link_local(mac) || self.active().any(|(j, a)| j == i && a.0 == p.dst))
                 && f.dst == mac
                 && (self.pending.contains_key(&(i, target)) || self.nud.contains_key(&(i, target)))
             {
@@ -520,6 +529,13 @@ impl V6 {
                 return;
             }
             match p.data[0] {
+                128 if p.src.is_unicast_link_local() => Self::emit(
+                    s,
+                    c,
+                    i,
+                    f.src,
+                    Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..]),
+                ),
                 128 => self.send(s, c, Packet::icmp(p.dst, p.src, 64, 129, &p.data[4..])),
                 129 => {
                     let id = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
@@ -573,7 +589,11 @@ impl V6 {
             return Err("Exceeds outgoing IPv6 MTU");
         }
         self.reply = None;
-        let src = self.source_for(i, dst).0;
+        let src = if dst.is_unicast_link_local() {
+            link_local(s.interface(i).unwrap().mac)
+        } else {
+            self.source_for(i, dst).0
+        };
         let id = self.next_id();
         self.result = None;
         self.probe = Some((id, src, dst));
@@ -768,7 +788,7 @@ fn eui64(mac: MacAddr) -> u128 {
     let [a, b, c, d, e, f] = mac.0;
     u64::from_be_bytes([a ^ 2, b, c, 255, 254, d, e, f]).into()
 }
-fn link_local(mac: MacAddr) -> Ip {
+pub fn link_local(mac: MacAddr) -> Ip {
     Ip::from((0xfe80u128 << 112) | eui64(mac))
 }
 impl V6 {
@@ -780,6 +800,13 @@ impl V6 {
         }
     }
     pub fn dad_status(&self) -> Option<String> {
+        if let Some((i, addr)) = self
+            .conflicts
+            .iter()
+            .find(|(_, a)| a.is_unicast_link_local())
+        {
+            return Some(format!("Interface {i} duplicate link-local address {addr}"));
+        }
         if let Some(a) = &self.tentative {
             return Some(format!("{} tentative {}/64", self.source(), a.addr));
         }

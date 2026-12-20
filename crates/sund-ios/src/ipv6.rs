@@ -507,7 +507,7 @@ pub fn execute(
                         let via = last
                             .parse::<Ip>()
                             .ok()
-                            .filter(|a| valid(*a) && !a.is_unicast_link_local())
+                            .filter(|a| valid(*a) && (id == GATEWAY || !a.is_unicast_link_local()))
                             .ok_or("Expected global unicast next hop")?;
                         if id == DELETE {
                             if v.routes.get(&dst) != Some(&via) {
@@ -534,11 +534,12 @@ pub fn execute(
                             let name = &s.interface(i).unwrap().name;
                             if id == BRIEF {
                                 lines.push(format!(
-                                    "{name} {} {a} {}",
+                                    "{name} {} {a} {} link-local {}",
                                     if s.operational(i) { "up" } else { "down" },
-                                    v.state(i, a.0)
+                                    v.state(i, a.0),
+                                    sund_devices::ipv6::link_local(s.interface(i).unwrap().mac)
                                 ));
-                            } else if s.operational(i) && v.state(i, a.0) == "preferred" {
+                            } else if s.operational(i) && v.active().any(|item| item == (i, a)) {
                                 lines.push(format!("C {} via {name}", a.network()));
                             }
                         }
