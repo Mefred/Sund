@@ -14,6 +14,7 @@ use sund_sim::{LogKind, NetCtx, device::DeviceTimerId};
 
 pub(crate) const TIMER: u16 = 22;
 mod options;
+mod recovery;
 mod v6;
 const SHIFT: u8 = 2;
 const RX: usize = 131072;
@@ -62,6 +63,9 @@ pub struct Status {
     pub state: State,
     pub peer_window_scale: Option<u8>,
     pub sack_permitted: bool,
+    pub timestamps: bool,
+    pub duplicate_sacks: u64,
+    pub sack_recovery: bool,
     pub selectively_acked: usize,
     pub congestion_window: usize,
     pub peer_window: usize,
@@ -91,6 +95,12 @@ struct Connection {
     reorder: BTreeMap<u32, Vec<u8>>,
     scale: Option<u8>,
     sack: bool,
+    clock: Duration,
+    ts: Option<(u32, Duration)>,
+    duplicate: Option<(u32, u32)>,
+    dsacks: u64,
+    recovery: Option<recovery::Recovery>,
+    timeout_point: Option<u32>,
     recent: u32,
     scoreboard: Vec<(u32, u32)>,
     una: u32,
@@ -123,6 +133,12 @@ impl Connection {
             reorder: BTreeMap::new(),
             scale: None,
             sack: false,
+            clock: Duration::ZERO,
+            ts: None,
+            duplicate: None,
+            dsacks: 0,
+            recovery: None,
+            timeout_point: None,
             recent: 0,
             scoreboard: vec![],
             una: iss,
@@ -176,6 +192,7 @@ impl Connection {
         s
     }
     fn syn(&mut self, now: Duration) -> Segment {
+        self.clock = now;
         if self.flight() == 0 {
             self.sample = Some(now)
         }
@@ -193,6 +210,7 @@ impl Connection {
     fn peer_syn(&mut self, p: &Segment) {
         self.expected = p.seq.wrapping_add(1);
         self.window = p.window as usize;
+        self.ts = options::timestamp(p).map(|(v, _)| (v, self.clock));
         let mut options = &p.options[..];
         while let Some(&kind) = options.first() {
             if kind == 0 {
@@ -223,19 +241,31 @@ impl Connection {
             }
             options = &options[len as usize..];
         }
+        self.mss = self.payload_limit(self.mss);
+        self.cwnd = 2 * self.mss;
+    }
+    fn payload_limit(&self, mtu_mss: usize) -> usize {
+        mtu_mss
+            .saturating_sub(if self.ts.is_some() { 12 } else { 0 })
+            .max(1)
+    }
+    fn ack(&mut self) -> Segment {
+        let a = self.segment(ACK, self.next);
+        self.duplicate = None;
+        a
     }
     fn data(&self, offset: usize, len: usize) -> Segment {
         let mut s = self.segment(ACK | PSH, self.una.wrapping_add(offset as u32));
-        // Standalone ACKs carry the SACK blocks. Keep full-sized data inside MSS.
-        if s.header_len() - 20 + len > self.mss {
-            s.options.clear();
-        }
         s.payload
             .extend(self.tx.range(offset..offset + len).copied());
         s
     }
     fn flush(&mut self, now: Duration, out: &mut Vec<Segment>) {
+        self.clock = now;
         if !matches!(self.state, Established | CloseWait) {
+            return;
+        }
+        if self.recovery.is_some() {
             return;
         }
         let limit = self.tx.len().min(self.window).min(self.cwnd);
@@ -266,6 +296,7 @@ impl Connection {
         self.deadline = Some(now + WAIT);
     }
     fn retry(&mut self, now: Duration, out: &mut Vec<Segment>) {
+        self.clock = now;
         if matches!(self.state, TimeWait | FinWait2) || self.backoff >= 7 {
             self.close();
             return;
@@ -286,6 +317,8 @@ impl Connection {
                 }
                 self.threshold = (self.flight() / 2).max(self.mss * 2);
                 self.scoreboard.clear();
+                self.recovery = None;
+                self.timeout_point = Some(self.next);
                 self.cwnd = self.mss;
                 self.duplicates = 0;
                 self.data(0, self.flight().min(self.mss))
@@ -341,6 +374,7 @@ impl Connection {
         }
     }
     fn input(&mut self, mut p: Segment, now: Duration, out: &mut Vec<Segment>) {
+        self.clock = now;
         if p.is_rst() {
             if (self.state == SynSent && p.is_ack() && p.ack == self.next)
                 || (self.state != SynSent && p.seq == self.expected)
@@ -364,8 +398,19 @@ impl Connection {
             self.measure(now);
             self.backoff = 0;
             self.deadline = None;
-            out.push(self.segment(ACK, self.next));
+            out.push(self.ack());
             return;
+        }
+        if let Some((recent, then)) = self.ts {
+            let Some((v, _)) = options::timestamp(&p) else {
+                return;
+            };
+            if (v.wrapping_sub(recent) as i32) < 0
+                && now.saturating_sub(then) < Duration::from_secs(24 * 86400)
+            {
+                out.push(self.ack());
+                return;
+            }
         }
         if self.state == SynReceived {
             if p.is_syn() && !p.is_ack() && p.seq.wrapping_add(1) == self.expected {
@@ -384,19 +429,24 @@ impl Connection {
             self.backoff = 0;
             self.deadline = None;
             if p.is_syn() {
-                out.push(self.segment(ACK, self.next));
+                out.push(self.ack());
                 return;
             }
         }
         if self.state == TimeWait {
             if p.is_fin() {
                 self.time_wait(now);
-                out.push(self.segment(ACK, self.next));
+                out.push(self.ack());
             }
             return;
         }
         // A retransmission may straddle RCV.NXT after resegmentation.
         let old = self.expected.wrapping_sub(p.seq) as usize;
+        if self.sack && !p.payload.is_empty() && !p.is_syn() && p.is_ack() {
+            if old > 0 && old < 1 << 31 {
+                self.duplicate = Some((p.seq, p.seq.wrapping_add(old.min(p.payload.len()) as u32)));
+            }
+        }
         if old > 0
             && (old < p.payload.len() || (old == p.payload.len() && p.is_fin()))
             && !p.is_syn()
@@ -406,7 +456,7 @@ impl Connection {
         }
         let ahead = p.seq.wrapping_sub(self.expected) as usize;
         if p.is_syn() || ahead > 0 && ahead >= RX - self.rx.len() {
-            out.push(self.segment(ACK, self.next));
+            out.push(self.ack());
             return;
         }
         if !p.is_ack() {
@@ -416,12 +466,28 @@ impl Connection {
         if acknowledged > self.flight() {
             return;
         }
+        if ahead == 0 && self.ts.is_some() {
+            let (value, echo) = options::timestamp(&p).unwrap();
+            self.ts = Some((value, now));
+            if acknowledged > 0 {
+                let elapsed = (now.as_millis() as u32).wrapping_sub(echo);
+                if elapsed < 1 << 31 {
+                    self.sample = now.checked_sub(Duration::from_millis(elapsed.into()));
+                }
+            }
+        }
         let old_window = self.window;
         self.window = (p.window as usize) << self.scale.unwrap_or(0);
-        self.update_sacks(&p, acknowledged);
+        let fresh = self.update_sacks(&p, acknowledged);
         if acknowledged != 0 {
-            let recovering = self.duplicates >= 3;
+            let recovering = !self.sack && self.duplicates >= 3;
             self.una = p.ack;
+            if self
+                .timeout_point
+                .is_some_and(|v| self.una.wrapping_sub(v) < 1 << 31)
+            {
+                self.timeout_point = None;
+            }
             self.measure(now);
             self.backoff = 0;
             self.duplicates = 0;
@@ -441,9 +507,8 @@ impl Connection {
                 }
                 _ => {
                     self.tx.drain(..acknowledged);
-                    if recovering && !self.scoreboard.is_empty() {
-                        self.duplicates = 3;
-                        self.resend_hole(now, out);
+                    if self.recovery.is_some() {
+                        self.advance_recovery(acknowledged);
                     } else if recovering {
                         // Deflate on the first advancing ACK (classic Reno).
                         self.cwnd = self.threshold;
@@ -458,7 +523,8 @@ impl Connection {
                     }
                 }
             }
-        } else if p.payload.is_empty()
+        } else if !self.sack
+            && p.payload.is_empty()
             && !p.is_fin()
             && self.flight() != 0
             && !self.tx.is_empty()
@@ -473,6 +539,9 @@ impl Connection {
                 self.cwnd = (self.cwnd + self.mss).min(TX);
             }
         }
+        if self.sack && !self.tx.is_empty() {
+            self.recover(fresh, now, out);
+        }
         let fin = p.is_fin();
         if !p.payload.is_empty() || fin {
             let room = RX - self.rx.len();
@@ -480,6 +549,21 @@ impl Connection {
                 if fin && ahead + p.payload.len() < room {
                     self.pending_fin
                         .get_or_insert(p.seq.wrapping_add(p.payload.len() as u32));
+                }
+                if self.sack && self.duplicate.is_none() {
+                    for (&seq, bytes) in &self.reorder {
+                        let start = seq.wrapping_sub(self.expected) as usize;
+                        let l = start.max(ahead);
+                        let r = (start + bytes.len()).min(ahead + p.payload.len());
+                        if l < r {
+                            self.recent = seq;
+                            self.duplicate = Some((
+                                self.expected.wrapping_add(l as u32),
+                                self.expected.wrapping_add(r as u32),
+                            ));
+                            break;
+                        }
+                    }
                 }
                 if ahead == 0 {
                     self.receive_contiguous(p.payload, now);
@@ -494,7 +578,7 @@ impl Connection {
                     self.reorder.insert(p.seq, p.payload);
                 }
             }
-            out.push(self.segment(ACK, self.next));
+            out.push(self.ack());
         }
         self.flush(now, out);
     }
@@ -688,6 +772,9 @@ impl IpStack {
             state: x.state,
             peer_window_scale: x.scale,
             sack_permitted: x.sack,
+            timestamps: x.ts.is_some(),
+            duplicate_sacks: x.dsacks,
+            sack_recovery: x.recovery.is_some(),
             selectively_acked: x.scoreboard.iter().map(|&(l, r)| (r - l) as usize).sum(),
             congestion_window: x.cwnd,
             peer_window: x.window,
@@ -730,6 +817,7 @@ impl IpStack {
         let x = self.tcp.as_mut()?.streams.get_mut(&key)?;
         let bytes: Vec<_> = x.rx.drain(..count.min(x.rx.len())).collect();
         if !bytes.is_empty() {
+            x.clock = c.now().as_duration();
             let ack = x.segment(ACK, x.next);
             self.emit_tcp(c, key, vec![ack]);
         }
@@ -781,13 +869,15 @@ impl IpStack {
         let mut sends = vec![];
         let Some(t) = &mut self.tcp else { return sends };
         for (&key, x) in &mut t.streams {
-            if key.peer.ip() != dst || x.mss <= mss {
+            if key.peer.ip() != dst || x.mss <= x.payload_limit(mss) {
                 continue;
             }
-            x.mss = mss;
+            x.mss = x.payload_limit(mss);
             if x.flight() > 0 && !x.tx.is_empty() {
                 // Re-segment unacknowledged bytes starting at SND.UNA.
                 x.scoreboard.clear();
+                x.recovery = None;
+                x.timeout_point = None;
                 x.duplicates = 0;
                 x.next = x.una;
                 x.cwnd = 2 * x.mss;
@@ -858,7 +948,7 @@ impl IpStack {
         let t = self.tcp.get_or_insert_with(Default::default);
         let mut out = vec![];
         if let Some(x) = t.streams.get_mut(&key) {
-            x.mss = x.mss.min(mss);
+            x.mss = x.mss.min(x.payload_limit(mss));
             x.input(seg, now, &mut out);
             if x.state == Closed {
                 t.streams.remove(&key);
@@ -882,6 +972,7 @@ impl IpStack {
                     return out;
                 }
                 let mut x = Connection::new(key, t.iss(), mss);
+                x.clock = now;
                 x.peer_syn(&seg);
                 x.listener = Some(addr);
                 x.state = SynReceived;

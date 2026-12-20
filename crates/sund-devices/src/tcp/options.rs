@@ -1,6 +1,31 @@
 //! Negotiation, receive-side SACK generation and bounded sender scoreboard.
 use super::*;
 
+pub(super) fn timestamp(p: &Segment) -> Option<(u32, u32)> {
+    let mut b = p.options.as_slice();
+    while let Some(&kind) = b.first() {
+        match kind {
+            0 => break,
+            1 => {
+                b = &b[1..];
+                continue;
+            }
+            _ => {}
+        }
+        let n = *b.get(1)? as usize;
+        if n < 2 || n > b.len() {
+            break;
+        }
+        if kind == 8 && n == 10 {
+            return Some((
+                u32::from_be_bytes(b[2..6].try_into().ok()?),
+                u32::from_be_bytes(b[6..10].try_into().ok()?),
+            ));
+        }
+        b = &b[n..];
+    }
+    None
+}
 impl Connection {
     pub(super) fn options(&self, seg: &mut Segment) {
         let syn = seg.is_syn();
@@ -11,14 +36,26 @@ impl Connection {
         };
         seg.window = ((RX - self.rx.len()) >> shift).min(u16::MAX as usize) as u16;
         if syn {
-            seg.options = vec![2, 4, (self.mss >> 8) as u8, self.mss as u8];
+            let advertised = self.mss + if self.ts.is_some() { 12 } else { 0 };
+            seg.options = vec![2, 4, (advertised >> 8) as u8, advertised as u8];
             if self.state == SynSent || self.sack {
                 seg.options.extend([4, 2]);
             }
             if self.state == SynSent || self.scale.is_some() {
                 seg.options.extend([3, 3, SHIFT]);
             }
-        } else if self.sack && seg.is_ack() && !self.reorder.is_empty() {
+        }
+        if self.state == SynSent || self.ts.is_some() {
+            seg.options.extend([8, 10]);
+            seg.options
+                .extend((self.clock.as_millis() as u32).to_be_bytes());
+            seg.options.extend(self.ts.map_or(0, |x| x.0).to_be_bytes());
+        }
+        if !syn
+            && self.sack
+            && seg.flags == ACK
+            && (self.duplicate.is_some() || !self.reorder.is_empty())
+        {
             let mut ranges: Vec<_> = self
                 .reorder
                 .iter()
@@ -34,7 +71,15 @@ impl Connection {
                 ranges.swap(0, i)
             }
             // Leave room for the TCP option even on a minimum-MTU IPv4 path.
-            ranges.truncate(4.min(self.mss.saturating_sub(4) / 8));
+            if let Some((l, r)) = self.duplicate {
+                ranges.insert(
+                    0,
+                    (l.wrapping_sub(self.expected), r.wrapping_sub(self.expected)),
+                );
+            }
+            ranges.truncate(
+                (if self.ts.is_some() { 3 } else { 4 }).min(self.mss.saturating_sub(4) / 8),
+            );
             if ranges.is_empty() {
                 return;
             }
@@ -47,14 +92,14 @@ impl Connection {
             }
         }
     }
-    pub(super) fn update_sacks(&mut self, p: &Segment, acked: usize) {
+    pub(super) fn update_sacks(&mut self, p: &Segment, acked: usize) -> bool {
         if !self.sack {
-            return;
+            return false;
         }
         let base = acked as u32;
         let end = self.flight() as u32;
         if self.scoreboard.is_empty() && p.options.is_empty() {
-            return;
+            return false;
         }
         self.scoreboard.retain_mut(|(l, r)| {
             if *r <= base {
@@ -64,6 +109,7 @@ impl Connection {
             *r -= base;
             true
         });
+        let before = self.sacked();
         let mut opts = p.options.as_slice();
         while let Some(&kind) = opts.first() {
             if kind == 0 {
@@ -79,11 +125,26 @@ impl Connection {
                 break;
             }
             if kind == 5 && (n - 2).is_multiple_of(8) {
-                for pair in opts[2..n].as_chunks::<8>().0 {
+                let pairs = opts[2..n].as_chunks::<8>().0;
+                for (index, pair) in pairs.iter().enumerate() {
                     let l =
                         u32::from_be_bytes(pair[..4].try_into().unwrap()).wrapping_sub(self.una);
                     let r =
                         u32::from_be_bytes(pair[4..].try_into().unwrap()).wrapping_sub(self.una);
+                    if index == 0
+                        && (1..=RX as u32).contains(&r.wrapping_sub(l))
+                        && (base.wrapping_sub(r) < 1 << 31
+                            || pairs.get(1).is_some_and(|b| {
+                                let start = u32::from_be_bytes(b[..4].try_into().unwrap())
+                                    .wrapping_sub(self.una);
+                                let stop = u32::from_be_bytes(b[4..].try_into().unwrap())
+                                    .wrapping_sub(self.una);
+                                base < start && start <= l && l < r && r <= stop && stop <= end
+                            }))
+                    {
+                        self.dsacks += 1;
+                        continue;
+                    }
                     if base < l && l < r && r <= end {
                         self.scoreboard.push((l - base, r - base));
                     }
@@ -94,6 +155,10 @@ impl Connection {
         self.scoreboard.sort_unstable();
         merge(&mut self.scoreboard);
         self.scoreboard.truncate(128);
+        self.sacked() > before
+    }
+    fn sacked(&self) -> u32 {
+        self.scoreboard.iter().map(|(l, r)| r - l).sum()
     }
     pub(super) fn resend_hole(&mut self, now: Duration, out: &mut Vec<Segment>) {
         let limit = self
@@ -158,7 +223,7 @@ mod tests {
         }
         assert_eq!(sender.scoreboard, [(100, 200), (300, 600)]);
         for index in [0, 2] {
-            let packet = repair.pop().unwrap();
+            let packet = repair.remove(0);
             assert_eq!(packet.seq, sent[index].seq);
             let mut replies = vec![];
             receiver.input(packet, Duration::ZERO, &mut replies);
@@ -183,5 +248,66 @@ mod tests {
         legacy.peer_syn(&Segment::new(1, 2, SYN, 3, 0));
         assert_eq!(legacy.syn(Duration::ZERO).options.len(), 4);
         assert_eq!(legacy.segment(ACK, 1).window, 65535);
+    }
+
+    #[test]
+    fn timestamps_echo_wrap_paws_and_idle_expiration() {
+        let mut a = endpoint();
+        let mut b = endpoint();
+        let start = Duration::from_millis(u32::MAX as u64 - 2);
+        let syn = a.syn(start);
+        b.state = SynReceived;
+        b.clock = start;
+        b.peer_syn(&syn);
+        let reply = b.syn(start + Duration::from_millis(1));
+        assert_eq!(timestamp(&reply), Some((u32::MAX - 1, u32::MAX - 2)));
+        let mut out = vec![];
+        a.input(reply, start + Duration::from_millis(2), &mut out);
+        b.input(
+            out.pop().unwrap(),
+            start + Duration::from_millis(3),
+            &mut out,
+        );
+        a.tx.extend([42; 88]);
+        let now = start + Duration::from_millis(5);
+        a.flush(now, &mut out);
+        let data = out.pop().unwrap();
+        assert_eq!(data.header_len() + data.payload.len(), 120);
+        assert_eq!(timestamp(&data).unwrap().0, 2);
+        let mut stale = data.clone();
+        stale.options[2..6].copy_from_slice(&(u32::MAX - 5).to_be_bytes());
+        b.input(stale.clone(), now, &mut out);
+        assert!(b.rx.is_empty());
+        let mut missing = data.clone();
+        missing.options.clear();
+        b.input(missing, now, &mut out);
+        assert!(b.rx.is_empty());
+        b.input(data, now, &mut out);
+        assert_eq!(timestamp(&out.pop().unwrap()).unwrap().1, 2);
+        stale.seq = b.expected;
+        b.input(stale, now + Duration::from_secs(25 * 86400), &mut out);
+        assert_eq!(b.rx.len(), 176);
+    }
+    #[test]
+    fn duplicate_ranges_above_and_below_ack_are_reported_once() {
+        let mut a = endpoint();
+        let mut b = endpoint();
+        for x in [&mut a, &mut b] {
+            x.sack = true;
+            x.state = Established;
+            x.expected = x.una;
+        }
+        a.tx.extend([1; 200]);
+        let mut sent = vec![];
+        a.flush(Duration::ZERO, &mut sent);
+        for (index, count) in [(1, 0), (1, 1), (0, 1), (1, 2)] {
+            let mut out = vec![];
+            b.input(sent[index].clone(), Duration::ZERO, &mut out);
+            a.input(out.pop().unwrap(), Duration::ZERO, &mut out);
+            assert_eq!(a.dsacks, count);
+            assert!(b.duplicate.is_none());
+        }
+        assert_eq!(b.rx.len(), 200);
+        assert!(a.scoreboard.is_empty());
     }
 }
