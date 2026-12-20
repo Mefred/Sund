@@ -72,6 +72,7 @@ pub fn build_tables() -> ModeTables {
         "Set terminal length (accepted, no paging)",
         TERMINAL_LENGTH,
     );
+    crate::diagnostics::register(&mut user, false);
     add_switch_show(&mut user);
     add_router_show(&mut user);
 
@@ -142,6 +143,7 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- Global configuration ----------------
     let mut global = Node::default();
+    crate::diagnostics::global(&mut global);
     global.add(
         &[L("router"), L("rip")],
         "Configure RIP (requires version 2)",
@@ -233,6 +235,18 @@ pub fn build_tables() -> ModeTables {
             "Static route via gateway or exit interface",
             IP_ROUTE,
         );
+        for distance in [false, true] {
+            let mut tracked = route.clone();
+            if distance {
+                tracked.push(P(ParamKind::Number));
+            }
+            tracked.extend([L("track"), P(ParamKind::Number)]);
+            global.add(
+                &tracked,
+                "Static route conditional on interface tracking",
+                crate::diagnostics::TRACK_ROUTE,
+            );
+        }
         route.push(P(ParamKind::Number));
         global.add(
             &route,
@@ -303,6 +317,7 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- Interface configuration ----------------
     let mut iface = Node::default();
+    crate::diagnostics::interface(&mut iface);
     crate::ospf::interface(&mut iface);
     crate::ipv6::configure(&mut global, &mut iface);
     for mode in sund_devices::lacp::Mode::ALL {
@@ -569,6 +584,7 @@ pub fn build_tables() -> ModeTables {
         PORT_CHANNEL,
     );
     let mut svi = Node::default();
+    crate::diagnostics::interface(&mut svi);
     crate::ospf::interface(&mut svi);
     crate::acl::bindings(&mut svi);
     svi.add(
@@ -607,6 +623,7 @@ pub fn build_tables() -> ModeTables {
 
     // ---------------- PC console ----------------
     let mut pc = Node::default();
+    crate::diagnostics::register(&mut pc, true);
     crate::ipv6::show(&mut pc);
     pc.add(
         &[L("ipconfig"), L("/dhcp6")],
@@ -1474,15 +1491,19 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
         .network()
         .act_on_device(node, |dev, _ctx| {
             if let Some(pc) = dev.as_any().downcast_ref::<Pc>() {
-                pc.stack.interface(port).map(|i| (i.clone(), i.counters))
+                pc.stack
+                    .interface(port)
+                    .map(|i| (i.clone(), i.counters, pc.stack.mtu(port)))
             } else if let Some(r) = dev.as_any().downcast_ref::<Router>() {
-                r.stack.interface(port).map(|i| (i.clone(), i.counters))
+                r.stack
+                    .interface(port)
+                    .map(|i| (i.clone(), i.counters, r.stack.mtu(port)))
             } else {
                 None
             }
         })
         .flatten();
-    if let Some((iface, c)) = data {
+    if let Some((iface, c, mtu)) = data {
         lines.push(format!(
             "  Description: {}",
             if iface.description.is_empty() {
@@ -1492,7 +1513,7 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
             }
         ));
         lines.push(format!(
-            "  MTU 1500 bytes, BW {} Kbit",
+            "  MTU {mtu} bytes, BW {} Kbit",
             iface.bandwidth_bps / 1000
         ));
         lines.push(format!(

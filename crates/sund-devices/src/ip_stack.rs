@@ -30,7 +30,7 @@ use sund_packet::dns::{CLASS_IN, DNS_PORT, DnsMessage, DnsRecord, TYPE_A};
 use sund_packet::ethernet::{EtherType, Frame};
 use sund_packet::icmp::{
     CODE_HOST_UNREACHABLE, CODE_NET_UNREACHABLE, CODE_PORT_UNREACHABLE, CODE_TTL_EXPIRED, Icmpv4,
-    TYPE_DEST_UNREACHABLE, TYPE_ECHO_REPLY, TYPE_ECHO_REQUEST, TYPE_TIME_EXCEEDED,
+    TYPE_DEST_UNREACHABLE, TYPE_ECHO_REPLY, TYPE_TIME_EXCEEDED,
 };
 use sund_packet::ipv4::{Ipv4Packet, Ipv4Protocol};
 use sund_packet::mac::BROADCAST;
@@ -251,12 +251,42 @@ pub enum RouteKind {
 #[derive(Default, Clone, Debug)]
 pub struct StaticRouteTable {
     routes: Vec<Route>,
+    pub tracks: std::collections::BTreeMap<u16, u16>,
+    bindings: std::collections::BTreeMap<(Ipv4Addr, Ipv4Addr, Option<Ipv4Addr>, u16), u16>,
 }
 
 impl StaticRouteTable {
+    fn key(r: &Route) -> (Ipv4Addr, Ipv4Addr, Option<Ipv4Addr>, u16) {
+        (
+            r.dst,
+            r.mask,
+            r.gateway,
+            if r.gateway.is_some() { 0 } else { r.out_iface },
+        )
+    }
+    pub fn track_for(&self, r: &Route) -> Option<u16> {
+        self.bindings.get(&Self::key(r)).copied()
+    }
+    pub fn bind(
+        &mut self,
+        dst: Ipv4Addr,
+        mask: Ipv4Addr,
+        gw: Option<Ipv4Addr>,
+        port: u16,
+        id: u16,
+    ) {
+        self.bindings.insert((dst, mask, gw, port), id);
+    }
+    pub fn remove_track(&mut self, id: u16) -> bool {
+        if self.bindings.values().any(|&n| n == id) {
+            return false;
+        }
+        self.tracks.remove(&id).is_some()
+    }
     /// Adds a static route, replacing an identical (dst, mask, gateway)
     /// entry first.
     pub fn add(&mut self, route: Route) {
+        self.bindings.remove(&Self::key(&route));
         self.routes.retain(|r| {
             !(r.dst == route.dst
                 && r.mask == route.mask
@@ -271,6 +301,8 @@ impl StaticRouteTable {
     /// Removes all static routes covering exactly `dst`/`mask`.
     pub fn remove(&mut self, dst: Ipv4Addr, mask: Ipv4Addr) -> usize {
         let before = self.routes.len();
+        self.bindings
+            .retain(|&(d, m, _, _), _| d != dst || m != mask);
         self.routes.retain(|r| !(r.dst == dst && r.mask == mask));
         before - self.routes.len()
     }
@@ -278,6 +310,8 @@ impl StaticRouteTable {
     /// Removes a specific route.
     pub fn remove_exact(&mut self, dst: Ipv4Addr, mask: Ipv4Addr, gw: Option<Ipv4Addr>) -> usize {
         let before = self.routes.len();
+        self.bindings
+            .retain(|&(d, m, g, _), _| d != dst || m != mask || g != gw);
         self.routes
             .retain(|r| !(r.dst == dst && r.mask == mask && r.gateway == gw));
         before - self.routes.len()
@@ -479,9 +513,12 @@ pub struct IpStack {
     pub(crate) ospf_pending: bool,
     pub rip: Option<Box<crate::rip::Rip>>,
     pub(crate) rip_pending: bool,
-    pub(crate) udp_sockets: Option<std::collections::BTreeMap<std::net::SocketAddrV4, crate::sockets::Socket>>,
-    pub(crate) datagrams:Option<Box<crate::datagram::Datagrams>>,
+    pub(crate) udp_sockets:
+        Option<std::collections::BTreeMap<std::net::SocketAddrV4, crate::sockets::Socket>>,
+    pub(crate) datagrams: Option<Box<crate::datagram::Datagrams>>,
     pub(crate) tcp: Option<Box<crate::tcp::Tcp>>,
+    pub carrier: std::collections::BTreeSet<u16>,
+    pub(crate) diagnostics: Option<Box<crate::diagnostics::Diagnostics>>,
     pub nat: Option<Box<crate::nat::Nat>>,
     pub filters: Option<Box<crate::acl::Filters>>,
     /// Device identity.
@@ -573,8 +610,10 @@ impl IpStack {
             hostname,
             forwarding,
             udp_sockets: None,
-            datagrams:None,
+            datagrams: None,
             tcp: None,
+            carrier: Default::default(),
+            diagnostics: None,
             nat: None,
             filters: None,
             origin_ttl: if forwarding { DEFAULT_TTL } else { HOST_TTL },
@@ -729,12 +768,42 @@ impl IpStack {
     /// Full route lookup: connected routes (derived from interfaces) then
     /// static routes, longest prefix first, distance as tie-break.
     pub fn lookup_route(&self, ip: Ipv4Addr) -> Option<Route> {
-        self.connected_routes()
+        self.flow_route(Ipv4Addr::UNSPECIFIED, ip)
+    }
+    pub fn track_up(&self, id: u16) -> bool {
+        self.static_routes
+            .tracks
+            .get(&id)
+            .is_some_and(|&port| self.operational(port) && self.carrier.contains(&port))
+    }
+    /// Stable per source/destination selection keeps fragments on the same path.
+    pub fn flow_route(&self, src: Ipv4Addr, ip: Ipv4Addr) -> Option<Route> {
+        let mut best = None;
+        let mut count = 0;
+        let hash = u32::from(src).wrapping_mul(0x9e3779b1) ^ u32::from(ip);
+        let rank = |r: &Route| (std::cmp::Reverse(r.prefix_len()), r.distance);
+        for candidate in self
+            .connected_routes()
             .chain(self.reachable_statics())
             .chain(self.ospf.iter().flat_map(|p| p.routes(self)))
-            .chain(self.rip.iter().flat_map(|r| r.routes(self)))
+            .chain(self.rip.iter().flat_map(|p| p.routes(self)))
             .filter(|r| r.matches(ip))
-            .min_by_key(|r| (std::cmp::Reverse(r.prefix_len()), r.distance))
+        {
+            if best.as_ref().is_none_or(|r| rank(&candidate) < rank(r)) {
+                best = Some(candidate);
+                count = 1;
+            } else if best.as_ref().is_some_and(|r| {
+                r.kind == RouteKind::Static
+                    && candidate.kind == r.kind
+                    && rank(r) == rank(&candidate)
+            }) {
+                count += 1;
+                if hash % count == count - 1 {
+                    best = Some(candidate);
+                }
+            }
+        }
+        best
     }
 
     fn connected_routes(&self) -> impl Iterator<Item = Route> + '_ {
@@ -753,27 +822,67 @@ impl IpStack {
             })
     }
 
-    // Resolve a configured gateway against current connected networks. This
-    // also handles routes entered before their next-hop interface is configured.
-    fn reachable_statics(&self) -> impl Iterator<Item = Route> + '_ {
-        self.static_routes.routes().iter().filter_map(|r| {
-            let mut route = r.clone();
-            if let Some(gw) = r.gateway {
-                route.out_iface = self
-                    .configured_interfaces()
-                    .filter(|i| self.operational(i.port) && i.is_usable() && i.on_subnet(gw))
-                    .max_by_key(|i| u32::from(i.mask.unwrap()).count_ones())?
-                    .port;
-            } else if !self.operational(r.out_iface) || !self.interface(r.out_iface)?.is_usable() {
-                return None;
+    fn resolve_static(
+        &self,
+        index: usize,
+        visited: &mut Vec<usize>,
+        budget: &mut usize,
+    ) -> Option<Route> {
+        if *budget == 0 || visited.len() >= 16 || visited.contains(&index) {
+            return None;
+        }
+        *budget -= 1;
+        let mut route = self.static_routes.routes()[index].clone();
+        if self
+            .static_routes
+            .track_for(&route)
+            .is_some_and(|id| !self.track_up(id))
+        {
+            return None;
+        }
+        let Some(gw) = route.gateway else {
+            return (self.operational(route.out_iface)
+                && self.interface(route.out_iface)?.is_usable())
+            .then_some(route);
+        };
+        if self.owns_ip(gw) || gw.is_broadcast() || gw.is_multicast() || gw.is_unspecified() {
+            return None;
+        }
+        let rank = |r: &Route| (std::cmp::Reverse(r.prefix_len()), r.distance);
+        let mut via = self
+            .connected_routes()
+            .chain(self.ospf.iter().flat_map(|p| p.routes(self)))
+            .chain(self.rip.iter().flat_map(|p| p.routes(self)))
+            .filter(|r| r.matches(gw))
+            .min_by_key(rank);
+        visited.push(index);
+        for (j, r) in self.static_routes.routes().iter().enumerate() {
+            if *budget == 0 || via.as_ref().is_some_and(|v| rank(v) <= rank(r)) {
+                break;
             }
-            Some(route)
-        })
+            if r.mask.is_unspecified() || !r.matches(gw) {
+                continue;
+            }
+            if let Some(resolved) = self.resolve_static(j, visited, budget) {
+                via = Some(resolved);
+                break;
+            }
+        }
+        visited.pop();
+        let hop = via?;
+        route.out_iface = hop.out_iface;
+        route.gateway = Some(hop.gateway.unwrap_or(gw));
+        Some(route)
+    }
+    fn reachable_statics(&self) -> impl Iterator<Item = Route> + '_ {
+        let mut visited = Vec::new();
+        (0..self.static_routes.routes().len())
+            .filter_map(move |index| self.resolve_static(index, &mut visited, &mut 128))
     }
 
-    /// One active route per prefix, using the forwarding lookup tie order.
+    /// Active routes, including equally preferred static paths.
     pub fn installed_routes(&self) -> Vec<Route> {
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = std::collections::BTreeMap::new();
         let mut candidates: Vec<_> = self
             .connected_routes()
             .chain(self.reachable_statics())
@@ -783,7 +892,15 @@ impl IpStack {
         candidates.sort_by_key(|r| r.distance);
         candidates
             .into_iter()
-            .filter(|r| seen.insert((r.dst, r.mask)))
+            .filter(|r| match seen.entry((r.dst, r.mask)) {
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert((r.kind, r.distance));
+                    true
+                }
+                std::collections::btree_map::Entry::Occupied(e) => {
+                    r.kind == RouteKind::Static && *e.get() == (r.kind, r.distance)
+                }
+            })
             .collect()
     }
 
@@ -831,16 +948,22 @@ impl IpStack {
     ) -> Result<(), SendError> {
         let mut pkt = Ipv4Packet::new(src, dst, protocol, payload);
         pkt.ttl = self.origin_ttl;
-        pkt.dont_fragment=protocol==Ipv4Protocol::Tcp;
-        self.send_packet(ctx,pkt)
+        pkt.dont_fragment = protocol == Ipv4Protocol::Tcp;
+        self.send_packet(ctx, pkt)
     }
 
     /// Originates a packet with explicit TTL and DF, assigning a fresh ID.
-    pub fn send_packet(&mut self,ctx:&mut NetCtx,mut pkt:Ipv4Packet)->Result<(),SendError>{
-        let route=self.lookup_route(pkt.dst).ok_or(SendError::NoRoute)?;
-        self.ident=self.ident.wrapping_add(1);
-        pkt.identification=self.ident;
-        self.transmit_packet(ctx,route.out_iface,route.gateway.unwrap_or(pkt.dst),pkt,true)
+    pub fn send_packet(&mut self, ctx: &mut NetCtx, mut pkt: Ipv4Packet) -> Result<(), SendError> {
+        let route = self.lookup_route(pkt.dst).ok_or(SendError::NoRoute)?;
+        self.ident = self.ident.wrapping_add(1);
+        pkt.identification = self.ident;
+        self.transmit_packet(
+            ctx,
+            route.out_iface,
+            route.gateway.unwrap_or(pkt.dst),
+            pkt,
+            true,
+        )
     }
 
     /// Sends a unicast UDP datagram. The source address is taken from the
@@ -943,9 +1066,24 @@ impl IpStack {
         // Hold the packet and drive ARP resolution.
         let pending = self.pending.entry(next_hop).or_default();
         // One fragmented datagram can occupy more than eight frames.
-        let fragmented = encoded.get(6..8).is_some_and(|h| u16::from_be_bytes([h[0],h[1]]) & 0x3fff != 0);
-        if pending.packets.len() >= if fragmented {2048} else {ARP_PENDING_QUEUE_LEN}
-            || (fragmented && pending.packets.iter().map(|p|p.encoded.len()).sum::<usize>() + encoded.len()>131072) {
+        let fragmented = encoded
+            .get(6..8)
+            .is_some_and(|h| u16::from_be_bytes([h[0], h[1]]) & 0x3fff != 0);
+        if pending.packets.len()
+            >= if fragmented {
+                2048
+            } else {
+                ARP_PENDING_QUEUE_LEN
+            }
+            || (fragmented
+                && pending
+                    .packets
+                    .iter()
+                    .map(|p| p.encoded.len())
+                    .sum::<usize>()
+                    + encoded.len()
+                    > 131072)
+        {
             ctx.log(
                 sund_sim::LogKind::FrameDrop,
                 Some(iface.port),
@@ -1108,6 +1246,9 @@ impl IpStack {
 
     fn receive_arp(&mut self, ctx: &mut NetCtx, port: u16, arp: ArpPacket) {
         let now = ctx.now();
+        if self.observe_arp(ctx, port, &arp) {
+            return;
+        }
         // Learn/refresh the sender mapping (RFC 826: update existing entry
         // for the sender before deciding whether the packet is for us).
         if arp.sender_ip != Ipv4Addr::UNSPECIFIED {
@@ -1222,9 +1363,11 @@ impl IpStack {
             return;
         }
         if self.owns_ip(pkt.dst) || pkt.dst.is_broadcast() {
-            if pkt.fragment_offset!=0||pkt.more_fragments {
-                let Some(reassembled)=self.reassemble(ctx,pkt) else{return;};
-                pkt=reassembled;
+            if pkt.fragment_offset != 0 || pkt.more_fragments {
+                let Some(reassembled) = self.reassemble(ctx, pkt) else {
+                    return;
+                };
+                pkt = reassembled;
             }
             self.deliver_locally(ctx, port, pkt);
         } else if self.forwarding {
@@ -1241,7 +1384,23 @@ impl IpStack {
     fn deliver_locally(&mut self, ctx: &mut NetCtx, port: u16, pkt: Ipv4Packet) {
         match pkt.protocol {
             Ipv4Protocol::Icmp => match Icmpv4::decode(&pkt.payload) {
-                Ok(icmp) => self.receive_icmp(ctx, port, pkt.src, icmp, pkt.ttl),
+                Ok(icmp) => {
+                    if pkt.dst.is_broadcast() {
+                        return;
+                    }
+                    self.observe_icmp(ctx, pkt.src, pkt.dst, &icmp);
+                    if let Some(reply) = icmp.echo_reply_for() {
+                        let _ = self.send_ipv4_from(
+                            ctx,
+                            pkt.dst,
+                            pkt.src,
+                            Ipv4Protocol::Icmp,
+                            reply.encode(),
+                        );
+                    } else {
+                        self.receive_icmp(ctx, port, pkt.src, icmp, pkt.ttl)
+                    }
+                }
                 Err(e) => ctx.log(
                     sund_sim::LogKind::Info,
                     Some(port),
@@ -1266,7 +1425,7 @@ impl IpStack {
                     format!("malformed UDP from {}: {e}", pkt.src),
                 ),
             },
-            Ipv4Protocol::Tcp => self.receive_tcp(ctx,pkt),
+            Ipv4Protocol::Tcp => self.receive_tcp(ctx, pkt),
             other => {
                 ctx.log(
                     sund_sim::LogKind::Info,
@@ -1301,7 +1460,9 @@ impl IpStack {
             other => {
                 if self.dns_queries.iter().any(|q| q.src_port == other) {
                     self.receive_dns(ctx, port, src, udp);
-                } else if !self.dispatch_udp(ctx,src,original.dst,udp) && !original.dst.is_broadcast() {
+                } else if !self.dispatch_udp(ctx, src, original.dst, udp)
+                    && !original.dst.is_broadcast()
+                {
                     let icmp = Icmpv4::dest_unreachable(CODE_PORT_UNREACHABLE, &original.encode());
                     let _ = self.send_ipv4(ctx, src, Ipv4Protocol::Icmp, icmp.encode());
                 }
@@ -1796,11 +1957,6 @@ impl IpStack {
         pkt_ttl: u8,
     ) {
         match icmp.msg_type {
-            TYPE_ECHO_REQUEST => {
-                if let Some(reply) = icmp.echo_reply_for() {
-                    let _ = self.send_ipv4(ctx, src, Ipv4Protocol::Icmp, reply.encode());
-                }
-            }
             TYPE_ECHO_REPLY => {
                 // Match a ping session by identifier (session id) and
                 // sequence number. The reply's TTL tells us how far the
@@ -1826,8 +1982,12 @@ impl IpStack {
                 }
             }
             TYPE_DEST_UNREACHABLE | TYPE_TIME_EXCEEDED => {
-                if icmp.msg_type==TYPE_DEST_UNREACHABLE && icmp.code==4{self.learn_mtu(ctx,&icmp);}
-                if icmp.payload.get(9)!=Some(&1){return;}
+                if icmp.msg_type == TYPE_DEST_UNREACHABLE && icmp.code == 4 {
+                    self.learn_mtu(ctx, &icmp);
+                }
+                if icmp.payload.get(9) != Some(&1) {
+                    return;
+                }
                 // Quote: original IP header (20 bytes) + original ICMP
                 // header (8 bytes); id/seq at bytes 24..28.
                 let quoted = &icmp.payload;
@@ -1882,7 +2042,7 @@ impl IpStack {
         }
         pkt.ttl -= 1;
 
-        let Some(route) = self.lookup_route(dst) else {
+        let Some(route) = self.flow_route(src, dst) else {
             let icmp = Icmpv4::dest_unreachable(CODE_NET_UNREACHABLE, &original);
             ctx.log(
                 sund_sim::LogKind::RouteChange,
@@ -1919,15 +2079,22 @@ impl IpStack {
             return;
         };
 
-        let next_hop=route.gateway.unwrap_or(dst);
-        let mtu=self.mtu(out_iface_idx);
-        if pkt.total_len()>mtu && pkt.dont_fragment{
-            if pkt.fragment_offset==0 && !(pkt.protocol==Ipv4Protocol::Icmp && matches!(pkt.payload.first(),Some(3|4|5|11|12))){
-                let mut error=Icmpv4::dest_unreachable(4,&original);
+        let next_hop = route.gateway.unwrap_or(dst);
+        let mtu = self.mtu(out_iface_idx);
+        if pkt.total_len() > mtu && pkt.dont_fragment {
+            if pkt.fragment_offset == 0
+                && !(pkt.protocol == Ipv4Protocol::Icmp
+                    && matches!(pkt.payload.first(), Some(3 | 4 | 5 | 11 | 12)))
+            {
+                let mut error = Icmpv4::dest_unreachable(4, &original);
                 error.rest[2..].copy_from_slice(&(mtu as u16).to_be_bytes());
-                let _=self.send_ipv4(ctx,src,Ipv4Protocol::Icmp,error.encode());
+                let _ = self.send_ipv4(ctx, src, Ipv4Protocol::Icmp, error.encode());
             }
-            ctx.log(sund_sim::LogKind::FrameDrop,Some(in_port),format!("DF set, fragmentation needed MTU {mtu}"));
+            ctx.log(
+                sund_sim::LogKind::FrameDrop,
+                Some(in_port),
+                format!("DF set, fragmentation needed MTU {mtu}"),
+            );
             return;
         }
 
@@ -1939,8 +2106,12 @@ impl IpStack {
                 pkt.src, dst, out_iface.name, pkt.ttl
             ),
         );
-        if let Err(err)=self.transmit_packet(ctx,out_iface_idx,next_hop,pkt,false){
-            ctx.log(sund_sim::LogKind::FrameDrop,Some(in_port),format!("IPv4 forwarding failed {err:?}"));
+        if let Err(err) = self.transmit_packet(ctx, out_iface_idx, next_hop, pkt, false) {
+            ctx.log(
+                sund_sim::LogKind::FrameDrop,
+                Some(in_port),
+                format!("IPv4 forwarding failed {err:?}"),
+            );
         }
     }
 
@@ -2154,10 +2325,16 @@ impl IpStack {
         name: impl AsRef<str>,
     ) -> Result<u16, String> {
         let id = self.next_app_xid();
-        let src_port = (0..5000).map(|i|10000+(id%5000+i)%5000).find(|port|
-            !self.dns_queries.iter().any(|q|q.src_port==*port) &&
-            !self.udp_sockets.as_ref().is_some_and(|m|m.keys().any(|addr|addr.port()==*port))
-        ).ok_or("no free DNS client ports")?;
+        let src_port = (0..5000)
+            .map(|i| 10000 + (id % 5000 + i) % 5000)
+            .find(|port| {
+                !self.dns_queries.iter().any(|q| q.src_port == *port)
+                    && !self
+                        .udp_sockets
+                        .as_ref()
+                        .is_some_and(|m| m.keys().any(|addr| addr.port() == *port))
+            })
+            .ok_or("no free DNS client ports")?;
         let message = DnsMessage::query(id, name).map_err(|e| e.to_string())?;
         let name = message.questions[0].name.as_str().to_string();
         self.dns_queries.push(DnsQueryRuntime {
@@ -2382,8 +2559,8 @@ impl IpStack {
     /// Handles an [`IpStack`] device timer.
     pub fn handle_timer(&mut self, ctx: &mut NetCtx, timer: sund_sim::device::DeviceTimerId) {
         match timer.kind {
-            crate::datagram::EXPIRY=>self.expire_fragments(ctx),
-            crate::tcp::TIMER=>self.tcp_tick(ctx),
+            crate::datagram::EXPIRY => self.expire_fragments(ctx),
+            crate::tcp::TIMER => self.tcp_tick(ctx),
             crate::nat::TIMER => {
                 if let Some(n) = &mut self.nat {
                     n.tick(ctx);

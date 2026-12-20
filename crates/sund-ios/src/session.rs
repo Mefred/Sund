@@ -65,7 +65,7 @@ fn switch_only(handler: u16) -> bool {
 fn router_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
+        crate::diagnostics::MTU..=crate::diagnostics::TRACK_ROUTE|crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
             | SHOW_ARP
             | SHOW_DHCP_BINDING
             | SHOW_IP_HOST
@@ -89,7 +89,7 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
     let (cache, exclude): (_, fn(u16) -> bool) = match kind {
         Some(DeviceKind::L3Switch) => (&MULTI, |h| {
             router_only(h)
-                && !matches!(h,crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
+                && !matches!(h,crate::diagnostics::MTU|crate::diagnostics::RESET_MTU|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
         }),
         Some(DeviceKind::Switch) => (&SWITCH, |h| {
             router_only(h) || matches!(h, IP_ROUTING | NO_ROUTING | SVI)
@@ -1303,7 +1303,8 @@ impl CliSession {
                     ));
                 }
             }
-            crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD => {
+            crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY
+            | crate::ospf::START..=crate::ospf::NO_DEAD => {
                 match crate::ospf::execute(host, routed_mode, handler, args) {
                     Err(e) => host.write_line(&format!("% {e}")),
                     Ok(()) if handler == crate::ospf::START => self.mode = Mode::OspfConfig,
@@ -1496,6 +1497,11 @@ impl CliSession {
                     ));
                 }
             }
+            crate::diagnostics::TRACE..=crate::diagnostics::SHOW_TRACK => {
+                if let Err(e) = crate::diagnostics::execute(host, handler, args, routed_mode) {
+                    host.write_line(&format!("% {e}"));
+                }
+            }
             PING => {
                 let Some(target) = args
                     .iter()
@@ -1660,8 +1666,8 @@ impl CliSession {
                 }
                 _ => {}
             },
-            IP_ROUTE => {
-                let vals: Vec<String> = args
+            IP_ROUTE | crate::diagnostics::TRACK_ROUTE => {
+                let mut vals: Vec<String> = args
                     .iter()
                     .filter_map(|a| match a {
                         Arg::Value(_, v) => Some(v.clone()),
@@ -1674,6 +1680,18 @@ impl CliSession {
                 }
                 let dst = vals[0].parse::<Ipv4Addr>().ok();
                 let mask = vals[1].parse::<Ipv4Addr>().ok();
+                let track = if handler == crate::diagnostics::TRACK_ROUTE {
+                    let Some(id) = vals.pop().and_then(|n| n.parse::<u16>().ok()).filter(|id| {
+                        with_routing_stack(host, |r| r.static_routes.tracks.contains_key(id))
+                            .unwrap_or(false)
+                    }) else {
+                        host.write_line("% Unknown tracker");
+                        return;
+                    };
+                    Some(id)
+                } else {
+                    None
+                };
                 let gw_or_if = vals[2].clone();
                 let (Some(dst), Some(mask)) = (dst, mask) else {
                     host.write_line("% Invalid address or mask");
@@ -1697,9 +1715,15 @@ impl CliSession {
                 let applied = with_routing_stack(host, |r| {
                     if let Ok(gw) = gw_or_if.parse::<Ipv4Addr>() {
                         r.add_route_with_distance(dst, mask, Some(gw), None, distance);
+                        if let Some(id) = track {
+                            r.static_routes.bind(dst, mask, Some(gw), 0, id);
+                        }
                         true
                     } else if let Some(port) = r.logical_port(&gw_or_if) {
                         r.add_route_with_distance(dst, mask, None, Some(port), distance);
+                        if let Some(id) = track {
+                            r.static_routes.bind(dst, mask, None, port, id);
+                        }
                         true
                     } else {
                         false
@@ -2244,8 +2268,8 @@ impl CliSession {
                     "{:<16} {:<18} {:<10}",
                     "Internet Address", "Physical Address", "Type"
                 ));
-                for (_p, _a, mac, _k, _i) in arp_rows(host) {
-                    host.write_line(&format!("{:<16} {:<18} {:<10}", "dynamic", mac, "dynamic"));
+                for (ip, _a, mac, _k, _i) in arp_rows(host) {
+                    host.write_line(&format!("{:<16} {:<18} {:<10}", ip, mac, "dynamic"));
                 }
             }
             _ => host.write_line("% Unimplemented handler"),

@@ -233,6 +233,7 @@ impl Router {
             });
         }
         // The scheduler retains the outstanding tick across a device reload.
+        stack.carrier = std::mem::take(&mut self.stack.carrier);
         stack.rip_pending = self.stack.rip_pending;
         stack.ospf_pending = self.stack.ospf_pending;
         self.stack = stack;
@@ -283,8 +284,15 @@ impl IpStack {
 }
 
 impl Device for Router {
-    fn cable_changed(&mut self, port: u16) {
-        let Some(p) = &mut self.stack.ospf else { return };
+    fn cable_changed(&mut self, port: u16, connected: bool) {
+        if connected {
+            self.stack.carrier.insert(port);
+        } else {
+            self.stack.carrier.remove(&port);
+        }
+        let Some(p) = &mut self.stack.ospf else {
+            return;
+        };
         if p.broadcast.contains(&port) {
             p.reset_port(port);
         }
@@ -360,6 +368,9 @@ impl IpStack {
 
 impl IpStack {
     pub(crate) fn binding_config(&self, lines: &mut Vec<String>, port: u16) {
+        if self.mtu(port) != 1500 {
+            lines.push(format!(" ip mtu {}", self.mtu(port)));
+        }
         if let Some(p) = &self.ospf {
             if p.broadcast.contains(&port) {
                 lines.push(" ip ospf network broadcast".into());
@@ -368,7 +379,11 @@ impl IpStack {
                 lines.push(format!(" ip ospf priority {priority}"));
             }
         }
-        if self.ospf.as_ref().is_some_and(|p| p.multipoint.contains(&port)) {
+        if self
+            .ospf
+            .as_ref()
+            .is_some_and(|p| p.multipoint.contains(&port))
+        {
             lines.push(" ip ospf network point-to-multipoint".into());
         }
         if let Some(&(hello, dead)) = self.ospf.as_ref().and_then(|p| p.intervals.get(&port)) {
@@ -412,6 +427,11 @@ impl IpStack {
 
 impl IpStack {
     pub(crate) fn static_config(&self, lines: &mut Vec<String>) {
+        for (&id, &i) in &self.static_routes.tracks {
+            if let Some(iface) = self.interface(i) {
+                lines.push(format!("track {id} interface {} line-protocol", iface.name));
+            }
+        }
         for r in self.static_routes.routes() {
             let gw = match r.gateway {
                 Some(g) => g.to_string(),
@@ -425,7 +445,14 @@ impl IpStack {
             } else {
                 format!(" {}", r.distance)
             };
-            lines.push(format!("ip route {} {} {}{}", r.dst, r.mask, gw, suffix));
+            let track = self
+                .static_routes
+                .track_for(r)
+                .map_or_else(String::new, |n| format!(" track {n}"));
+            lines.push(format!(
+                "ip route {} {} {}{}{}",
+                r.dst, r.mask, gw, suffix, track
+            ));
         }
     }
     pub fn add_route_with_distance(

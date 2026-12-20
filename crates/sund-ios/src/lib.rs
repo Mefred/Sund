@@ -11,6 +11,7 @@
 //! documented deviations from IOS.
 
 mod acl;
+mod diagnostics;
 mod channel;
 pub mod commands;
 mod ipv6;
