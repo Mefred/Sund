@@ -65,7 +65,7 @@ fn switch_only(handler: u16) -> bool {
 fn router_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::diagnostics::MTU..=crate::diagnostics::TRACK_ROUTE|crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|crate::ipv6::LIFE..=crate::ipv6::NO_INTERVAL|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
+        crate::diagnostics::MTU..=crate::diagnostics::TRACK_ROUTE|crate::nat::INSIDE..=crate::nat::CLEAR|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|crate::ipv6::LIFE..=crate::ipv6::RESET_PREFIX|crate::ipv6::ADDR..=crate::ipv6::CLIENT|RIP..=SHOW_RIP | HELPER|NO_HELPER|SHOW_HELPERS| ACL_SHOW..=ACL_CLEAR | SHOW_IP_ROUTE
             | SHOW_ARP
             | SHOW_DHCP_BINDING
             | SHOW_IP_HOST
@@ -89,7 +89,7 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
     let (cache, exclude): (_, fn(u16) -> bool) = match kind {
         Some(DeviceKind::L3Switch) => (&MULTI, |h| {
             router_only(h)
-                && !matches!(h,crate::ipv6::ADDR..=crate::ipv6::ECHO|crate::ipv6::LIFE..=crate::ipv6::NO_INTERVAL|crate::diagnostics::MTU|crate::diagnostics::RESET_MTU|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
+                && !matches!(h,crate::ipv6::ADDR..=crate::ipv6::ECHO|crate::ipv6::LIFE..=crate::ipv6::RESET_PREFIX|crate::diagnostics::MTU|crate::diagnostics::RESET_MTU|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
         }),
         Some(DeviceKind::Switch) => (&SWITCH, |h| {
             router_only(h) || matches!(h, IP_ROUTING | NO_ROUTING | SVI)
@@ -762,7 +762,7 @@ impl CliSession {
                     host.write_line(&format!("% {e}"));
                 }
             }
-            crate::ipv6::LIFE..=crate::ipv6::NO_INTERVAL
+            crate::ipv6::LIFE..=crate::ipv6::RESET_PREFIX
             | crate::ipv6::ADDR..=crate::ipv6::CLIENT => {
                 if let Err(e) = crate::ipv6::execute(host, routed_mode, handler, args, apply) {
                     host.write_line(&format!("% {e}"));

@@ -1,10 +1,10 @@
 //! Default routers age independently of SLAAC prefixes and DHCPv6 leases.
 use super::*;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Advertisement {
     mac: MacAddr,
-    network: Prefix,
+    networks: Vec<Prefix>,
     token: u32,
 }
 
@@ -15,7 +15,7 @@ impl V6 {
         c: &mut NetCtx,
         router: Ip,
         mac: MacAddr,
-        network: Prefix,
+        networks: Vec<Prefix>,
         lifetime: u16,
     ) {
         if lifetime == 0 {
@@ -29,7 +29,7 @@ impl V6 {
                 router,
                 Advertisement {
                     mac,
-                    network,
+                    networks,
                     token,
                 },
             );
@@ -57,10 +57,16 @@ impl V6 {
             return;
         };
         // Keep the current router while eligible. Resolve ties by address for replay.
-        let Some((&ip, &entry)) = self
+        let Some((&ip, entry)) = self
             .routers
             .iter()
-            .filter(|(_, a)| a.network == address.network())
+            .filter(|(_, a)| {
+                a.networks.is_empty()
+                    || a.networks.contains(&address.network())
+                    || self
+                        .active()
+                        .any(|(_, a2)| a.networks.contains(&a2.network()))
+            })
             .min_by_key(|(ip, _)| (current != Some(**ip), **ip))
         else {
             return;

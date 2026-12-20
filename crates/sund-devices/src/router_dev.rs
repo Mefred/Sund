@@ -364,6 +364,11 @@ impl IpStack {
             for (_, p) in v.all().filter(|(i, _)| *i == port) {
                 lines.push(format!(" ipv6 address {p}"))
             }
+            for (&(i, prefix), &(valid, preferred)) in &v.prefix_lifetimes {
+                if i == port {
+                    lines.push(format!(" ipv6 nd prefix {prefix} {valid} {preferred}"))
+                }
+            }
             if let Some(n) = v.lifetime.get(&port) {
                 lines.push(format!(" ipv6 nd ra lifetime {n}"))
             }

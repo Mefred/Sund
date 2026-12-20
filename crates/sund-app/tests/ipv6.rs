@@ -946,3 +946,61 @@ fn maximum_fragmented_udp6_and_large_echo_cross_two_routers() {
             .any(|e| e.text.contains("IPv6 fragment"))
     );
 }
+
+#[test]
+fn multiple_slaac_prefixes_have_independent_preference_expiry_and_replay() {
+    let mut s = lab();
+    enable(&mut s);
+    for line in [
+        "conf t",
+        "int gi0/0",
+        "ipv6 address 2001:db8:3::1/64",
+        "ipv6 nd prefix 2001:db8:1::/64 55 25",
+        "ipv6 nd prefix 2001:db8:3::/64 200 120",
+        "end",
+    ] {
+        cmd(&mut s, "R0", line);
+    }
+    cmd(&mut s, "PC0", "ipconfig /auto6");
+    let bytes = s.doc.to_sbf().unwrap();
+    for _ in 0..2 {
+        let mut s = Studio::open("prefix.sbf", &bytes).unwrap().0;
+        advance(&mut s, 4);
+        let states = |s: &mut Studio| {
+            host(s, 0, |ip, _| {
+                let v = ip.v6.as_ref().unwrap();
+                v.all()
+                    .map(|(_, a)| (a.network().to_string(), v.state(0, a.0)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            states(&mut s),
+            [
+                ("2001:db8:1::/64".into(), "preferred"),
+                ("2001:db8:3::/64".into(), "preferred")
+            ]
+        );
+        for line in [
+            "enable",
+            "conf t",
+            "int gi0/0",
+            "ipv6 nd ra suppress all",
+            "end",
+        ] {
+            cmd(&mut s, "R0", line);
+        }
+        advance(&mut s, 30);
+        assert_eq!(states(&mut s)[0].1, "deprecated");
+        let key = host(&mut s, 0, |ip, c| {
+            ip.tcp6_connect(c, 0, "[2001:db8:2::10]:80".parse().unwrap())
+                .unwrap()
+        });
+        assert_eq!(key.local.ip().segments()[2], 3);
+        advance(&mut s, 35);
+        assert_eq!(states(&mut s), [("2001:db8:3::/64".into(), "preferred")]);
+        assert!(cmd(&mut s, "PC0", "ping 2001:db8:3::1").contains("Received = 4"));
+        advance(&mut s, 210);
+        assert!(states(&mut s).is_empty());
+    }
+}

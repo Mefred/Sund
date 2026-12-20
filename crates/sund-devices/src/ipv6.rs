@@ -4,6 +4,8 @@ mod fragments;
 mod redirect;
 pub use fragments::EXPIRE_PARTS;
 mod routers;
+mod slaac;
+pub use slaac::INVALIDATE;
 mod udp;
 use crate::IpStack;
 use std::{collections::BTreeMap, net::Ipv6Addr as Ip, time::Duration};
@@ -62,6 +64,8 @@ pub struct V6 {
     feedback: udp::Feedback,
     udp: BTreeMap<std::net::SocketAddrV6, crate::sockets::Socket<std::net::SocketAddrV6>>,
     redirects: BTreeMap<Key, (Ip, u32)>,
+    slaac: BTreeMap<Ip, slaac::Lease>,
+    pub prefix_lifetimes: BTreeMap<(u16, Prefix), (u32, u32)>,
     routers: BTreeMap<Ip, routers::Advertisement>,
     discovery: u32,
     lease: u32,
@@ -101,13 +105,15 @@ impl V6 {
             "duplicate"
         } else if self.checking.contains_key(&(i, ip)) {
             "tentative"
+        } else if i == 0 && self.slaac.get(&ip).is_some_and(|l| l.deprecated) {
+            "deprecated"
         } else {
             "preferred"
         }
     }
     pub fn active(&self) -> impl Iterator<Item = (u16, Prefix)> + '_ {
         self.all().filter(|(i, a)| {
-            self.state(*i, a.0) == "preferred"
+            matches!(self.state(*i, a.0), "preferred" | "deprecated")
                 && !self
                     .conflicts
                     .iter()
@@ -151,7 +157,14 @@ impl V6 {
     fn source_for(&self, i: u16, ip: Ip) -> Prefix {
         self.active()
             .filter(|(j, _)| *j == i)
-            .max_by_key(|(_, a)| (a.contains(ip), a.1))
+            .max_by_key(|(_, a)| {
+                (
+                    self.state(i, a.0) == "preferred",
+                    a.contains(ip),
+                    a.1,
+                    (u128::from(ip) ^ u128::from(a.0)).leading_zeros(),
+                )
+            })
             .map_or(self.addresses[&i], |(_, a)| a)
     }
     pub fn add(&mut self, i: u16, a: Prefix) {
@@ -164,12 +177,18 @@ impl V6 {
             other.retain(|p| p.0 != a.0);
             other.push(a);
         } else {
-            self.set(i, Some(a))
+            self.addresses.insert(i, a);
         }
     }
     pub fn remove(&mut self, i: u16, a: Prefix) -> Result<(), &'static str> {
         if !self.all().any(|pair| pair == (i, a)) {
             return Err("Address not configured");
+        }
+        if !self
+            .all()
+            .any(|(port, other)| port == i && other != a && other.network() == a.network())
+        {
+            self.prefix_lifetimes.remove(&(i, a.network()));
         }
         self.conflicts.remove(&(i, a.0));
         self.checking.remove(&(i, a.0));
@@ -186,6 +205,10 @@ impl V6 {
     }
     pub fn set(&mut self, i: u16, prefix: Option<Prefix>) {
         if i == 0 {
+            if !self.auto {
+                self.slaac.clear();
+                self.routers.clear();
+            }
             self.tentative = None;
             self.duplicate = None;
         }
@@ -195,6 +218,7 @@ impl V6 {
             .retain(|&(j, ip)| j != i || ip.is_unicast_link_local());
         self.nud.retain(|&(j, _), _| j != i);
         self.redirects.retain(|&(j, _), _| i != j);
+        self.prefix_lifetimes.retain(|&(j, _), _| j != i);
         self.secondary.remove(&i);
         self.addresses.remove(&i);
         if let Some(p) = prefix {
@@ -722,6 +746,7 @@ impl IpStack {
                     c.schedule_timer(Duration::from_millis(1001), t);
                 }
             }
+            slaac::AUTOCHECK..=INVALIDATE if v.auto => v.slaac_timer(s, c, t),
             EXPIRE_PARTS => v.expire_parts(s, c, t.aux),
             REDIRECT_EXPIRE => v.redirects.retain(|_, entry| entry.1 != t.aux),
             ADVERTISE => {
@@ -733,30 +758,19 @@ impl IpStack {
             NUD => v.nud_timer(s, c, t.aux),
             dhcp::ROUTER_EXPIRE if v.auto => v.expire_router(s, c, t.aux),
             dhcp::RETRY..=dhcp::REBIND => v.dhcp_timer(s, c, t),
-            DAD if v.auto && v.lease == t.aux => {
+            DAD if v.client.is_some() && v.lease == t.aux => {
                 if let Some(candidate) = v.tentative.take() {
                     if s.operational(0) && c.link_on_port(0).is_some() {
-                        v.assign(s, c, candidate);
+                        v.assign(s, c, candidate)
                     } else {
-                        if v.client.is_some() {
-                            v.dhcp_start(c);
-                        } else {
-                            v.restart(c, 4);
-                        }
+                        v.dhcp_start(c)
                     }
                 }
             }
             DISCOVER if v.auto && v.discovery == t.aux => v.discover(s, c),
-            EXPIRE if v.auto && v.lease == t.aux => {
-                if v.client.is_some() {
-                    c.log(LogKind::Info, Some(0), "DHCPv6 lease expired");
-                    v.dhcp_start(c);
-                    return;
-                }
-                v.set(0, None);
-                v.routes.clear();
-                v.restart(c, 0);
-                c.log(LogKind::Info, Some(0), "SLAAC lifetime expired");
+            EXPIRE if v.client.is_some() && v.lease == t.aux => {
+                c.log(LogKind::Info, Some(0), "DHCPv6 lease expired");
+                v.dhcp_start(c);
             }
             RESOLVE => {
                 if let Some((&key, _)) = v.pending.iter().find(|(_, q)| q.id == t.aux) {
@@ -900,6 +914,9 @@ impl V6 {
         {
             return Some(format!("Interface {i} duplicate link-local address {addr}"));
         }
+        if let Some((addr, _)) = self.slaac.iter().find(|(_, l)| l.tentative) {
+            return Some(format!("SLAAC tentative {addr}/64"));
+        }
         if let Some(a) = &self.tentative {
             return Some(format!("{} tentative {}/64", self.source(), a.addr));
         }
@@ -910,20 +927,11 @@ impl V6 {
         if self.addresses.get(&0) != Some(&Prefix(a.addr, 64)) {
             self.set(0, Some(Prefix(a.addr, 64)));
         }
-        if self.client.is_some() {
-            self.install_router(s, c);
-            c.log(
-                LogKind::Info,
-                Some(0),
-                format!("DHCPv6 bound {}/64", a.addr),
-            );
-            return;
-        }
         self.install_router(s, c);
         c.log(
             LogKind::Info,
             Some(0),
-            format!("SLAAC assigned {}/64", a.addr),
+            format!("DHCPv6 bound {}/64", a.addr),
         );
     }
     // Consume DAD probes and all-nodes advertisements before normal NDP
@@ -972,15 +980,21 @@ impl V6 {
         if self.conflicts.contains(&(i, target)) {
             return true;
         }
+        if i == 0 && self.slaac.get(&target).is_some_and(|l| l.tentative) {
+            self.slaac.remove(&target);
+            self.duplicate = Some(target);
+            c.log(
+                LogKind::Info,
+                Some(i),
+                format!("SLAAC duplicate address {target}"),
+            );
+            return true;
+        }
         if i == 0 && self.tentative.as_ref().is_some_and(|a| a.addr == target) {
             self.tentative = None;
             self.duplicate = Some(target);
             self.lease = self.next_id();
-            if self.client.is_some() {
-                self.decline(c);
-            } else {
-                self.discovery = self.next_id();
-            }
+            self.decline(c);
             c.log(
                 LogKind::Info,
                 Some(i),
@@ -1008,6 +1022,7 @@ impl V6 {
     pub fn autoconfigure(&mut self, c: &mut NetCtx) {
         self.client = None;
         self.routers.clear();
+        self.slaac.clear();
         self.lease = self.next_id();
         self.set(0, None);
         self.routes.clear();
@@ -1076,14 +1091,15 @@ impl V6 {
         if self.state(i, link_local(mac)) != "preferred" {
             return;
         }
-        let Some(a) = self
-            .addresses
-            .get(&i)
-            .filter(|a| a.1 == 64 && !a.0.is_unicast_link_local())
-        else {
+        if self.suppress.contains(&i) {
             return;
-        };
-        if self.suppress.contains(&i) || self.state(i, a.0) != "preferred" {
+        }
+        let prefixes: std::collections::BTreeSet<_> = self
+            .active()
+            .filter(|(j, a)| *j == i && a.1 == 64 && !a.0.is_unicast_link_local())
+            .map(|(_, a)| a.network())
+            .collect();
+        if prefixes.is_empty() {
             return;
         }
         // RA fixed fields, source link-layer address, autonomous on-link prefix.
@@ -1093,18 +1109,29 @@ impl V6 {
             body[1] = 128;
         }
         body.extend(mac.0);
-        body.extend([3, 4, 64, 192]);
-        body.extend(180u32.to_be_bytes());
-        body.extend(120u32.to_be_bytes());
-        body.extend([0; 4]);
-        body.extend(a.network().0.octets());
-        Self::emit(
-            s,
-            c,
-            i,
-            remote,
-            Packet::icmp(link_local(mac), dst, 255, 134, &body),
-        );
+        let prefixes: Vec<_> = prefixes.into_iter().collect();
+        for batch in prefixes.chunks(32) {
+            body.truncate(20);
+            for net in batch {
+                let (valid, preferred) = self
+                    .prefix_lifetimes
+                    .get(&(i, *net))
+                    .copied()
+                    .unwrap_or((180, 120));
+                body.extend([3, 4, 64, 192]);
+                body.extend(valid.to_be_bytes());
+                body.extend(preferred.to_be_bytes());
+                body.extend([0; 4]);
+                body.extend(net.0.octets());
+            }
+            Self::emit(
+                s,
+                c,
+                i,
+                remote,
+                Packet::icmp(link_local(mac), dst, 255, 134, &body),
+            );
+        }
     }
     fn discovery_message(
         &mut self,
@@ -1132,48 +1159,9 @@ impl V6 {
             && i == 0
             && ((p.dst == link_local(mac) && f.dst == mac)
                 || (p.dst == ALL_NODES && f.dst == NODES_MAC))
-            && p.data.len() == 56
-            && p.data[16..18] == [1, 1]
-            && p.data[18..24] == f.src.0
-            && p.data[24..27] == [3, 4, 64]
-            && p.data[27] & 192 == 192
+            && p.data.len() >= 16
         {
-            let prefix = Ip::from(<[u8; 16]>::try_from(&p.data[40..56]).unwrap());
-            let router = u16::from_be_bytes([p.data[6], p.data[7]]);
-            let valid = u32::from_be_bytes(p.data[28..32].try_into().unwrap());
-            let preferred = u32::from_be_bytes(p.data[32..36].try_into().unwrap());
-            if prefix.is_multicast()
-                || prefix.is_unicast_link_local()
-                || prefix.is_unspecified()
-                || preferred > valid
-                || preferred == 0
-            {
-                return;
-            }
-            self.learn_router(s, c, p.src, f.src, Prefix(prefix, 64).network(), router);
-            let refresh = if router == 0 {
-                preferred
-            } else {
-                preferred.min(router.into())
-            };
-            self.restart(c, (u64::from(refresh) / 2).max(1));
-            if self.client.is_some() {
-                return;
-            }
-            let addr = Ip::from(u128::from(Prefix(prefix, 64).network().0) | eui64(mac));
-            if self.duplicate == Some(addr)
-                || self.tentative.as_ref().is_some_and(|a| a.addr == addr)
-            {
-                return;
-            }
-            let a = Candidate { addr };
-            let lifetime = u64::from(valid);
-            self.lease = self.next_id();
-            c.schedule_timer(
-                Duration::from_secs(lifetime),
-                DeviceTimerId::new(EXPIRE, self.lease),
-            );
-            self.probe_candidate(s, c, a);
+            self.process_ra(s, c, p, f)
         }
     }
     fn probe_candidate(&mut self, s: &mut IpStack, c: &mut NetCtx, a: Candidate) {

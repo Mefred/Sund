@@ -124,7 +124,26 @@ const MTU: u16 = 334;
 pub const RESET_MTU: u16 = 335;
 const INTERVAL: u16 = 338;
 pub const NO_INTERVAL: u16 = 339;
+const PREFIX_TIME: u16 = 340;
+pub const RESET_PREFIX: u16 = 341;
 pub fn interface(iface: &mut Node) {
+    iface.add(
+        &[
+            L("ipv6"),
+            L("nd"),
+            L("prefix"),
+            P(Word),
+            P(Number),
+            P(Number),
+        ],
+        "Advertised /64 valid and preferred lifetimes",
+        PREFIX_TIME,
+    );
+    iface.add(
+        &[L("no"), L("ipv6"), L("nd"), L("prefix"), P(Word)],
+        "Use default prefix lifetimes",
+        RESET_PREFIX,
+    );
     iface.add(
         &[L("ipv6"), L("nd"), L("ra"), L("interval"), P(Number)],
         "Send periodic advertisements every 4-1800 seconds",
@@ -412,7 +431,7 @@ pub fn execute(
                             }
                         }
                     }
-                    LIFE..=RESET_MTU | INTERVAL | NO_INTERVAL => {
+                    LIFE..=RESET_MTU | INTERVAL..=RESET_PREFIX => {
                         let Mode::IfConfig(i) = mode else {
                             return Err("Select an interface");
                         };
@@ -423,6 +442,34 @@ pub fn execute(
                                 Some(last.parse().map_err(|_| "Invalid RA interval")?),
                             )?,
                             NO_INTERVAL => v.set_interval(c, i, None)?,
+                            PREFIX_TIME | RESET_PREFIX => {
+                                let net = Prefix::parse(if id == PREFIX_TIME {
+                                    args[3].as_str()
+                                } else {
+                                    last
+                                })
+                                .filter(|a| a.1 == 64 && a.network() == *a)
+                                .ok_or("Expected /64 network")?;
+                                if id == RESET_PREFIX {
+                                    v.prefix_lifetimes.remove(&(i, net));
+                                } else {
+                                    if !v.all().any(|(j, a)| j == i && a.network() == net) {
+                                        return Err(
+                                            "Configure a matching IPv6 interface prefix first",
+                                        );
+                                    }
+                                    let valid = args[4]
+                                        .as_str()
+                                        .parse::<u32>()
+                                        .map_err(|_| "Invalid valid lifetime")?;
+                                    let preferred = last
+                                        .parse::<u32>()
+                                        .ok()
+                                        .filter(|t| *t <= valid)
+                                        .ok_or("Preferred lifetime exceeds valid lifetime")?;
+                                    v.prefix_lifetimes.insert((i, net), (valid, preferred));
+                                }
+                            }
                             LIFE => {
                                 v.lifetime.insert(
                                     i,
