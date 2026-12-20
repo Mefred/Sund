@@ -134,16 +134,18 @@ fn pair(n: &mut Network) -> (Stream, Stream) {
 fn tcp_window_half_close_and_time_wait() {
     let mut n = lab();
     let (a, b) = pair(&mut n);
-    let bytes = (0..50000).map(|x| x as u8).collect::<Vec<_>>();
+    let bytes = (0..200000).map(|x| x as u8).collect::<Vec<_>>();
     pc(&mut n, 1, |s, c| {
         assert_eq!(s.tcp_write(c, a, &bytes).unwrap(), bytes.len())
     });
     run(&mut n, 200);
     let state = pc(&mut n, 1, |s, _| s.tcp_status(a).unwrap());
+    assert!(state.sack_permitted);
+    assert_eq!(state.peer_window_scale, Some(2));
     assert_eq!(state.peer_window, 0);
     assert!(state.congestion_window > 2920);
     let mut received = Vec::new();
-    for _ in 0..6 {
+    for _ in 0..20 {
         received.extend(pc(&mut n, 2, |s, c| s.tcp_read(c, b, 12000).unwrap()));
         run(&mut n, 100);
     }

@@ -13,7 +13,9 @@ use sund_packet::{
 use sund_sim::{LogKind, NetCtx, device::DeviceTimerId};
 
 pub(crate) const TIMER: u16 = 22;
-const RX: usize = 16384;
+mod options;
+const SHIFT: u8 = 2;
+const RX: usize = 131072;
 const TX: usize = 262144;
 const LIMIT: usize = 256;
 const WAIT: Duration = Duration::from_secs(120);
@@ -41,6 +43,9 @@ use State::*;
 #[derive(Debug, Clone, Copy)]
 pub struct Status {
     pub state: State,
+    pub peer_window_scale: Option<u8>,
+    pub sack_permitted: bool,
+    pub selectively_acked: usize,
     pub congestion_window: usize,
     pub peer_window: usize,
     pub unacknowledged: usize,
@@ -67,6 +72,10 @@ struct Connection {
     tx: VecDeque<u8>,
     rx: VecDeque<u8>,
     reorder: BTreeMap<u32, Vec<u8>>,
+    scale: Option<u8>,
+    sack: bool,
+    recent: u32,
+    scoreboard: Vec<(u32, u32)>,
     una: u32,
     next: u32,
     expected: u32,
@@ -95,6 +104,10 @@ impl Connection {
             tx: VecDeque::new(),
             rx: VecDeque::new(),
             reorder: BTreeMap::new(),
+            scale: None,
+            sack: false,
+            recent: 0,
+            scoreboard: vec![],
             una: iss,
             next: iss,
             expected: 0,
@@ -142,10 +155,7 @@ impl Connection {
             seq,
             self.expected,
         );
-        s.window = (RX - self.rx.len()) as u16;
-        if s.is_syn() {
-            s.options = vec![2, 4, (self.mss >> 8) as u8, self.mss as u8];
-        }
+        self.options(&mut s);
         s
     }
     fn syn(&mut self, now: Duration) -> Segment {
@@ -181,6 +191,12 @@ impl Connection {
             if len < 2 || len as usize > options.len() {
                 break;
             }
+            if kind == 3 && len == 3 {
+                self.scale = Some(options[2].min(14));
+            }
+            if kind == 4 && len == 2 {
+                self.sack = true;
+            }
             if kind == 2 && len == 4 {
                 let mss = u16::from_be_bytes([options[2], options[3]]) as usize;
                 if mss > 0 {
@@ -193,6 +209,10 @@ impl Connection {
     }
     fn data(&self, offset: usize, len: usize) -> Segment {
         let mut s = self.segment(ACK | PSH, self.una.wrapping_add(offset as u32));
+        // Standalone ACKs carry the SACK blocks. Keep full-sized data inside MSS.
+        if s.header_len() - 20 + len > self.mss {
+            s.options.clear();
+        }
         s.payload
             .extend(self.tx.range(offset..offset + len).copied());
         s
@@ -248,6 +268,7 @@ impl Connection {
                     return;
                 }
                 self.threshold = (self.flight() / 2).max(self.mss * 2);
+                self.scoreboard.clear();
                 self.cwnd = self.mss;
                 self.duplicates = 0;
                 self.data(0, self.flight().min(self.mss))
@@ -379,7 +400,8 @@ impl Connection {
             return;
         }
         let old_window = self.window;
-        self.window = p.window as usize;
+        self.window = (p.window as usize) << self.scale.unwrap_or(0);
+        self.update_sacks(&p, acknowledged);
         if acknowledged != 0 {
             let recovering = self.duplicates >= 3;
             self.una = p.ack;
@@ -402,7 +424,10 @@ impl Connection {
                 }
                 _ => {
                     self.tx.drain(..acknowledged);
-                    if recovering {
+                    if recovering && !self.scoreboard.is_empty() {
+                        self.duplicates = 3;
+                        self.resend_hole(now, out);
+                    } else if recovering {
                         // Deflate on the first advancing ACK (classic Reno).
                         self.cwnd = self.threshold;
                     } else {
@@ -412,7 +437,7 @@ impl Connection {
                             } else {
                                 (self.mss * self.mss / self.cwnd).max(1)
                             })
-                        .min(65535);
+                        .min(TX);
                     }
                 }
             }
@@ -425,13 +450,10 @@ impl Connection {
             self.duplicates = self.duplicates.saturating_add(1);
             if self.duplicates == 3 {
                 self.threshold = (self.flight() / 2).max(2 * self.mss);
-                self.cwnd = (self.threshold + 3 * self.mss).min(65535);
-                self.sample = None;
-                self.retransmissions += 1;
-                out.push(self.data(0, self.flight().min(self.mss)));
-                self.deadline = Some(now + self.rto);
+                self.cwnd = (self.threshold + 3 * self.mss).min(TX);
+                self.resend_hole(now, out);
             } else if self.duplicates > 3 {
-                self.cwnd = (self.cwnd + self.mss).min(65535);
+                self.cwnd = (self.cwnd + self.mss).min(TX);
             }
         }
         let fin = p.is_fin();
@@ -451,6 +473,7 @@ impl Connection {
                         start + bytes.len() <= ahead || start >= ahead + p.payload.len()
                     })
                 {
+                    self.recent = p.seq;
                     self.reorder.insert(p.seq, p.payload);
                 }
             }
@@ -568,6 +591,9 @@ impl IpStack {
         let x = self.tcp.as_ref()?.streams.get(&key)?;
         Some(Status {
             state: x.state,
+            peer_window_scale: x.scale,
+            sack_permitted: x.sack,
+            selectively_acked: x.scoreboard.iter().map(|&(l, r)| (r - l) as usize).sum(),
             congestion_window: x.cwnd,
             peer_window: x.window,
             unacknowledged: x.flight(),
@@ -647,6 +673,8 @@ impl IpStack {
             x.mss = mtu - 40;
             if x.flight() > 0 && !x.tx.is_empty() {
                 // Re-segment unacknowledged bytes starting at SND.UNA.
+                x.scoreboard.clear();
+                x.duplicates = 0;
                 x.next = x.una;
                 x.cwnd = 2 * x.mss;
                 x.retransmissions += 1;
@@ -776,7 +804,8 @@ mod tests {
         let mut sent = vec![];
         x.flush(Duration::ZERO, &mut sent);
         let mut ack = Segment::new(1234, 80, ACK, 0, 100);
-        ack.window = RX as u16;
+        x.window = 65535;
+        ack.window = u16::MAX;
         for _ in 0..3 {
             x.input(ack.clone(), SECOND, &mut sent);
         }
