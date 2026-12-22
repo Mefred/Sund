@@ -497,3 +497,43 @@ fn ipv6_redirect_requires_current_first_hop_and_recent_quotation() {
     assert_eq!(redirect(&mut n, gw, 255, 9998), gw);
     assert_eq!(redirect(&mut n, gw, 255, 9999), better);
 }
+
+#[test]
+fn urgent_stream_boundaries_survive_loss_and_partial_reads() {
+    let mut n = lab();
+    let (a, b) = pair(&mut n);
+    n.disconnect(NodeId(0), 1).unwrap();
+    pc(&mut n, 1, |s, c| {
+        assert_eq!(s.tcp_write_urgent(c, a, b"urgent").unwrap(), 6);
+    });
+    run(&mut n, 100);
+    n.connect(
+        (NodeId(2), 0),
+        (NodeId(0), 1),
+        LinkConfig::ethernet(100000000),
+    )
+    .unwrap();
+    run(&mut n, 1300);
+    pc(&mut n, 1, |s, c| {
+        assert!(s.tcp_status(a).unwrap().retransmissions > 0);
+        s.tcp_write_urgent(c, a, b"!").unwrap();
+        s.tcp_write(c, a, b"ordinary").unwrap();
+    });
+    run(&mut n, 100);
+    pc(&mut n, 2, |s, c| {
+        let status = s.tcp_status(b).unwrap();
+        assert_eq!((status.urgent_remaining, status.urgent_events), (7, 2));
+        assert_eq!(s.tcp_read(c, b, 2).unwrap(), b"ur");
+        assert_eq!(s.tcp_status(b).unwrap().urgent_remaining, 5);
+        assert_eq!(s.tcp_read(c, b, 100).unwrap(), b"gent!");
+        assert_eq!(s.tcp_status(b).unwrap().urgent_remaining, 0);
+        assert_eq!(s.tcp_read(c, b, 100).unwrap(), b"ordinary");
+    });
+    assert_eq!(
+        n.log()
+            .entries()
+            .filter(|e| e.text.contains("urgent pointer advanced"))
+            .count(),
+        2
+    );
+}

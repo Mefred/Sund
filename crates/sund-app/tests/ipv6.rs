@@ -1184,7 +1184,8 @@ fn jumbo_udp_echo_and_packet_too_big_across_two_routers() {
         cmd(&mut s, "R0", line);
     }
     host(&mut s, 0, |ip, c| {
-        ip.tcp_write(c, stream, &bytes[..120000]).unwrap();
+        ip.tcp_write_urgent(c, stream, &bytes[..120000]).unwrap();
+        ip.tcp_write(c, stream, b"tail").unwrap();
         ip.udp6_send_to(c, a, None, bytes.clone()).unwrap()
     });
     advance(&mut s, 2);
@@ -1194,6 +1195,8 @@ fn jumbo_udp_echo_and_packet_too_big_across_two_routers() {
         assert!(ip.udp6_send_to(c, a, None, bytes).is_err());
     });
     host(&mut s, 4, |ip, c| {
-        assert_eq!(ip.tcp_read(c, accepted, 120000).unwrap(), vec![255; 120000])
+        assert_eq!(ip.tcp_status(accepted).unwrap().urgent_remaining, 120000);
+        assert_eq!(ip.tcp_read(c, accepted, 130000).unwrap(), vec![255; 120000]);
+        assert_eq!(ip.tcp_read(c, accepted, 5).unwrap(), b"tail");
     });
 }

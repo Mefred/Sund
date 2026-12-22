@@ -89,7 +89,7 @@ impl Connection {
                         if n == 0 {
                             break;
                         }
-                        out.push(self.data(self.flight(), n));
+                        self.send_range(self.flight(), n, out);
                         self.next = self.next.wrapping_add(n as u32);
                         self.limited += n;
                         pipe += n;
@@ -115,7 +115,7 @@ impl Connection {
                 range
             } else if room > 0 {
                 let n = room.min(self.mss);
-                out.push(self.data(self.flight(), n));
+                self.send_range(self.flight(), n, out);
                 self.next = self.next.wrapping_add(n as u32);
                 pipe += n;
                 continue;
@@ -125,13 +125,13 @@ impl Connection {
                 && let Some((pos, n)) = plan.tail
             {
                 r.rescue_after = r.remaining;
-                out.push(self.data(pos, n));
+                self.send_range(pos, n, out);
                 self.retransmissions += 1;
                 break;
             } else {
                 break;
             };
-            out.push(self.data(pos, n));
+            self.send_range(pos, n, out);
             self.retransmissions += 1;
             r.high = pos + n;
             pipe += n;

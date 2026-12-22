@@ -53,7 +53,7 @@ impl Connection {
         }
         if !syn
             && self.sack
-            && seg.flags == ACK
+            && seg.flags & !URG == ACK
             && (self.duplicate.is_some() || !self.reorder.is_empty())
         {
             let mut ranges: Vec<_> = self
@@ -170,7 +170,7 @@ impl Connection {
         }
         self.sample = None;
         self.retransmissions += 1;
-        out.push(self.data(0, limit.min(self.mss)));
+        self.send_range(0, limit.min(self.mss), out);
         self.deadline = Some(now + self.rto);
     }
 }

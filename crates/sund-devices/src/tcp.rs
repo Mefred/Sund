@@ -72,6 +72,10 @@ pub struct Status {
     pub unacknowledged: usize,
     pub queued: usize,
     pub available: usize,
+    /// Distance from the read cursor to the urgent boundary, including gaps.
+    pub urgent_remaining: usize,
+    /// Monotone count of urgent pointer advances for application polling.
+    pub urgent_events: u64,
     pub retransmissions: u32,
     pub eof: bool,
     pub smoothed_rtt: Option<Duration>,
@@ -90,6 +94,10 @@ struct Connection {
     listener: Option<Addr>,
     state: State,
     // tx starts at una. Bytes are removed only by cumulative ACK.
+    // Offsets relative to SND.UNA and the application read cursor.
+    send_urgent: usize,
+    urgent_remaining: usize,
+    urgent_events: u64,
     tx: VecDeque<u8>,
     rx: VecDeque<u8>,
     reorder: BTreeMap<u32, Vec<u8>>,
@@ -129,6 +137,9 @@ impl Connection {
             key,
             state: SynSent,
             listener: None,
+            send_urgent: 0,
+            urgent_remaining: 0,
+            urgent_events: 0,
             tx: VecDeque::new(),
             rx: VecDeque::new(),
             reorder: BTreeMap::new(),
@@ -190,6 +201,12 @@ impl Connection {
             seq,
             self.expected,
         );
+        let offset = seq.wrapping_sub(self.una) as usize;
+        let distance = self.send_urgent.saturating_sub(offset);
+        if distance > 0 && flags & ACK != 0 && flags & SYN == 0 {
+            s.flags |= URG;
+            s.urgent = distance.min(65535) as u16;
+        }
         self.options(&mut s);
         s
     }
@@ -256,11 +273,27 @@ impl Connection {
         self.duplicate = None;
         a
     }
+    // RFC 2675 section 5.2 reserves 65535 for an urgent boundary
+    // at or beyond the end of the current IPv6 segment.
     fn data(&self, offset: usize, len: usize) -> Segment {
+        let distance = self.send_urgent.saturating_sub(offset);
+        let len = if self.key.local.is_ipv6() && distance >= 65535 {
+            len.min(distance)
+        } else {
+            len
+        };
         let mut s = self.segment(ACK | PSH, self.una.wrapping_add(offset as u32));
         s.payload
             .extend(self.tx.range(offset..offset + len).copied());
         s
+    }
+    fn send_range(&self, offset: usize, len: usize, out: &mut Vec<Segment>) {
+        let first = self.data(offset, len);
+        let n = first.payload.len();
+        out.push(first);
+        if n < len {
+            out.push(self.data(offset + n, len - n));
+        }
     }
     fn flush(&mut self, now: Duration, out: &mut Vec<Segment>) {
         self.clock = now;
@@ -277,7 +310,7 @@ impl Connection {
                 self.sample = Some(now)
             }
             let n = (limit - pos).min(self.mss);
-            out.push(self.data(pos, n));
+            self.send_range(pos, n, out);
             self.next = self.next.wrapping_add(n as u32);
         }
         if self.closing && self.tx.is_empty() {
@@ -347,6 +380,7 @@ impl Connection {
                 self.pending_fin = None;
                 self.expected = self.expected.wrapping_add(1);
                 self.eof = true;
+                self.urgent_remaining = self.urgent_remaining.min(self.rx.len());
                 self.reorder.clear();
                 match self.state {
                     Established => self.state = CloseWait,
@@ -444,6 +478,16 @@ impl Connection {
             return;
         }
         // A retransmission may straddle RCV.NXT after resegmentation.
+        let urgent_end = if p.flags & URG != 0 {
+            let distance = if self.key.local.is_ipv6() && p.urgent == 65535 {
+                p.payload.len() as u32
+            } else {
+                u32::from(p.urgent)
+            };
+            Some(p.seq.wrapping_add(distance))
+        } else {
+            None
+        };
         let old = self.expected.wrapping_sub(p.seq) as usize;
         if self.sack
             && !p.payload.is_empty()
@@ -483,6 +527,17 @@ impl Connection {
                 }
             }
         }
+        if !self.eof
+            && matches!(self.state, Established | FinWait1 | FinWait2)
+            && let Some(end) = urgent_end
+        {
+            let read = self.expected.wrapping_sub(self.rx.len() as u32);
+            let remaining = end.wrapping_sub(read) as usize;
+            if remaining < 1 << 31 && remaining > self.urgent_remaining {
+                self.urgent_remaining = remaining;
+                self.urgent_events += 1;
+            }
+        }
         let old_window = self.window;
         self.window = (p.window as usize) << self.scale.unwrap_or(0);
         let fresh = self.update_sacks(&p, acknowledged);
@@ -515,6 +570,7 @@ impl Connection {
                 }
                 _ => {
                     self.tx.drain(..acknowledged);
+                    self.send_urgent = self.send_urgent.saturating_sub(acknowledged);
                     if self.recovery.is_some() {
                         self.advance_recovery(acknowledged);
                     } else if recovering {
@@ -800,6 +856,8 @@ impl IpStack {
             unacknowledged: x.flight(),
             queued: x.tx.len(),
             available: x.rx.len(),
+            urgent_remaining: x.urgent_remaining,
+            urgent_events: x.urgent_events,
             retransmissions: x.retransmissions,
             eof: x.eof,
             smoothed_rtt: x.srtt,
@@ -812,7 +870,25 @@ impl IpStack {
         key: Stream<A>,
         bytes: &[u8],
     ) -> Result<usize, &'static str> {
-        let key = key.key();
+        self.write_stream(c, key.key(), bytes, false)
+    }
+    /// Mark all bytes up to the end of this accepted write as urgent.
+    /// Data stays inline. A short write marks only bytes actually queued.
+    pub fn tcp_write_urgent<A: Into<Addr>>(
+        &mut self,
+        c: &mut NetCtx,
+        key: Stream<A>,
+        bytes: &[u8],
+    ) -> Result<usize, &'static str> {
+        self.write_stream(c, key.key(), bytes, true)
+    }
+    fn write_stream(
+        &mut self,
+        c: &mut NetCtx,
+        key: Key,
+        bytes: &[u8],
+        urgent: bool,
+    ) -> Result<usize, &'static str> {
         let t = self.tcp.as_mut().ok_or("no connection")?;
         let x = t.streams.get_mut(&key).ok_or("no connection")?;
         if !matches!(x.state, Established | CloseWait) || x.closing {
@@ -820,6 +896,9 @@ impl IpStack {
         }
         let n = bytes.len().min(TX - x.tx.len());
         x.tx.extend(&bytes[..n]);
+        if urgent && n > 0 {
+            x.send_urgent = x.tx.len();
+        }
         let mut out = vec![];
         x.flush(c.now().as_duration(), &mut out);
         t.schedule(c);
@@ -834,7 +913,13 @@ impl IpStack {
     ) -> Option<Vec<u8>> {
         let key = key.key();
         let x = self.tcp.as_mut()?.streams.get_mut(&key)?;
+        let count = if x.urgent_remaining > 0 {
+            count.min(x.urgent_remaining)
+        } else {
+            count
+        };
         let bytes: Vec<_> = x.rx.drain(..count.min(x.rx.len())).collect();
+        x.urgent_remaining = x.urgent_remaining.saturating_sub(bytes.len());
         if !bytes.is_empty() {
             x.clock = c.now().as_duration();
             let ack = x.segment(ACK, x.next);
@@ -972,7 +1057,18 @@ impl IpStack {
         let mut out = vec![];
         if let Some(x) = t.streams.get_mut(&key) {
             x.mss = x.mss.min(x.payload_limit(mss));
+            let prior = x.urgent_events;
             x.input(seg, now, &mut out);
+            if x.urgent_events != prior {
+                c.log(
+                    LogKind::App,
+                    None,
+                    format!(
+                        "TCP urgent pointer advanced on {} from {} ({} bytes remaining)",
+                        key.local, key.peer, x.urgent_remaining
+                    ),
+                );
+            }
             if x.state == Closed {
                 t.streams.remove(&key);
             }
@@ -1070,5 +1166,36 @@ mod tests {
         assert_eq!(x.state, CloseWait);
         assert_eq!(x.rx.make_contiguous(), b"abcdef");
         assert!(x.reorder.is_empty());
+    }
+
+    #[test]
+    fn jumbo_urg_sentinel_splits_exactly_at_mark() {
+        for distance in [65534, 65535, 65536, 100000] {
+            let mut x = established();
+            x.key.local = "[2001:db8::1]:80".parse().unwrap();
+            x.key.peer = "[2001:db8::2]:90".parse().unwrap();
+            x.una = u32::MAX - 100;
+            x.next = x.una;
+            x.tx.extend([1; 110000]);
+            x.send_urgent = distance;
+            let mut y = x.clone();
+            y.expected = x.una;
+            x.expected = y.una;
+            let mut out = vec![];
+            x.send_range(0, 110000, &mut out);
+            assert_eq!(out.len(), if distance >= 65535 { 2 } else { 1 });
+            assert_eq!(out[0].urgent, distance.min(65535) as u16);
+            if distance >= 65535 {
+                assert_eq!(out[0].payload.len(), distance);
+                assert_eq!(out[1].flags & URG, 0);
+            }
+            for seg in out.into_iter().rev() {
+                y.input(seg.clone(), SECOND, &mut vec![]);
+                y.input(seg, SECOND, &mut vec![]);
+            }
+            assert_eq!(y.urgent_remaining, distance);
+            assert_eq!(y.urgent_events, 1);
+            assert_eq!(y.rx.len(), 110000);
+        }
     }
 }
