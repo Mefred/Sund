@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -90,10 +90,18 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
     let (cache, exclude): (_, fn(u16) -> bool) = match kind {
         Some(DeviceKind::L3Switch) => (&MULTI, |h| {
             router_only(h)
-                && !matches!(h,crate::ipv6::ADDR..=crate::ipv6::ECHO|crate::ipv6::LIFE..=crate::ipv6::RESET_PREFIX|crate::diagnostics::MTU|crate::diagnostics::RESET_MTU|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
+                && !matches!(h,IF_IP_ADDRESS|IF_NO_IP_ADDRESS|crate::ipv6::ADDR..=crate::ipv6::ECHO|crate::ipv6::LIFE..=crate::ipv6::RESET_PREFIX|crate::diagnostics::MTU|crate::diagnostics::RESET_MTU|crate::ospf::BROADCAST..=crate::ospf::RESET_PRIORITY|crate::ospf::START..=crate::ospf::NO_DEAD|IP_ROUTE|NO_IP_ROUTE|SHOW_ARP|SHOW_IP_ROUTE|RIP..=SHOW_RIP|ACL_SHOW..=ACL_CLEAR|HELPER|NO_HELPER|SHOW_HELPERS)
         }),
         Some(DeviceKind::Switch) => (&SWITCH, |h| {
-            router_only(h) || matches!(h, IP_ROUTING | NO_ROUTING | SVI)
+            router_only(h)
+                || matches!(
+                    h,
+                    crate::channel::ROUTED
+                        | crate::channel::BRIDGED
+                        | IP_ROUTING
+                        | NO_ROUTING
+                        | SVI
+                )
         }),
         Some(DeviceKind::Router) => (&ROUTER, switch_only),
         _ => return tables(),
@@ -117,10 +125,11 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
         ] {
             prune(root, exclude);
         }
+        prune(&mut t.channel_config,exclude);
         prune(&mut t.channel_config, |h| {
             !matches!(
                 h,
-                EXIT | END
+                EXIT | END | IF_IP_ADDRESS|IF_NO_IP_ADDRESS|crate::ipv6::ADDR|crate::ipv6::REMOVE|crate::channel::ROUTED|crate::channel::BRIDGED
                     | MIN_LINKS
                     | NO_MIN_LINKS
                     | IF_SHUTDOWN
@@ -688,6 +697,57 @@ impl CliSession {
             host.write_line("% VLAN database is read-only in VTP client mode");
             return;
         }
+        use sund_devices::svi::Routed;
+        let mut binding = None;
+        if matches!(self.mode, Mode::Channel(_) | Mode::IfConfig(_))
+            && device_kind(host) == DeviceKind::Switch
+        {
+            let key = match self.mode {
+                Mode::Channel(g) => Routed::Bundle(g),
+                Mode::IfConfig(i) => Routed::Physical(i),
+                _ => unreachable!(),
+            };
+            let (routed, idx) = with_switch(host, |s| {
+                let k = &s.kernel;
+                let i = match key {
+                    Routed::Physical(i) => i,
+                    Routed::Bundle(g) => *k.channels.members(g).first()?,
+                };
+                Some((
+                    k.ports[i as usize].routed,
+                    (k.routed_key(i) == Some(key))
+                        .then(|| k.svis.as_ref()?.routed.get(&key).copied())
+                        .flatten(),
+                ))
+            })
+            .flatten()
+            .unwrap_or_default();
+            if matches!(handler, crate::channel::ROUTED | crate::channel::BRIDGED) {
+                let route = handler == crate::channel::ROUTED;
+                if let Routed::Physical(i) = key {
+                    if let Some(Err(e)) =
+                        with_switch(host, |s| crate::channel::convert(&mut s.kernel, i, route))
+                    {
+                        host.write_line(&format!("% {e}"))
+                    }
+                } else if route != routed {
+                    host.write_line("% Set switchport mode on members before joining")
+                }
+                return;
+            }
+            if routed
+                && switch_only(handler)
+                && !matches!(handler, CHANNEL | NO_CHANNEL | MIN_LINKS | NO_MIN_LINKS)
+            {
+                host.write_line("% Layer 2 command on routed interface");
+                return;
+            }
+            if router_only(handler) && idx.is_none() {
+                host.write_line("% Select a routed interface or routed port-channel");
+                return;
+            }
+            binding = idx;
+        }
         if matches!(
             handler,
             SW_MODE | SW_ACCESS_VLAN | SW_TRUNK_ALLOWED | SW_TRUNK_NATIVE | crate::bridge::EDGE
@@ -705,7 +765,9 @@ impl CliSession {
             }
             return;
         }
-        let routed_mode = if let Mode::SviConfig(v) = self.mode {
+        let routed_mode = if let Some(idx) = binding {
+            Mode::IfConfig(idx)
+        } else if let Mode::SviConfig(v) = self.mode {
             let Some(i) =
                 with_switch(host, |s| s.kernel.svis.as_ref()?.vlans.get(&v).copied()).flatten()
             else {
@@ -716,57 +778,60 @@ impl CliSession {
         } else {
             self.mode
         };
-        if let Mode::SviConfig(v) = self.mode {
-            if matches!(
-                handler,
-                IF_IP_ADDRESS | IF_NO_IP_ADDRESS | IF_SHUTDOWN | IF_NO_SHUTDOWN
-            ) {
-                let error = with_switch(host, |sw| {
-                    let s = sw.kernel.svis.as_mut().unwrap();
-                    let i = s.vlans[&v];
-                    if matches!(handler, IF_SHUTDOWN | IF_NO_SHUTDOWN) {
-                        if handler == IF_SHUTDOWN {
-                            s.enabled.remove(&v);
-                        } else {
-                            s.enabled.insert(v);
-                        }
+        if let Mode::IfConfig(i) = routed_mode
+            && ((matches!(self.mode, Mode::SviConfig(_))
+                && matches!(
+                    handler,
+                    IF_IP_ADDRESS | IF_NO_IP_ADDRESS | IF_SHUTDOWN | IF_NO_SHUTDOWN
+                ))
+                || (binding.is_some() && matches!(handler, IF_IP_ADDRESS | IF_NO_IP_ADDRESS)))
+        {
+            let error = with_switch(host, |sw| {
+                let s = sw.kernel.svis.as_mut().unwrap();
+                if let Mode::SviConfig(v) = self.mode
+                    && matches!(handler, IF_SHUTDOWN | IF_NO_SHUTDOWN)
+                {
+                    if handler == IF_SHUTDOWN {
+                        s.enabled.remove(&v);
                     } else {
-                        let mut address = None;
-                        if handler == IF_IP_ADDRESS {
-                            let ip = args[2].as_str().parse::<Ipv4Addr>().unwrap();
-                            let mask = args[3].as_str().parse::<Ipv4Addr>().unwrap();
-                            let bits = u32::from(mask);
-                            if bits == 0
-                                || bits.leading_ones() != bits.count_ones()
-                                || ip.is_unspecified()
-                                || ip.is_multicast()
-                                || ip.is_broadcast()
-                            {
-                                return Some("% Invalid address or mask");
-                            }
-                            if s.stack.configured_interfaces().any(|p| {
-                                p.port != i
-                                    && p.ip.is_some_and(|other| {
-                                        p.on_subnet(ip)
-                                            || (u32::from(other) & bits) == (u32::from(ip) & bits)
-                                    })
-                            }) {
-                                return Some("% Overlapping VLAN subnet");
-                            }
-                            address = Some((ip, mask));
-                        }
-                        let iface = s.stack.interface_mut(i).unwrap();
-                        iface.ip = address.map(|a| a.0);
-                        iface.mask = address.map(|a| a.1);
+                        s.enabled.insert(v);
                     }
-                    None
-                })
-                .flatten();
-                if let Some(e) = error {
-                    host.write_line(e);
+                } else {
+                    let mut address = None;
+                    if handler == IF_IP_ADDRESS {
+                        let ip = args[2].as_str().parse::<Ipv4Addr>().unwrap();
+                        let mask = args[3].as_str().parse::<Ipv4Addr>().unwrap();
+                        let bits = u32::from(mask);
+                        if bits == 0
+                            || bits.leading_ones() != bits.count_ones()
+                            || ip.is_unspecified()
+                            || ip.is_multicast()
+                            || ip.is_broadcast()
+                        {
+                            return Some("% Invalid address or mask");
+                        }
+                        if s.stack.configured_interfaces().any(|p| {
+                            p.port != i
+                                && p.ip.is_some_and(|other| {
+                                    p.on_subnet(ip)
+                                        || (u32::from(other) & bits) == (u32::from(ip) & bits)
+                                })
+                        }) {
+                            return Some("% Overlapping VLAN subnet");
+                        }
+                        address = Some((ip, mask));
+                    }
+                    let iface = s.stack.interface_mut(i).unwrap();
+                    iface.ip = address.map(|a| a.0);
+                    iface.mask = address.map(|a| a.1);
                 }
-                return;
+                None
+            })
+            .flatten();
+            if let Some(e) = error {
+                host.write_line(e);
             }
+            return;
         }
         match handler {
             crate::nat::INSIDE..=crate::nat::CLEAR => {
@@ -867,6 +932,15 @@ impl CliSession {
                 let mode = args.get(3).and_then(|a| ChannelMode::named(a.as_str()));
                 if let Some(err) = with_switch(host, |s| {
                     let k = &mut s.kernel;
+                    if let Some(&(old, _)) = k.channels.config.get(&i)
+                        && key != Some(old)
+                        && k.channels.members(old).len() == 1
+                        && k.svis
+                            .as_ref()
+                            .is_some_and(|s| s.configured(Routed::Bundle(old)))
+                    {
+                        return Some("Remove routed port-channel addresses before the last member");
+                    }
                     if let (Some(group), Some(mode)) = (key, mode) {
                         let port = &k.ports[i as usize];
                         if port.dtp.dynamic.is_some()
@@ -885,6 +959,9 @@ impl CliSession {
                             }
                             let port = &k.ports[i as usize];
                             let peer = &k.ports[j as usize];
+                            if port.routed != peer.routed {
+                                return Some("Cannot mix routed and switched members");
+                            }
                             if port.policy != peer.policy {
                                 return Some("Incompatible spanning-tree protection");
                             }
@@ -894,6 +971,17 @@ impl CliSession {
                         }
                         if k.channels.config.get(&i) == Some(&(group, mode)) {
                             return None;
+                        }
+                        if port.routed {
+                            let s = k.svis.as_mut().unwrap();
+                            if s.configured(Routed::Physical(i)) {
+                                return Some("Remove member addresses before joining");
+                            }
+                            s.allocate(
+                                Routed::Bundle(group),
+                                format!("Port-channel{group}"),
+                                port.bandwidth_bps,
+                            );
                         }
                         k.channels.config.insert(i, (group, mode));
                     } else {
@@ -1568,7 +1656,7 @@ impl CliSession {
                                 .kernel
                                 .ports
                                 .iter()
-                                .filter(|p| p.mode.carries(*id))
+                                .filter(|p| p.carries(*id))
                                 .filter_map(|p| s.kernel.channels.bridge_name(p))
                                 .map(|name| abbrev_port(&name))
                                 .collect();

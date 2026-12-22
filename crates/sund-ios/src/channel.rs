@@ -2,6 +2,46 @@
 use crate::{Arg, Mode, handlers::*, session::apply_vlan_list};
 use sund_devices::{PortMode, switch_kernel::SwitchKernel};
 
+pub const ROUTED: u16 = 570;
+pub const BRIDGED: u16 = 571;
+use sund_devices::svi::Routed;
+pub fn convert(k: &mut SwitchKernel, i: u16, route: bool) -> Result<(), String> {
+    let s = k.svis.as_mut().ok_or("Requires a multilayer switch")?;
+    let p = &mut k.ports[i as usize];
+    if p.routed == route {
+        return Ok(());
+    }
+    if k.channels.config.contains_key(&i) {
+        return Err("Remove channel-group first".into());
+    }
+    if route {
+        if p.security.is_some()
+            || p.policy != Default::default()
+            || p.dtp.dynamic.is_some()
+            || p.tunnel
+            || p.voice.is_some()
+            || p.qinq
+            || p.path_cost.is_some()
+            || k.snooping.trusted.contains(&i)
+            || p.bpdu_disabled.is_some()
+        {
+            return Err("Remove Layer 2 policies first".into());
+        }
+        s.allocate(Routed::Physical(i), p.name.clone(), p.bandwidth_bps);
+    } else if s.configured(Routed::Physical(i)) {
+        return Err("Remove routed interface configuration first".into());
+    }
+    if let Some(&idx) = s.routed.get(&Routed::Physical(i)) {
+        s.stack.interface_mut(idx).unwrap().admin_up = false;
+    }
+    p.mode = PortMode::Access(1);
+    p.dtp = Default::default();
+    p.routed = route;
+    k.tree.invalidate(i);
+    k.topology_change();
+    Ok(())
+}
+
 pub fn number(name: &str) -> Option<u16> {
     let name = name.to_ascii_lowercase();
     name.strip_prefix("port-channel")
@@ -30,12 +70,16 @@ pub fn detail(k: &SwitchKernel, g: u16) -> Option<String> {
         .map(|&i| k.ports[i as usize].name.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let vlan = match &first.mode {
-        PortMode::Access(v) => format!("access VLAN {v}"),
-        PortMode::Trunk { native, allowed } => format!(
-            "trunk, native VLAN {native}, {} allowed VLANs",
-            allowed.len()
-        ),
+    let vlan = if first.routed {
+        "routed".into()
+    } else {
+        match &first.mode {
+            PortMode::Access(v) => format!("access VLAN {v}"),
+            PortMode::Trunk { native, allowed } => format!(
+                "trunk, native VLAN {native}, {} allowed VLANs",
+                allowed.len()
+            ),
+        }
     };
     Some(format!(
         "Port-channel{g} is {state}, {active}/{} bundled, {vlan}, members: {names}, minimum links {minimum}",

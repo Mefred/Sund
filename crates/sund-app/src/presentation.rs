@@ -16,6 +16,9 @@ impl Studio {
                 let Some(i) = k.channels.logical(port) else {
                     return true;
                 };
+                if k.ports[i as usize].routed {
+                    return false;
+                }
                 let mode = &k.ports[i as usize].mode;
                 !k.vlans
                     .keys()
@@ -25,6 +28,21 @@ impl Studio {
     pub fn tree_label(&self, id: NodeId, port: u16) -> Option<String> {
         let k = &self.net.device_as::<sund_devices::Switch>(id)?.kernel;
         let physical = k.ports.get(port as usize)?;
+        if physical.routed {
+            return Some(k.channels.config.get(&port).map_or_else(
+                || "Routed".into(),
+                |(g, _)| {
+                    format!(
+                        "Routed Po{g} · {}",
+                        if k.channels.logical(port).is_some() {
+                            "bundled"
+                        } else {
+                            "suspended"
+                        }
+                    )
+                },
+            ));
+        }
         if physical.bpdu_disabled.is_some() {
             return Some("STP err-disabled · BPDU Guard".into());
         }
@@ -112,12 +130,18 @@ impl Studio {
                 let port = i as u16;
                 let ip = pc
                     .and_then(|p| p.stack.interface(port))
-                    .or_else(|| router.and_then(|r| r.stack.interface(port)));
+                    .or_else(|| router.and_then(|r| r.stack.interface(port)))
+                    .or_else(|| {
+                        let k = &self.net.device_as::<sund_devices::Switch>(id)?.kernel;
+                        let s = k.svis.as_ref()?;
+                        s.stack.interface(*s.routed.get(&k.routed_key(port)?)?)
+                    });
                 let sw = self
                     .net
                     .device_as::<sund_devices::Switch>(id)
                     .and_then(|s| s.kernel.ports.get(i));
                 let vlan = sw.map(|p| match &p.mode {
+                    _ if p.routed => "Routed".into(),
                     sund_devices::PortMode::Access(v) if p.tunnel => format!("Tunnel VLAN {v}"),
                     sund_devices::PortMode::Access(v) if p.voice.is_some() => {
                         format!("Data {v} · voice {}", p.voice.unwrap())

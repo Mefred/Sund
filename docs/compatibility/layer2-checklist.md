@@ -41,9 +41,9 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] QinQ encapsulation and stacked tag codec
 - [x] Verify customer tag after provider egress
 - [x] Voice and service VLAN grading after JSON and SBF reopen and shutdown
-- [ ] Dual-stack routed physical switch ports
-- [ ] Routed static EtherChannel
-- [ ] Routed LACP and PAgP
+- [x] Dual-stack routed physical switch ports
+- [x] Routed static EtherChannel
+- [x] Routed LACP and PAgP
 - [x] Configurable MAC and IP load balancing
 
 ## Security

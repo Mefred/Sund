@@ -1,0 +1,160 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "Routed campus uplinks",
+  "positions": {
+    "SW0": [
+      260,
+      180
+    ],
+    "SW1": [
+      540,
+      180
+    ],
+    "PC0": [
+      40,
+      180
+    ],
+    "PC1": [
+      760,
+      180
+    ]
+  },
+  "nodes": [
+    {
+      "name": "SW0",
+      "kind": "switch",
+      "config": [
+        "ip routing",
+        "ipv6 unicast-routing",
+        "interface Fa0/3",
+        "no switchport",
+        "ip address 10.1.0.1 255.255.255.0",
+        "ipv6 address 2001:db8:1::1/64",
+        "exit",
+        "ip route 10.2.0.0 255.255.255.0 10.12.0.2",
+        "ipv6 route 2001:db8:2::/64 2001:db8:12::2"
+      ],
+      "model": {
+        "type": "profile",
+        "id": 16
+      }
+    },
+    {
+      "name": "SW1",
+      "kind": "switch",
+      "config": [
+        "ip routing",
+        "ipv6 unicast-routing",
+        "interface Fa0/3",
+        "no switchport",
+        "ip address 10.2.0.1 255.255.255.0",
+        "ipv6 address 2001:db8:2::1/64",
+        "exit",
+        "ip route 10.1.0.0 255.255.255.0 10.12.0.1",
+        "ipv6 route 2001:db8:1::/64 2001:db8:12::1"
+      ],
+      "model": {
+        "type": "profile",
+        "id": 16
+      }
+    },
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.1.0.10 255.255.255.0",
+        "ipconfig /dg 10.1.0.1",
+        "ipconfig /ipv6 2001:db8:1::10/64",
+        "ipconfig /gw6 2001:db8:1::1"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 10.2.0.10 255.255.255.0",
+        "ipconfig /dg 10.2.0.1",
+        "ipconfig /ipv6 2001:db8:2::10/64",
+        "ipconfig /gw6 2001:db8:2::1"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "SW0",
+        "port": "Fa0/1"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/2"
+      }
+    },
+    {
+      "a": {
+        "node": "SW0",
+        "port": "Fa0/2"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/3"
+      }
+    },
+    {
+      "a": {
+        "node": "PC1",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/3"
+      }
+    }
+  ],
+  "activity": {
+    "instructions": "On both switches convert Fa0/1 and Fa0/2 with no switchport and join group 1 in active LACP mode. Address Port-channel1 with 10.12.0.1/30 and 2001:db8:12::1/64 on SW0, .2 and ::2 on SW1. Verify both protocols, then disconnect one member and repeat.",
+    "objectives": [
+      {
+        "title": "Bundle two active members",
+        "points": 2,
+        "check": {
+          "type": "ether-channel",
+          "device": "SW0",
+          "group": 1,
+          "mode": "active",
+          "members": 2
+        }
+      },
+      {
+        "title": "Reach PC1",
+        "points": 4,
+        "check": {
+          "type": "connectivity",
+          "from": "PC0",
+          "to": "10.2.0.10",
+          "min_success_pct": 100
+        }
+      },
+      {
+        "title": "Reach PC1 over IPv6",
+        "points": 4,
+        "check": {
+          "type": "ipv6-echo",
+          "device": "PC0",
+          "to": "2001:db8:2::10"
+        }
+      }
+    ]
+  }
+}

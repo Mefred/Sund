@@ -441,3 +441,17 @@ switch uplink. Inspect `show interfaces status err-disabled`. Remove the
 offending policy or cabling and cycle `shutdown` then `no shutdown`.
 For timed recovery configure `errdisable recovery cause bpduguard` globally
 and inspect `show errdisable recovery`. A new BPDU can disable the port again.
+
+### Routed campus uplinks
+
+Open [Routed campus uplinks](routed-bundle.sund). The PCs have dual-stack
+gateways on Fa0/3. Static routes on the multilayer switches point to missing
+next hops. On both switches configure Fa0/1 and Fa0/2 separately with
+`no switchport` followed by `channel-group 1 mode active`. On SW0 configure
+`interface Port-channel1` with `ip address 10.12.0.1 255.255.255.252` and
+`ipv6 address 2001:db8:12::1/64`. Use 10.12.0.2 and 2001:db8:12::2 on SW1.
+
+Advance simulation, inspect `show etherchannel summary` and `show ip route`,
+then grade. Disconnect one member and ping 10.2.0.10 and 2001:db8:2::10 from PC0.
+Both should remain reachable. Removing the second link withdraws the connected
+uplink network. Restore both links before grading for full membership credit.

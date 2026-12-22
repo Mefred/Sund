@@ -102,6 +102,7 @@ pub struct SwitchPort {
     pub bandwidth_bps: u64,
     /// Description.
     pub description: String,
+    pub routed: bool,
     pub dtp: crate::vlan_control::Negotiation,
     pub voice: Option<u16>,
     pub tunnel: bool,
@@ -128,6 +129,16 @@ impl SwitchPort {
         if !self.description.is_empty() {
             lines.push(format!("interface {}", self.name));
             lines.push(format!(" description {}", self.description));
+        }
+        if self.routed {
+            if lines.is_empty() {
+                lines.push(format!("interface {}", self.name));
+            }
+            lines.push(" no switchport".into());
+            if !self.admin_up {
+                lines.push(" shutdown".into());
+            }
+            return lines;
         }
         if let Some(mode) = self.dtp.dynamic {
             if lines.is_empty() {
@@ -325,7 +336,9 @@ impl SwitchKernel {
         }
 
         if let Some(msg) = sund_packet::vlan::Message::parse(&frame) {
-            self.control_rx(ctx, port, &frame, msg);
+            if !ingress.routed {
+                self.control_rx(ctx, port, &frame, msg);
+            }
             return;
         }
         if frame.dst == crate::lacp::GROUP || frame.dst == sund_packet::pagp::GROUP {
@@ -335,6 +348,10 @@ impl SwitchKernel {
         let Some(logical) = self.channels.logical(port) else {
             return;
         };
+        if ingress.routed {
+            self.routed_rx(ctx, port, frame);
+            return;
+        }
         if matches!(frame.dst, crate::stp::GROUP | crate::stp::PV_GROUP) {
             self.bpdu(ctx, port, logical, frame);
             return;

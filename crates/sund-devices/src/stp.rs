@@ -512,7 +512,7 @@ impl Tree {
         self.elect(ctx, ports, channels) || changed
     }
     fn active(&self, p: &SwitchPort) -> bool {
-        p.is_forwarding() && (self.msti || self.vlan == 0 || p.carries(self.vlan))
+        !p.routed && p.is_forwarding() && (self.msti || self.vlan == 0 || p.carries(self.vlan))
     }
     fn elect(
         &mut self,
@@ -567,6 +567,7 @@ impl Tree {
                     now.saturating_sub(received).as_secs() + 1
                 };
             if channels.logical(i) != Some(i)
+                || ports[i as usize].routed
                 || !ports[i as usize].is_forwarding()
                 || (!self.msti && self.vlan != 0 && !ports[i as usize].carries(self.vlan))
                 || (self.rapid

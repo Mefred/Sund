@@ -32,7 +32,7 @@ differences are validated by controlled observation where possible (see
 | MSTP | 🔶 | Region name, revision, VLAN mapping, internal elections and common boundaries. Three single-switch regions tested. Redundant internal paths across regions and external wire compatibility need further validation |
 | DTP and VTP | 🔶 | Dynamic auto/desirable, nonegotiate and domain revision updates for Ethernet VLANs 1–1005. Unauthenticated VTPv2 subset with no digest validation. No hardware interoperability claim |
 | Voice and provider VLANs | 🔶 | Tagged voice on access ports and explicit QinQ provider trunks. No automatic phone provisioning |
-| EtherChannel | 🔶 | Layer 2 Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, source/destination MAC and IP hashing, aggregate STP cost and member failover. No routed bundles or hardware PAgP interoperability claim |
+| EtherChannel | 🔶 | Layer 2 and dual-stack routed Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, source/destination MAC and IP hashing, aggregate STP cost and member failover. No hardware PAgP interoperability claim |
 | ARP | 🔶 | RFC 826 learning and retries, PC conflict probes and gratuitous announcements. No continuous defense policy |
 | IPv4 forwarding, longest-prefix | 🔶 | Configurable egress MTU, fragmentation, bounded reassembly and quoted PMTU feedback. Fragmentation of packets with options remains unsupported |
 | Floating static routes | 🔶 | Recursive IPv4 next hops, static ECMP by address pair, administrative failover and physical interface tracking. No IP SLA tracking |
@@ -128,5 +128,5 @@ two-port bridge, 24- and 48-port gigabit L2 switches and 1841, 1941, 2811, 2911,
 4331 router profiles. Profiles select port layouts and share kernels.
 Router naming uses two-part Ethernet indices even for newer models.
 Multilayer profiles 16, 17 and 18 provide 24 FastEthernet plus two gigabit ports, 24 gigabit ports and eight gigabit ports respectively.
-Wireless, removable modules, routed physical switch ports and chassis-specific
+Wireless, removable modules and chassis-specific
 operating systems are outside this implementation.

@@ -586,7 +586,7 @@ pub fn build_tables() -> ModeTables {
     );
     global.add(
         &[L("interface"), L("port-channel"), P(ParamKind::Number)],
-        "Configure an existing Layer 2 bundle",
+        "Configure an existing bundle",
         PORT_CHANNEL,
     );
     let mut svi = Node::default();
@@ -734,6 +734,16 @@ pub fn build_tables() -> ModeTables {
     );
     pc.add(&[L("exit")], "Close the console", EXIT);
 
+    iface.add(
+        &[L("no"), L("switchport")],
+        "Convert to a routed interface",
+        crate::channel::ROUTED,
+    );
+    iface.add(
+        &[L("switchport")],
+        "Return to Layer 2 switching",
+        crate::channel::BRIDGED,
+    );
     let mut channel_config = iface.clone();
     channel_config.add(
         &[L("port-channel"), L("min-links"), P(ParamKind::Number)],
@@ -1188,6 +1198,37 @@ pub fn ip_interface_brief_rows(host: &mut dyn CliHost) -> Vec<(String, String, S
                 let k = &mut dev.as_any_mut().downcast_mut::<Switch>().unwrap().kernel;
                 k.sync_svis(ctx);
                 if let Some(s) = &k.svis {
+                    for (&key, &idx) in &s.routed {
+                        use sund_devices::svi::Routed;
+                        let enabled = match key {
+                            Routed::Physical(j) if k.routed_key(j) == Some(key) => {
+                                k.ports[j as usize].admin_up
+                            }
+                            Routed::Bundle(g)
+                                if k.channels
+                                    .members(g)
+                                    .iter()
+                                    .any(|&j| k.ports[j as usize].routed) =>
+                            {
+                                !k.channels.disabled.contains(&g)
+                            }
+                            _ => continue,
+                        };
+                        let i = s.stack.interface(idx).unwrap();
+                        rows.push((
+                            i.name.clone(),
+                            i.ip.map_or_else(|| "unassigned".into(), |ip| ip.to_string()),
+                            if !enabled {
+                                "administratively down"
+                            } else if i.admin_up {
+                                "up"
+                            } else {
+                                "down"
+                            }
+                            .into(),
+                            if i.admin_up { "up" } else { "down" }.into(),
+                        ));
+                    }
                     for (&v, &idx) in &s.vlans {
                         let i = s.stack.interface(idx).unwrap();
                         let status = if i.admin_up {

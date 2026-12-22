@@ -59,6 +59,7 @@ impl Switch {
                 mode: PortMode::Access(1),
                 bandwidth_bps: p.default_bandwidth_bps,
                 description: String::new(),
+                routed: false,
                 dtp: Default::default(),
                 voice: None,
                 tunnel: false,
@@ -151,9 +152,6 @@ impl Switch {
                 lines.push("exit".into());
             }
         }
-        if let Some(s) = &self.kernel.svis {
-            s.config(&mut lines);
-        }
         let policy = &self.kernel.snooping;
         if policy.enabled {
             lines.push("ip dhcp snooping".into());
@@ -195,6 +193,9 @@ impl Switch {
                 " shutdown".into(),
                 "exit".into(),
             ]);
+        }
+        if let Some(s) = &self.kernel.svis {
+            s.config(&mut lines);
         }
         self.kernel.vtp.config(&mut lines);
         let balance = self.kernel.channels.balance;

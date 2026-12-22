@@ -136,6 +136,7 @@ worker.onmessage = ({ data: r }) => {
     "open",
     "demo",
     "triangle",
+    "routedLab",
     "trunkLab",
     "guards",
     "mst",
@@ -178,6 +179,7 @@ worker.onmessage = ({ data: r }) => {
         "reset",
         "new",
         "triangle",
+        "routedLab",
         "trunkLab",
         "guards",
         "mst",
@@ -655,7 +657,7 @@ function inspect() {
             '<button class="model">' + icon(n.kind) + esc(n.name) + "</button>",
         )
         .join("") +
-      '<h4>Workspace</h4><button id="demo">Load example lab</button><button id="triangle">STP · Redundant campus</button><button id="guards">STP · Protect the root</button><button id="trunkLab">DTP · Negotiated uplink</button><button id="mst">MST · Regional load sharing</button><button id="access">ACL · Research network</button><button id="relay">DHCP · Remote classroom</button>';
+      '<h4>Workspace</h4><button id="demo">Load example lab</button><button id="triangle">STP · Redundant campus</button><button id="guards">STP · Protect the root</button><button id="routedLab">LACP · Routed uplinks</button><button id="trunkLab">DTP · Negotiated uplink</button><button id="mst">MST · Regional load sharing</button><button id="access">ACL · Research network</button><button id="relay">DHCP · Remote classroom</button>';
     el.querySelectorAll("button.model").forEach(
       (b, i) =>
         (b.onclick = () => {
@@ -676,6 +678,7 @@ function inspect() {
     on("access", () => {
       if (confirmChange()) send("access");
     });
+    on("routedLab", () => { if (confirmChange()) send("routedLab"); });
     on("trunkLab", () => { if (confirmChange()) send("trunkLab"); });
     on("mst", () => { if (confirmChange()) send("mst"); });
     on("guards", () => { if (confirmChange()) send("guards"); });

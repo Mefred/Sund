@@ -25,7 +25,7 @@ impl SwitchPort {
             })
     }
     pub fn carries(&self, v: u16) -> bool {
-        self.voice == Some(v) || self.mode.carries(v)
+        !self.routed && (self.voice == Some(v) || self.mode.carries(v))
     }
     pub fn native(&self, v: u16) -> bool {
         self.voice != Some(v) && self.mode.is_native_for(v)

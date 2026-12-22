@@ -187,6 +187,9 @@ pub fn execute(
                 .ports
                 .iter()
                 .map(|p| {
+                    if p.routed {
+                        return format!("{} switchport disabled (routed)", p.name);
+                    }
                     format!(
                         "{} admin {} operational {} peer {}{}{}{}",
                         p.name,

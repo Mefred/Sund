@@ -339,7 +339,7 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                         t.id(mac),
                         t.ports.iter().any(|(&i, p)| {
                             p.state == sund_devices::stp::State::Forwarding
-                                && k.ports[i as usize].mode.carries(*vlan)
+                                && k.ports[i as usize].carries(*vlan)
                         }),
                     ))
                 });
@@ -525,7 +525,8 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                                 format!("tunnel {} {:?}", p.tunnel, p.mode),
                             ),
                             Task::AccessVlan { vlan, .. } => (
-                                p.mode == PortMode::Access(*vlan)
+                                !p.routed
+                                    && p.mode == PortMode::Access(*vlan)
                                     && kernel.vlans.contains_key(vlan),
                                 format!("access VLAN {vlan}"),
                             ),

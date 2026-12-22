@@ -289,6 +289,27 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
+    await click("routedLab");
+    await page.waitForFunction(() => view.title === "Routed campus uplinks");
+    for (const i of [0, 1]) {
+      await device(i);
+      for (const c of [
+        "enable", "conf t", "int fa0/1", "no switchport",
+        "channel-group 1 mode active", "exit", "int fa0/2", "no switchport",
+        "channel-group 1 mode active", "exit", "int po1",
+        `ip address 10.12.0.${i + 1} 255.255.255.252`,
+        `ipv6 address 2001:db8:12::${i + 1}/64`, "end",
+      ]) await command(c);
+    }
+    await click("skip");
+    await page.waitForFunction(() => view.nodes[0].ports[0].tree.includes("Routed Po1"));
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
     await click("trunkLab");
     await page.waitForFunction(() => view.title === "Negotiated uplink");
     await device(1);
