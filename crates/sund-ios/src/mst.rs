@@ -8,7 +8,7 @@ use crate::{
 };
 use sund_devices::switch_kernel::SwitchKernel;
 pub const ENTER: u16 = 530;
-const NAME: u16 = 531;
+pub const NAME: u16 = 531;
 const REV: u16 = 532;
 const MAP: u16 = 533;
 const REMOVE: u16 = 534;

@@ -1063,7 +1063,7 @@ impl CliSession {
                 }
             }
             crate::mst::ENTER => self.mode = Mode::MstConfig,
-            crate::mst::ENTER..=crate::mst::CONFIG => {
+            crate::mst::NAME..=crate::mst::CONFIG => {
                 if let Some(result) =
                     with_switch(host, |s| crate::mst::execute(&mut s.kernel, handler, args))
                 {

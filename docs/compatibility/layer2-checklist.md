@@ -40,6 +40,7 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] Voice VLAN classification
 - [x] QinQ encapsulation and stacked tag codec
 - [x] Verify customer tag after provider egress
+- [x] Voice and service VLAN grading after JSON and SBF reopen and shutdown
 - [ ] Dual-stack routed physical switch ports
 - [ ] Routed static EtherChannel
 - [ ] Routed LACP and PAgP

@@ -320,3 +320,55 @@ fn vtp_rejects_incomplete_out_of_order_and_expired_updates() {
     send(&mut s, &frames);
     assert_eq!(sw(&s, 2).vtp.accepted, 1);
 }
+
+#[test]
+fn voice_and_tunnel_objectives_require_matching_live_ports_after_replay() {
+    use sund_activity::{Activity, Objective, Task};
+    let mut s = lab();
+    let checks = [
+        Task::VoiceVlan {
+            device: "SW1".into(),
+            interface: "Fa0/3".into(),
+            vlan: 50,
+        },
+        Task::TunnelVlan {
+            device: "SW2".into(),
+            interface: "Fa0/3".into(),
+            vlan: 200,
+        },
+    ];
+    s.doc.activity = Some(Activity {
+        objectives: checks
+            .into_iter()
+            .enumerate()
+            .map(|(i, check)| Objective {
+                title: format!("Port policy {}", i + 1),
+                points: 5,
+                requires: None,
+                hint: String::new(),
+                check,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    assert!(s.grade().unwrap().contains("Score 0/10"));
+    config(&mut s, "SW1", &["int fa0/3", "switchport voice vlan 50"]);
+    assert!(s.grade().unwrap().contains("Score 5/10"));
+    config(
+        &mut s,
+        "SW2",
+        &[
+            "int fa0/3",
+            "switchport access vlan 200",
+            "switchport mode dot1q-tunnel",
+        ],
+    );
+    for bytes in [s.doc.to_sbf().unwrap(), s.doc.to_json().into_bytes()] {
+        let mut reopened = Studio::open("ports.sund", &bytes).unwrap().0;
+        let report = reopened.grade().unwrap();
+        assert!(report.contains("Score 10/10"), "{report}");
+        cmd(&mut reopened, "SW2", "enable");
+        config(&mut reopened, "SW2", &["int fa0/3", "shutdown"]);
+        assert!(reopened.grade().unwrap().contains("Score 5/10"));
+    }
+}
