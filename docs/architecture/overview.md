@@ -72,8 +72,10 @@ Kernels + devices:
   `datagram.rs` handles IPv4 fragmentation, reassembly and quoted PMTU
   feedback. `tcp.rs` owns stream sequence spaces, receive and send queues,
   congestion and virtual retransmission deadlines. The same connection handles
-  both families. `tcp/options.rs` encodes scaled windows and updates the SACK
-  scoreboard. `tcp/v6.rs` handles IPv6 checksums, closed ports and ICMPv6
+  both families. `tcp/options.rs` handles scaled windows, timestamps and
+  duplicate SACK blocks. `tcp/recovery.rs` walks merged ranges relative to
+  the oldest unacknowledged byte to estimate data in flight and select repairs.
+  IPv6 socket zones identify simulated interfaces and stay off the wire. `tcp/v6.rs` handles IPv6 checksums, closed ports and ICMPv6
   path MTU feedback. `sockets.rs` dispatches
   application datagrams. None of these modules opens an operating system socket.
   The saved configuration reproduces interface and route settings. Live sockets,

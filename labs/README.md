@@ -185,6 +185,15 @@ Compare identification and byte offsets across both links. Each router
 forwards the fragments independently. The destination reassembles the
 request and generates a new echo reply.
 
+For the socket exercises, run `cargo test -p sund-app --test ipv6 link_local_transport`
+and `cargo test -p sund-app --test ipv6 jumbo_udp`. The first test uses
+zone 2 on R0 and zone 1 on R1 for the same link. The second configures
+200000-byte router MTUs, reopens the saved lab and configures the two PC
+MTUs through the Rust API. It verifies a 150,001-byte UDP echo, reduces
+the R0 egress MTU to 90000 and checks that the next oversized send fails
+locally after Packet Too Big feedback. On the same path, a 120,000-byte
+TCP write triggers resegmentation and arrives intact.
+
 In privileged EXEC on R0, add a second advertised prefix.
 
 ```text

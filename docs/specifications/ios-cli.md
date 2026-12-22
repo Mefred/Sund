@@ -217,6 +217,8 @@ egress interface for a link-local gateway, for example
 subinterface configure dot1Q encapsulation first. Use `ipv6 mtu 1280`,
 `ipv6 nd ra lifetime 180`, `ipv6 nd ra interval 30` and
 `ipv6 nd ra suppress all` to exercise MTU and discovery behavior.
+The simulated IPv6 MTU ranges from 1280 to 262144 bytes and defaults to 1500.
+Larger values allow testing jumbo paths independently of physical Ethernet hardware.
 The corresponding `no` commands omit numeric values. A lifetime of zero withdraws
 the default router while keeping the advertised prefix available.
 Each configured global /64 is advertised by default. The command

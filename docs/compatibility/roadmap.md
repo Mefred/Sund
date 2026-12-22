@@ -34,9 +34,10 @@
 5. **Transport and addressing** 🔶 Dual-stack TCP and UDP sockets, routed
    fragmentation, PMTU discovery, static ECMP and tracking, dual-stack traces,
    IPv6 SVIs, per-prefix SLAAC lifetimes and both redirect paths have integration
-   coverage. TCP negotiates SACK and window scaling. Extend loss recovery tests
-   with longer loss bursts and receiver reneging. Next priorities include TCP
-   timestamps, scoped application sockets and DHCPv4 renewal.
+   coverage. TCP negotiates timestamps and tracks duplicate SACKs. IPv6
+   sockets support link-local zones and bounded TCP and UDP jumbograms. Extend
+   tests for receiver reneging, long loss bursts and urgent data.
+   Next priorities include DHCPv4 renewal and application multicast.
 6. **Performance pass** 📋: release-build profiling, allocator tuning,
    snapshot-on-write for GUI undo.
 

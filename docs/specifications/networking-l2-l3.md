@@ -15,7 +15,7 @@ are noted where known.
 * 802.1Q tags parsed/encoded in header position; multiple tags supported by
   the format (802.1ad TPIDs not yet distinguished).
 * Default network MTU is 1500 bytes. IPv4 accepts 68–1500 and IPv6
-  accepts 1280–1500 on routed interfaces.
+  accepts 1280–262144 on routed interfaces.
 
 ## 2. Switching (802.1D subset)
 
@@ -146,8 +146,12 @@ show both endpoints of a routed connection.
   `udp6_recv_from`, `udp6_close` and `udp6_echo` with `SocketAddrV6`.
   Bind a global address or `[::]:0` for an ephemeral wildcard socket.
   Ports 546 and 547 are reserved for DHCPv6. Application peers must use
-  unicast addresses with no scope ID or flow label. Link-local peers
-  remain unsupported. IPv6 UDP checksums are mandatory.
+  unicast addresses with zero flow information. IPv6 UDP checksums are mandatory.
+  For both TCP and UDP, use `ipv6::endpoint_on(port_index, ip, port)`
+  for a [link-local zone](https://www.rfc-editor.org/rfc/rfc4007.html).
+  The scope ID is the local logical interface index plus one. Global
+  addresses use zero. A received peer carries the receiving node's zone.
+  The selected interface must be operational with a preferred link-local address.
 * `udp6_take_error` consumes the last asynchronous ICMPv6 error. The
   receiver compares quoted addresses and UDP headers against up to 128
   sends from the last 60 virtual seconds. A matching Packet Too Big
@@ -159,7 +163,7 @@ show both endpoints of a routed connection.
   For IPv6 use `tcp6_listen`, `tcp6_accept` and `tcp6_connect` with
   `SocketAddrV6`. The same port can have one wildcard listener per family.
   Both families share `tcp_unlisten`, `tcp_status`, `tcp_read`, `tcp_write`
-  and `tcp_shutdown`. Scoped link-local application endpoints remain unsupported.
+  and `tcp_shutdown`.
   Each stack allows 256 streams. Receive and transmit capacities are 128 KiB
   and 256 KiB per stream. ACKs advance the byte sequence, and the smaller
   of the receive window and congestion window bounds new transmissions.
@@ -177,12 +181,22 @@ show both endpoints of a routed connection.
   shifts at 14. A peer without this option uses a 16-bit window.
 * [Selective ACKs](https://www.rfc-editor.org/rfc/rfc2018.html) report up to
   four merged ranges, most recent first. The sender retains up to 128 ranges
-  relative to the first unacknowledged byte. Fast retransmit repairs the
-  first hole and a partial ACK can trigger the next repair. Timeout discards
-  selective state. Only cumulative ACKs free bytes. The implementation uses
-  bounded Reno recovery and does not implement DSACK or a complete RFC 6675
-  pipe estimator. `tcp_status` exposes negotiation and selectively acknowledged
-  bytes. IPv6 Packet Too Big feedback must quote a sequence in flight before
+  relative to the first unacknowledged byte. Negotiated timestamps leave
+  room for three ranges. A [DSACK](https://www.rfc-editor.org/rfc/rfc2883.html)
+  reports a duplicate range first. The sender counts these reports separately.
+  They do not undo congestion control decisions.
+* [SACK recovery](https://www.rfc-editor.org/rfc/rfc6675.html) uses newly
+  acknowledged ranges for limited transmit. The pipe estimate counts unsacked
+  originals still considered in flight and retransmitted copies. The sender
+  prioritizes inferred losses, new data, then suspected holes. ACK progress
+  can permit a single rescue retransmission. Only cumulative ACKs free bytes.
+  Timeout resets the scoreboard and guards against premature reentry.
+* [Timestamps](https://www.rfc-editor.org/rfc/rfc7323.html) use wrapping
+  virtual milliseconds. Echoes sample RTT on advancing ACKs. Protection
+  against wrapped sequences (PAWS) rejects older timestamps until the
+  24-day idle limit. `tcp_status` exposes negotiation, DSACK count,
+  recovery state and selectively acknowledged bytes. IPv6 Packet Too Big
+  feedback must quote a sequence in flight before
   reducing the MSS and triggering resegmentation.
 
 ## 5. ICMP (RFC 792)
@@ -359,7 +373,25 @@ around a Fragment header and rejects fragmented Neighbor Discovery.
 See [RFC 8200](https://www.rfc-editor.org/rfc/rfc8200.html),
 [RFC 5722](https://www.rfc-editor.org/rfc/rfc5722.html) and
 [RFC 6980](https://www.rfc-editor.org/rfc/rfc6980.html).
-Jumbograms, IPsec, general routing headers, DHCPv6 relay and dynamic
+
+Sund sends [IPv6 jumbograms](https://www.rfc-editor.org/rfc/rfc2675.html)
+with an eight-byte Hop-by-Hop header containing the Jumbo Payload option.
+UDP payloads above 65,527 bytes use zero IPv6 and UDP length fields.
+The checksum includes the full 32-bit transport length. Both UDP send
+methods require the entire jumbogram to fit the path. The simulator caps
+packets at 262,144 bytes including all headers, leaving 262,088 bytes
+for jumbo UDP data. The decoder checks option alignment, uniqueness and
+length, preserves additional Hop-by-Hop options across forwarding and
+rejects fragment headers in the jumbo chain.
+
+IPv6 TCP treats an advertised MSS of 65535 as unconstrained by the peer.
+The path MTU, TCP options, receive window and congestion window still
+bound transmissions. Jumbo segments reserve eight bytes for the extra
+header. A matching ICMPv6 Packet Too Big can trigger resegmentation even
+when the new path MTU exceeds 65535. Sund does not expose TCP urgent data
+or implement jumbo urgent pointer handling.
+
+IPsec, general routing headers, DHCPv6 relay and dynamic
 IPv6 routing remain open.
 
 ### Single-area OSPFv2

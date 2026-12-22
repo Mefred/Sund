@@ -20,6 +20,8 @@ Use [console diagnostics](docs/specifications/ios-cli.md#packet-diagnostics)
 to vary probe sizes, trace hops and check duplicate addresses. The
 [transport labs](crates/sund-devices/tests/transport.rs) exercise stream
 backpressure, link loss and fragmentation through the Rust socket API.
+The [IPv6 integration tests](crates/sund-app/tests/ipv6.rs) cover link-local
+TCP and UDP on multihomed routers and a 150,001-byte UDP echo with MTU feedback.
 For a packet-level walkthrough, try the [dual-stack transport and SLAAC
 exercises](labs/README.md#ipv6-transport-and-address-lifetimes).
 
