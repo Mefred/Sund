@@ -1103,3 +1103,77 @@ fn mst_boundary_connects_legacy_and_per_vlan_neighbors() {
         );
     }
 }
+
+#[test]
+fn classic_tcn_retries_until_root_acknowledges() {
+    let mut s = lab();
+    solve(&mut s);
+    run(&mut s, 25);
+    // Suppress the root's replies across the learning-to-forwarding transition,
+    // for less than max age so the downstream root port stays elected.
+    config(&mut s, "SW0", &["int fa0/1", "span bpdufilter enable"]);
+    let sent = |s: &Studio| {
+        s.net
+            .log()
+            .entries()
+            .filter(|e| {
+                e.node == Some(NodeId(1))
+                    && e.port == Some(0)
+                    && matches!(e.kind, sund_sim::LogKind::FrameTx)
+                    && e.text.contains("STP topology change notification")
+            })
+            .count()
+    };
+    let initial = sent(&s);
+    run(&mut s, 12);
+    assert!(sent(&s) >= initial + 2);
+    config(&mut s, "SW0", &["int fa0/1", "no span bpdufilter"]);
+    run(&mut s, 10);
+    assert!(s.net.log().entries().any(|e| e.node == Some(NodeId(1))
+        && e.port == Some(0)
+        && matches!(e.kind, sund_sim::LogKind::FrameRx)
+        && e.text.contains("TCA 1")));
+    let recovered = sent(&s);
+    run(&mut s, 14);
+    assert_eq!(sent(&s), recovered);
+}
+
+#[test]
+fn three_regions_compare_external_cost_and_recover() {
+    let mut s = mst_lab();
+    config(&mut s, "SW0", &["span mst 0 priority 4096"]);
+    for (name, region) in [("SW1", "North"), ("SW2", "South")] {
+        config(
+            &mut s,
+            name,
+            &["span mst configuration", &format!("name {region}"), "exit"],
+        );
+    }
+    config(&mut s, "SW1", &["int fa0/1", "span cost 11"]);
+    config(
+        &mut s,
+        "SW2",
+        &[
+            "int fa0/1",
+            "span cost 13",
+            "exit",
+            "int fa0/2",
+            "span cost 31",
+        ],
+    );
+    for (cost, port) in [(24, 0), (7, 1), (24, 0)] {
+        config(
+            &mut s,
+            "SW2",
+            &[
+                "int fa0/2",
+                &format!("span cost {}", if port == 1 { 7 } else { 31 }),
+            ],
+        );
+        run(&mut s, 30);
+        let tree = &s.net.device_as::<Switch>(NodeId(2)).unwrap().kernel.tree;
+        assert_eq!(tree.cost, cost);
+        assert!(state(&s, port).contains("Root"), "{}", state(&s, port));
+        assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"));
+    }
+}

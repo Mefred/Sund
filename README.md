@@ -6,6 +6,13 @@ Packet Tracer, with the long-term goal of extensive functional and
 file-format compatibility — while being substantially more modern,
 performant, extensible, and maintainable.
 
+## Switching labs
+
+Try [Root Guard and PortFast](labs/guards.sund), [MST path sharing](labs/mst.sund)
+and [DTP and VTP](labs/trunk.sund). Each includes graded objectives. See the
+[walkthroughs](labs/README.md#switching-control-plane) and
+[Layer 2 checklist](docs/compatibility/layer2-checklist.md).
+
 ## Status
 
 Build a lab in the browser or on the desktop, configure the devices through

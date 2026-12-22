@@ -215,24 +215,16 @@ impl Tree {
         }
     }
     pub fn allows(&self, port: u16, vlan: u16, learn: bool) -> bool {
-        if self.mst && self.ports.get(&port).is_some_and(|p| p.boundary) {
-            return if learn {
+        if let Some(p) = self.ports.get(&port)
+            && (p.boundary || p.inconsistent == Some(Inconsistent::Pvid))
+        {
+            let common = if learn {
                 self.learning(port)
             } else {
                 self.forwarding(port)
             };
-        }
-        if self
-            .ports
-            .get(&port)
-            .is_some_and(|p| p.boundary || p.inconsistent == Some(Inconsistent::Pvid))
-        {
-            if !(if learn {
-                self.learning(port)
-            } else {
-                self.forwarding(port)
-            }) {
-                return false;
+            if !common || (self.mst && p.boundary) {
+                return common;
             }
         }
         !self.ports.contains_key(&port)

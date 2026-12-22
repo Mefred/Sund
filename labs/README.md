@@ -423,3 +423,21 @@ tree forwarding, election and database exchange. Verify the following.
 - Each leader has three Full neighbors. The other routers have two each.
 - The ping succeeds again. Grade to check the final election, routes and
   reachability. The score does not track whether you interrupted the link.
+
+## Switching control plane
+
+Open each file locally, use the named switch consoles and run the activity
+grader. Enter configuration commands after `enable` and `configure terminal`.
+Return to privileged mode with `end` before verification.
+
+| Graded lab | Changes to make | Evidence to inspect |
+|---|---|---|
+| [Guard the root](guards.sund) | On SW0 Fa0/1 set `spanning-tree guard root`. On SW1 Fa0/3 set `spanning-tree portfast`. | Advance 60 seconds. Check `show spanning-tree inconsistentports` on SW0 and ping across the surviving path. |
+| [Two regional trees](mst.sund) | On SW1 set `spanning-tree mst 1 priority 4096`. On SW2 set `spanning-tree mst 2 priority 4096`. | Compare `show spanning-tree mst configuration` and `show spanning-tree mst`. VLANs 10 and 20 should elect different roots. |
+| [Negotiated uplink](trunk.sund) | On SW2 Fa0/1 set `switchport mode dynamic desirable`. Advance 60 seconds. On SW2 Fa0/3 set `switchport access vlan 25`. | Compare `show dtp interface` and `show vtp status` before and after negotiation. Verify a received update and ping PC1 from PC0. |
+
+For a failure drill, enable `spanning-tree bpduguard enable` on a live
+switch uplink. Inspect `show interfaces status err-disabled`. Remove the
+offending policy or cabling and cycle `shutdown` then `no shutdown`.
+For timed recovery configure `errdisable recovery cause bpduguard` globally
+and inspect `show errdisable recovery`. A new BPDU can disable the port again.

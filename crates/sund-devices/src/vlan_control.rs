@@ -111,24 +111,29 @@ impl SwitchKernel {
     }
     pub fn control_tick(&mut self, c: &mut NetCtx) {
         let now = c.now().as_duration();
-        for (&i, _) in &self.tree.ports {
+        let mut expired = Vec::new();
+        for &i in self.tree.ports.keys() {
             let p = &mut self.ports[i as usize];
-            if p.dtp.dynamic.is_none() || p.dtp.silent || !p.is_forwarding() {
-                continue;
-            }
             if p.dtp
                 .peer
                 .is_some_and(|(_, at)| now.saturating_sub(at) >= Duration::from_secs(90))
             {
+                if p.dtp.dynamic.is_some() && matches!(p.mode, PortMode::Trunk { .. }) {
+                    expired.push(i);
+                    c.log(LogKind::IfState, Some(i), "DTP expired, access mode");
+                }
                 p.reset_dtp();
-                self.mac_table
-                    .retain(|_, m| m.port != i || m.entry_type == "STATIC");
-                c.log(LogKind::IfState, Some(i), "DTP expired, access mode");
             }
-            if now >= p.dtp.next {
+            if p.dtp.dynamic.is_some() && !p.dtp.silent && p.is_forwarding() && now >= p.dtp.next {
                 c.transmit(i, p.offer().frame(p.mac, &self.vtp.domain));
                 p.dtp.next = now + Duration::from_secs(30);
             }
+        }
+        for i in expired {
+            self.tree.invalidate(i);
+            self.vtp.updates.remove(&i);
+            self.mac_table
+                .retain(|_, m| m.port != i || m.entry_type == "STATIC");
         }
         self.vtp.updates.retain(|_, u| u.expires > now);
         if self.vtp.domain.is_empty()
@@ -184,6 +189,7 @@ impl SwitchKernel {
                     PortMode::Access(p.dtp.access)
                 };
                 self.tree.invalidate(i);
+                self.vtp.updates.remove(&i);
                 self.topology_change();
                 c.log(
                     LogKind::IfState,

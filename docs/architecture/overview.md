@@ -265,3 +265,40 @@ for that inside host from all three indexes.
 Saved projects replay IOS configuration. Dynamic translations belong to
 the running simulation. The PAT activity check correlates the grading
 fork's ICMP session identifier with a live binding and four replies.
+
+## Layer 2 control plane
+
+Both frontends run the switch kernel through the same virtual clock. Port
+configuration survives a save. Peer vectors, negotiated trunks, timers,
+learned addresses and selected bundle members are rebuilt by simulation.
+A saved exercise can therefore test convergence again after import.
+
+* Physical members exchange LACP or PAgP frames. A selected bundle presents
+  one representative to tree election and MAC learning. Only egress chooses
+  the physical member. The six policies under `port-channel load-balance`
+  hash source, destination or both MAC or IP addresses with a 32-bit
+  accumulator on native and WASM targets. IP policies use the corresponding
+  MAC fields for non-IP frames. Transport ports do not affect placement.
+* The common tree and VLAN trees use the same election and transition code.
+  A mixed PVST boundary uses common-tree information on native VLAN 1.
+  A blocked boundary must not leak traffic via a forwarding VLAN instance.
+  Topology changes invalidate dynamic forwarding entries in affected trees.
+* MST configuration includes a name, revision and VLAN map. The configuration
+  digest covers the map. Matching regions exchange internal instance records
+  in version 3 BPDUs. A mismatch forces common-tree boundary forwarding.
+  Unmapped VLANs use instance zero. Changes in MST configuration mode take
+  effect immediately. Sund supports up to 64 additional instances.
+* DTP derives operational trunk state from local offers and peer messages.
+  Dynamic ports age missing offers after 90 virtual seconds. VTP is opt-in.
+  A receiver stages ordered subsets after a newer same-domain summary.
+  Incomplete updates expire after ten seconds. Only a complete update replaces
+  the VLAN database. A client can retain an inactive access VLAN assignment.
+* A voice access port accepts untagged data and tagged voice traffic.
+  A dot1q-tunnel port assigns its access VLAN as the service VLAN. Enable
+  `switchport trunk qinq` on provider trunks and use a non-native service
+  VLAN. The outer service tag travels across the provider, leaving the
+  customer's inner tag intact at delivery.
+
+See the [validation checklist](../compatibility/layer2-checklist.md) for
+scope and the [switching exercises](../../labs/README.md#switching-control-plane)
+for reproducible examples.

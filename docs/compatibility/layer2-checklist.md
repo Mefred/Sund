@@ -19,12 +19,13 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] Root Guard and recovery
 - [x] Loop Guard and recovery
 - [x] TCN acknowledgement and TC propagation
-- [ ] TCN retry under controlled acknowledgement loss
+- [x] TCN retry under controlled acknowledgement loss
 - [x] Per-instance dynamic MAC invalidation
 - [x] MST region name, revision and VLAN map
 - [x] MST internal instance elections and mapping
 - [x] MST revision boundary and return to internal forwarding
-- [ ] Multiple external regions and independent external path cost validation
+- [x] Three single-switch MST regions, external cost changes and recovery
+- [ ] Multiple regions with redundant internal paths
 - [ ] Standards wire interoperability with independent implementations
 
 ## VLANs and aggregation
@@ -33,7 +34,9 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] Static, LACP and simulated PAgP Layer 2 bundles, failure and minimum links
 - [x] DTP negotiation and nonegotiate
 - [x] VTP Ethernet VLAN domain, revision, subset synchronization and deletion
-- [ ] VTP authentication, transparent relay failure tests and independent wire validation
+- [x] VTP transparent relay failure and recovery
+- [x] VTP multipart ordering, expiry and replay rejection
+- [ ] VTP authentication and independent wire validation
 - [x] Voice VLAN classification
 - [x] QinQ encapsulation and stacked tag codec
 - [x] Verify customer tag after provider egress

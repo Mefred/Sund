@@ -2284,12 +2284,16 @@ impl CliSession {
                         .last()
                         .map(|a| a.as_str().to_string())
                         .unwrap_or_default();
-                    with_switch(host, |s| {
-                        if s.kernel.vlans.get(&id) != Some(&name) {
-                            s.kernel.vlans.insert(id, name);
-                            s.kernel.vtp.edited();
-                        }
-                    });
+                    if name.is_empty() || name.len() > 32 || name.chars().any(char::is_control) {
+                        host.write_line("% Expected a VLAN name of 1 to 32 bytes");
+                    } else {
+                        with_switch(host, |s| {
+                            if s.kernel.vlans.get(&id) != Some(&name) {
+                                s.kernel.vlans.insert(id, name);
+                                s.kernel.vtp.edited();
+                            }
+                        });
+                    }
                 }
             }
 

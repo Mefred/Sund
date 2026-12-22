@@ -27,6 +27,7 @@ impl Worker {
             "new" => self.studio = Studio::new(sund_app::empty())?,
             "access" => self.studio = Studio::access_lab()?,
             "relay" => self.studio = Studio::relay_lab()?,
+            "trunkLab" => self.studio = Studio::trunk_lab()?,
             "mst" => self.studio = Studio::mst_lab()?,
             "guards" => self.studio = Studio::guards()?,
             "triangle" => self.studio = Studio::triangle()?,

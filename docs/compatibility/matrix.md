@@ -27,8 +27,12 @@ differences are validated by controlled observation where possible (see
 | MAC learning, aging, flooding | ✅ | per-VLAN |
 | VLANs (access + trunk, native) | ✅ | tagged/untagged classification |
 | Common spanning tree | 🔶 | Point-to-point switch links, BPDU exchange, priority and cost, alternate blocking and timed recovery. [Exercise](../../labs/README.md) |
-| RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. No mixed PVST/common boundary simulation |
-| EtherChannel | 🔶 | Layer 2 Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, flow distribution, aggregate STP cost and member failover. No routed bundles or hardware PAgP interoperability claim |
+| RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. Mixed common-tree boundaries tested on native VLAN 1 |
+| STP protection | 🔶 | Interface PortFast, BPDU Guard with manual and timed recovery, BPDU Filter, Root Guard and Loop Guard. Point-to-point simulation. See [checklist](layer2-checklist.md) |
+| MSTP | 🔶 | Region name, revision, VLAN mapping, internal elections and common boundaries. Three single-switch regions tested. Redundant internal paths across regions and external wire compatibility need further validation |
+| DTP and VTP | 🔶 | Dynamic auto/desirable, nonegotiate and domain revision updates for Ethernet VLANs 1–1005. Unauthenticated VTPv2 subset with no digest validation. No hardware interoperability claim |
+| Voice and provider VLANs | 🔶 | Tagged voice on access ports and explicit QinQ provider trunks. No automatic phone provisioning |
+| EtherChannel | 🔶 | Layer 2 Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, source/destination MAC and IP hashing, aggregate STP cost and member failover. No routed bundles or hardware PAgP interoperability claim |
 | ARP | 🔶 | RFC 826 learning and retries, PC conflict probes and gratuitous announcements. No continuous defense policy |
 | IPv4 forwarding, longest-prefix | 🔶 | Configurable egress MTU, fragmentation, bounded reassembly and quoted PMTU feedback. Fragmentation of packets with options remains unsupported |
 | Floating static routes | 🔶 | Recursive IPv4 next hops, static ECMP by address pair, administrative failover and physical interface tracking. No IP SLA tracking |

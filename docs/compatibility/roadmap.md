@@ -29,8 +29,10 @@
    `pkt-import.md` for exactly what is and is not mapped.
 3. **CLI corpus comparison** 📋: harvest PT's IOS responses (controlled
    observation) and align our error/help text.
-4. **Common spanning tree** 🔶 supports point-to-point elections and timed
-   failover. Full 802.1D interoperability and mixed PVST boundaries remain open.
+4. **Layer 2** 🔶 Validate multiple MST regions, non-default native VLAN
+   boundaries and independent wire interoperability. Follow with routed switch
+   ports and bundles, security controls and discovery. Track individual cases
+   in the [switching checklist](layer2-checklist.md).
 5. **Transport and addressing** 🔶 Dual-stack TCP and UDP sockets, routed
    fragmentation, PMTU discovery, static ECMP and tracking, dual-stack traces,
    IPv6 SVIs, per-prefix SLAAC lifetimes and both redirect paths have integration

@@ -82,6 +82,11 @@ and compressor version. Readers reject unknown versions and trailing data.
 | 9 DHCP lease | IPv4 server, IPv4 gateway |
 | 10 DNS A answer | Domain string, IPv4 answer |
 | 11 IPv6 echo | 16 network-order address octets, requiring four successful probes |
+| 17 STP protection | Port and state string |
+| 18 MST regional root | VLAN and instance as unsigned varints |
+| 19 VTP learned VLAN | Domain string and VLAN varint (up to 1005) |
+| 20 voice VLAN | Port and VLAN varint |
+| 21 tunnel service VLAN | Port and VLAN varint |
 | 12 installed OSPF route | IPv4 destination and IPv4 gateway, four network-order bytes each. The winning route must be learned by OSPF |
 | 13 EtherChannel | Group varint (1–4096), mode byte (0 active, 1 passive, 2 on, 3 auto, 4 desirable), positive minimum bundled member count as varint |
 | 14 DHCPv6 lease | Server device name string. Match the PC address, client MAC and server identity against a live binding |

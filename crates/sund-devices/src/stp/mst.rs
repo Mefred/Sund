@@ -215,7 +215,7 @@ impl Tree {
         }
         let internal = self.mst && self.region().unwrap().identifier() == b[41..92];
         let mut prev = 0;
-        for record in b[105..].chunks_exact(16) {
+        for record in b[105..].as_chunks::<16>().0 {
             let id = u16::from_be_bytes([record[1], record[2]]) & 4095;
             if id <= prev || id > 4094 {
                 return false;
@@ -234,7 +234,7 @@ impl Tree {
                 return false;
             }
             let address = u64::from_be_bytes(b[96..104].try_into().unwrap()) & 0xffff_ffff_ffff;
-            for r in b[105..].chunks_exact(16) {
+            for r in b[105..].as_chunks::<16>().0 {
                 let id = u16::from_be_bytes([r[1], r[2]]) & 4095;
                 let Some(t) = self.instances.get_mut(&id) else {
                     continue;

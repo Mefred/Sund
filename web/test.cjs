@@ -289,6 +289,21 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
+    await click("trunkLab");
+    await page.waitForFunction(() => view.title === "Negotiated uplink");
+    await device(1);
+    for (const c of [
+      "enable", "conf t", "int fa0/1", "switchport mode dynamic desirable",
+      "exit", "int fa0/3", "switchport access vlan 25", "end",
+    ]) await command(c);
+    await click("skip");
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
     await click("mst");
     await page.waitForFunction(() => view.title === "Regional load sharing");
     for (const i of [1, 2]) {

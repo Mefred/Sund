@@ -246,3 +246,77 @@ fn flow_hash_policy_survives_reopen() {
     config(&mut s, "SW1", &["no port-channel load-balance"]);
     assert_eq!(sw(&s, 1).channels.balance, sund_devices::lacp::Balance::Mac);
 }
+
+#[test]
+fn vtp_transparent_hop_relays_without_installing() {
+    let mut d = Studio::triangle().unwrap().doc;
+    d.links.retain(|l| l.a.node != "SW2" || l.b.node != "SW0");
+    let mut s = Studio::new(d).unwrap();
+    for (name, role) in [("SW0", "server"), ("SW1", "transparent"), ("SW2", "client")] {
+        cmd(&mut s, name, "enable");
+        config(
+            &mut s,
+            name,
+            &[
+                "span mode rstp",
+                "vtp domain Lab",
+                &format!("vtp mode {role}"),
+                "int fa0/1",
+                "switchport mode trunk",
+                "exit",
+                "int fa0/2",
+                "switchport mode trunk",
+            ],
+        );
+    }
+    config(&mut s, "SW0", &["vlan 89", "name Science"]);
+    run(&mut s, 40);
+    assert!(!sw(&s, 1).vlans.contains_key(&89));
+    assert_eq!(sw(&s, 2).vlans[&89], "Science");
+    config(&mut s, "SW1", &["int fa0/2", "shutdown"]);
+    config(&mut s, "SW0", &["no vlan 89"]);
+    run(&mut s, 40);
+    assert!(sw(&s, 2).vlans.contains_key(&89));
+    config(&mut s, "SW1", &["int fa0/2", "no shutdown"]);
+    run(&mut s, 70);
+    assert!(!sw(&s, 2).vlans.contains_key(&89));
+}
+
+#[test]
+fn vtp_rejects_incomplete_out_of_order_and_expired_updates() {
+    let mut s = lab();
+    config(&mut s, "SW1", &["int fa0/2", "switchport mode trunk"]);
+    config(
+        &mut s,
+        "SW2",
+        &[
+            "vtp domain Lab",
+            "vtp mode client",
+            "int fa0/1",
+            "switchport mode trunk",
+        ],
+    );
+    run(&mut s, 20);
+    let db = (1..=200).map(|n| (n, format!("Test{n}"))).collect();
+    let frames = sund_packet::vlan::advertisements(MacAddr([2, 1, 2, 3, 4, 5]), "Lab", 17, &db);
+    assert!(frames.len() > 3);
+    let send = |s: &mut Studio, frames: &[Frame]| {
+        for f in frames {
+            s.net.transmit_as(NodeId(1), 1, f.clone());
+        }
+        run(s, 1);
+    };
+    send(&mut s, &frames[..2]);
+    assert_eq!(sw(&s, 2).vtp.revision, 0);
+    run(&mut s, 11);
+    send(&mut s, &frames[2..]);
+    assert_eq!(sw(&s, 2).vtp.revision, 0);
+    send(&mut s, &frames[..1]);
+    send(&mut s, &frames[2..]);
+    assert!(!sw(&s, 2).vlans.contains_key(&200));
+    send(&mut s, &frames);
+    assert_eq!(sw(&s, 2).vtp.revision, 17);
+    assert_eq!(sw(&s, 2).vlans[&200], "Test200");
+    send(&mut s, &frames);
+    assert_eq!(sw(&s, 2).vtp.accepted, 1);
+}
