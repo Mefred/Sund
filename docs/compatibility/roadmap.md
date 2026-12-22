@@ -2,8 +2,8 @@
 
 ## Next lab priorities
 
-1. Test mixed spanning-tree boundaries, add routed port-channels,
-   standby member priorities and long LACP timers.
+1. Test mixed spanning-tree boundaries, standby EtherChannel member priorities
+   and long LACP timers, and validate routed bundle behavior across reloads.
 2. Build on the shared VLAN and routing tests with OSPF area boundaries and inter-area routes,
    DHCPv6 relay, prefix delegation and IPv6 dynamic routing. Exercise faults and recovery.
 3. Extend activity authoring to desktop, add revisioned initial states and

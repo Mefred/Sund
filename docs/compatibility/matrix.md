@@ -24,7 +24,7 @@ differences are validated by controlled observation where possible (see
 | Feature | Status | Notes |
 |---|---|---|
 | Ethernet II + 802.1Q wire formats | ✅ | encode/decode with checksums where applicable |
-| MAC learning, aging, flooding | ✅ | per-VLAN |
+| MAC learning, aging, flooding | ✅ | per-VLAN learning, aging, flooding and static entries |
 | VLANs (access + trunk, native) | ✅ | tagged/untagged classification |
 | Common spanning tree | 🔶 | Point-to-point switch links, BPDU exchange, priority and cost, alternate blocking and timed recovery. [Exercise](../../labs/README.md) |
 | RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. Mixed common-tree boundaries tested on native VLAN 1 |
