@@ -188,11 +188,13 @@ request and generates a new echo reply.
 For the socket exercises, run `cargo test -p sund-app --test ipv6 link_local_transport`
 and `cargo test -p sund-app --test ipv6 jumbo_udp`. The first test uses
 zone 2 on R0 and zone 1 on R1 for the same link. The second configures
-200000-byte router MTUs, reopens the saved lab and configures the two PC
-MTUs through the Rust API. It verifies a 150,001-byte UDP echo, reduces
+1,200,000-byte router MTUs and 2,000,000-byte link queues, reopens the
+saved lab and configures the PC MTUs through the Rust API. It verifies
+a 1,048,577-byte UDP echo, reduces
 the R0 egress MTU to 90000 and checks that the next oversized send fails
 locally after Packet Too Big feedback. On the same path, a 120,000-byte
-TCP write triggers resegmentation and arrives intact.
+urgent TCP write triggers resegmentation. A read requesting 130,000 bytes
+stops at the urgent boundary. The next read returns the four bytes `tail`.
 
 In privileged EXEC on R0, add a second advertised prefix.
 

@@ -56,7 +56,13 @@ and compressor version. Readers reject unknown versions and trailing data.
    at ceil(log2(cardinality)) bits, or 1 for A axis followed by B axis.
    Finally write sparse override keys in link order, each equal to four times
    the link index plus flags. Bit 0 adds bandwidth in bps, bit 1 adds latency
-   in microseconds, in that order. Key zero terminates.
+   in microseconds, in that order. An optional queue override follows any
+   bandwidth and latency override for the same link. Its key is
+   `4 * (link_index + 1)`, followed by the unsigned byte capacity per
+   direction. This uses previously invalid nonzero keys with both flag bits
+   clear. Earlier readers reject files with this extension. Omitting the
+   override preserves the earlier encoding. Duplicate and out-of-order
+   records are invalid. Key zero terminates.
 6. **Optional activity.** Write instruction and feedback strings, attempts,
    best score and objective count. Each objective has title and hint strings,
    points, prerequisite index plus one (zero for none), predicate byte,

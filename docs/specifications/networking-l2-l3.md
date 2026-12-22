@@ -15,7 +15,7 @@ are noted where known.
 * 802.1Q tags parsed/encoded in header position; multiple tags supported by
   the format (802.1ad TPIDs not yet distinguished).
 * Default network MTU is 1500 bytes. IPv4 accepts 68–1500 and IPv6
-  accepts 1280–262144 on routed interfaces.
+  accepts 1280–4294967295 on routed interfaces.
 
 ## 2. Switching (802.1D subset)
 
@@ -191,6 +191,11 @@ show both endpoints of a routed connection.
   prioritizes inferred losses, new data, then suspected holes. ACK progress
   can permit a single rescue retransmission. Only cumulative ACKs free bytes.
   Timeout resets the scoreboard and guards against premature reentry.
+  The [recovery tests](../../crates/sund-devices/src/tcp/recovery.rs) compare
+  loss and pipe estimates with a bytewise reference across 2,048 possible
+  12-byte scoreboards and 13 retransmission positions. They exercise all
+  256 loss masks in an eight-segment flight twice, once with the receiver
+  discarding its buffered out-of-order data before repair.
 * [Timestamps](https://www.rfc-editor.org/rfc/rfc7323.html) use wrapping
   virtual milliseconds. Echoes sample RTT on advancing ACKs. Protection
   against wrapped sequences (PAWS) rejects older timestamps until the
@@ -198,6 +203,16 @@ show both endpoints of a routed connection.
   recovery state and selectively acknowledged bytes. IPv6 Packet Too Big
   feedback must quote a sequence in flight before
   reducing the MSS and triggering resegmentation.
+* [TCP urgent data](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.8.5)
+  stays inline. `tcp_write_urgent` marks the end of the accepted bytes. If
+  a write is short, the caller can submit the remainder with another urgent
+  write. An advancing pointer generates an application event and increments
+  `tcp_status().urgent_events`. The `urgent_remaining` field measures the
+  distance from the read cursor to the mark, including missing bytes.
+  `tcp_read` stops at the mark even when ordinary data follows in the queue.
+  The offset counts up to the first byte after the urgent data.
+  For IPv6, 65535 indicates the end of the segment. The sender splits a
+  segment if that sentinel would otherwise mark ordinary bytes as urgent.
 
 ## 5. ICMP (RFC 792)
 
@@ -378,9 +393,15 @@ Sund sends [IPv6 jumbograms](https://www.rfc-editor.org/rfc/rfc2675.html)
 with an eight-byte Hop-by-Hop header containing the Jumbo Payload option.
 UDP payloads above 65,527 bytes use zero IPv6 and UDP length fields.
 The checksum includes the full 32-bit transport length. Both UDP send
-methods require the entire jumbogram to fit the path. The simulator caps
-packets at 262,144 bytes including all headers, leaving 262,088 bytes
-for jumbo UDP data. The decoder checks option alignment, uniqueness and
+methods require the entire jumbogram to fit the path. The 32-bit Jumbo
+Payload length excludes the 40-byte IPv6 base header. The decoder requires
+the full advertised payload before copying it. Actual sizes are constrained
+by contiguous host memory, interface MTUs and link queues. The default
+256 KiB link queue must accommodate the frame including link headers.
+Set `queue_capacity_bytes` on each topology link for larger packets.
+An empty UDP socket can accept one datagram exceeding its usual 256 KiB
+queue budget. It must be read before another datagram can be queued.
+The decoder checks option alignment, uniqueness and
 length, preserves additional Hop-by-Hop options across forwarding and
 rejects fragment headers in the jumbo chain.
 
@@ -388,8 +409,8 @@ IPv6 TCP treats an advertised MSS of 65535 as unconstrained by the peer.
 The path MTU, TCP options, receive window and congestion window still
 bound transmissions. Jumbo segments reserve eight bytes for the extra
 header. A matching ICMPv6 Packet Too Big can trigger resegmentation even
-when the new path MTU exceeds 65535. Sund does not expose TCP urgent data
-or implement jumbo urgent pointer handling.
+when the new path MTU exceeds 65535. The [jumbo urgent pointer rules](https://www.rfc-editor.org/rfc/rfc2675.html#section-5.2)
+also apply when retransmission changes the segment boundaries.
 
 IPsec, general routing headers, DHCPv6 relay and dynamic
 IPv6 routing remain open.

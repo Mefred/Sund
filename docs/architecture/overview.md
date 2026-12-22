@@ -75,7 +75,10 @@ Kernels + devices:
   both families. `tcp/options.rs` handles scaled windows, timestamps and
   duplicate SACK blocks. `tcp/recovery.rs` walks merged ranges relative to
   the oldest unacknowledged byte to estimate data in flight and select repairs.
-  IPv6 socket zones identify simulated interfaces and stay off the wire. `tcp/v6.rs` handles IPv6 checksums, closed ports and ICMPv6
+  IPv6 socket zones identify simulated interfaces and stay off the wire.
+  Urgent marks are offsets from the first unacknowledged transmit byte and
+  the application read cursor. The receiver logs each advance as an application
+  event and keeps the data in the ordinary stream buffer. `tcp/v6.rs` handles IPv6 checksums, closed ports and ICMPv6
   path MTU feedback. `sockets.rs` dispatches
   application datagrams. None of these modules opens an operating system socket.
   The saved configuration reproduces interface and route settings. Live sockets,

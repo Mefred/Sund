@@ -35,8 +35,9 @@
    fragmentation, PMTU discovery, static ECMP and tracking, dual-stack traces,
    IPv6 SVIs, per-prefix SLAAC lifetimes and both redirect paths have integration
    coverage. TCP negotiates timestamps and tracks duplicate SACKs. IPv6
-   sockets support link-local zones and bounded TCP and UDP jumbograms. Extend
-   tests for receiver reneging, long loss bursts and urgent data.
+   sockets support link-local zones and TCP and UDP jumbograms. Urgent
+   data stays inline. Small-flight loss tests cover receiver reneging.
+   Extend validation to independent endpoint traces and longer loss bursts.
    Next priorities include DHCPv4 renewal and application multicast.
 6. **Performance pass** 📋: release-build profiling, allocator tuning,
    snapshot-on-write for GUI undo.

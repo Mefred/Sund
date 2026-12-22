@@ -26,7 +26,7 @@ specifies observable behavior; deviations are marked.
 
 * A link connects exactly two ports. Properties: bandwidth (b/s),
   propagation latency, interframe gap (default 96 bit times), egress queue
-  capacity per direction (default 256 KiB, tail drop), reliability
+  capacity per direction (`queue_capacity_bytes` in JSON and SBF, default 256 KiB, tail drop), reliability
   (1.0 = perfect).
 * Serialization time = `ceil(frame_bits / bandwidth)`; on-wire size
   includes the 14-byte Ethernet header (and VLAN tags).
