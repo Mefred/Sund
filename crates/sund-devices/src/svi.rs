@@ -75,7 +75,7 @@ impl SwitchKernel {
                 && self.vlans.contains_key(&v)
                 && self.ports.iter().any(|p| {
                     p.is_forwarding()
-                        && p.mode.carries(v)
+                        && p.carries(v)
                         && ctx.link_on_port(p.index).is_some()
                         && self
                             .channels

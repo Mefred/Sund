@@ -62,6 +62,21 @@ pub enum Task {
         vlan: u16,
         instance: u16,
     },
+    VtpLearned {
+        device: String,
+        domain: String,
+        vlan: u16,
+    },
+    VoiceVlan {
+        device: String,
+        interface: String,
+        vlan: u16,
+    },
+    TunnelVlan {
+        device: String,
+        interface: String,
+        vlan: u16,
+    },
     StpRoot {
         device: String,
     },
@@ -330,6 +345,36 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                 });
                 TaskResult{passed:live.is_some_and(|(root,ours,forwarding)|root==ours&&forwarding),detail:live.map_or_else(||format!("{device} VLAN {vlan} has no active MST{instance} mapping"),|(root,_,forwarding)|format!("{device} VLAN {vlan} MST{instance} root {root:016x} forwarding {forwarding}"))}
             }
+            Task::VtpLearned {
+                device,
+                domain,
+                vlan,
+            } => {
+                let k = net
+                    .node_by_name(device)
+                    .and_then(|id| net.device_as::<sund_devices::Switch>(id))
+                    .map(|s| &s.kernel);
+                TaskResult {
+                    passed: k.is_some_and(|k| {
+                        k.vtp.role == sund_devices::vlan_control::Role::Client
+                            && k.vtp.domain == *domain
+                            && k.vtp.accepted > 0
+                            && k.vlans.contains_key(vlan)
+                    }),
+                    detail: k.map_or_else(
+                        || "Unknown switch".into(),
+                        |k| {
+                            format!(
+                                "{device} domain {} revision {} updates {} VLAN {vlan} present {}",
+                                k.vtp.domain,
+                                k.vtp.revision,
+                                k.vtp.accepted,
+                                k.vlans.contains_key(vlan)
+                            )
+                        },
+                    ),
+                }
+            }
             Task::StpRoot { device } => {
                 let tree = net
                     .node_by_name(device)
@@ -400,7 +445,13 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                     ),
                 }
             }
-            Task::StpProtection {
+            Task::VoiceVlan {
+                device, interface, ..
+            }
+            | Task::TunnelVlan {
+                device, interface, ..
+            }
+            | Task::StpProtection {
                 device, interface, ..
             }
             | Task::StpAlternate { device, interface }
@@ -460,6 +511,19 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                                     ),
                                 )
                             }
+                            Task::VoiceVlan { vlan, .. } => (
+                                p.is_forwarding()
+                                    && p.voice == Some(*vlan)
+                                    && kernel.vlans.contains_key(vlan),
+                                format!("voice VLAN {:?}", p.voice),
+                            ),
+                            Task::TunnelVlan { vlan, .. } => (
+                                p.is_forwarding()
+                                    && p.tunnel
+                                    && p.mode == PortMode::Access(*vlan)
+                                    && kernel.vlans.contains_key(vlan),
+                                format!("tunnel {} {:?}", p.tunnel, p.mode),
+                            ),
                             Task::AccessVlan { vlan, .. } => (
                                 p.mode == PortMode::Access(*vlan)
                                     && kernel.vlans.contains_key(vlan),
@@ -480,7 +544,9 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                             _ => unreachable!(),
                         };
                         TaskResult {
-                            passed: ok && p.is_forwarding(),
+                            passed: ok
+                                && (p.is_forwarding()
+                                    || matches!(task, Task::StpProtection { .. })),
                             detail: format!(
                                 "{device} {} · {evidence} · {} · port {}",
                                 p.name,
@@ -721,7 +787,14 @@ impl Activity {
                 } if !(1..=100).contains(min_success_pct) => {
                     return Err("Expected 1–100% connectivity");
                 }
-                Task::TrunkVlan { vlan, .. }
+                Task::VtpLearned { domain, vlan, .. }
+                    if domain.is_empty() || domain.len() > 32 || !(1..=1005).contains(vlan) =>
+                {
+                    return Err("Expected VTP domain and VLAN 1-1005");
+                }
+                Task::VoiceVlan { vlan, .. }
+                | Task::TunnelVlan { vlan, .. }
+                | Task::TrunkVlan { vlan, .. }
                 | Task::AccessVlan { vlan, .. }
                 | Task::PortSecurity { maximum: vlan, .. }
                     if !(1..=4094).contains(vlan) =>

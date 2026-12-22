@@ -14,3 +14,6 @@ sund-devices.workspace = true
 sund-compat.workspace = true
 serde.workspace = true
 sund-activity.workspace = true
+
+[dev-dependencies]
+sund-packet.workspace = true

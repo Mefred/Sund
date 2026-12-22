@@ -335,7 +335,7 @@ impl Tree {
         if port.policy.filter || (self.vlan > 1 && self.ports[&port.index].boundary) {
             return;
         }
-        if self.vlan == 1 && port.mode.is_native_for(1) {
+        if self.vlan == 1 && port.native(1) {
             ctx.transmit(port.index, frame.clone());
         }
         if self.vlan != 0 {
@@ -344,7 +344,7 @@ impl Tree {
             frame.payload.extend([0, 0, 0, 0, 2]);
             frame.payload.extend(self.vlan.to_be_bytes());
             frame.ethertype = EtherType::Other(frame.payload.len() as u16);
-            if !port.mode.is_native_for(self.vlan) {
+            if !port.native(self.vlan) {
                 frame.vlans.push(sund_packet::VlanTag::new(self.vlan));
             }
         }
@@ -353,7 +353,7 @@ impl Tree {
     pub fn dispatch(&mut self, ctx: &mut NetCtx, port: &SwitchPort, mut frame: Frame) -> bool {
         if frame.dst == GROUP
             && frame.payload.get(5) == Some(&3)
-            && (self.vlan == 0 || port.mode.is_native_for(1) && port.mode.carries(1))
+            && (self.vlan == 0 || port.native(1) && port.carries(1))
         {
             return self.mst_receive(ctx, port.index, frame);
         }
@@ -369,7 +369,7 @@ impl Tree {
         }
         let now = ctx.now().as_duration();
         if frame.dst == GROUP {
-            if !port.mode.is_native_for(1) || !port.mode.carries(1) {
+            if !port.native(1) || !port.carries(1) {
                 return false;
             }
             if let Some(p) = self.ports.get_mut(&port.index) {
@@ -395,7 +395,7 @@ impl Tree {
         }
         let vlan = u16::from_be_bytes([frame.payload[n - 2], frame.payload[n - 1]]);
         if frame.vlans.is_empty()
-            && !port.mode.is_native_for(vlan)
+            && !port.native(vlan)
             && let Some(p) = self.ports.get_mut(&port.index)
         {
             p.mismatch = Some(now);
@@ -407,9 +407,9 @@ impl Tree {
             }
             return true;
         }
-        if !port.mode.carries(vlan)
+        if !port.carries(vlan)
             || frame.vlans.len() > 1
-            || frame.outer_vlan() != (!port.mode.is_native_for(vlan)).then_some(vlan)
+            || frame.outer_vlan() != (!port.native(vlan)).then_some(vlan)
         {
             return false;
         }
@@ -520,7 +520,7 @@ impl Tree {
         self.elect(ctx, ports, channels) || changed
     }
     fn active(&self, p: &SwitchPort) -> bool {
-        p.is_forwarding() && (self.msti || self.vlan == 0 || p.mode.carries(self.vlan))
+        p.is_forwarding() && (self.msti || self.vlan == 0 || p.carries(self.vlan))
     }
     fn elect(
         &mut self,
@@ -576,7 +576,7 @@ impl Tree {
                 };
             if channels.logical(i) != Some(i)
                 || !ports[i as usize].is_forwarding()
-                || (!self.msti && self.vlan != 0 && !ports[i as usize].mode.carries(self.vlan))
+                || (!self.msti && self.vlan != 0 && !ports[i as usize].carries(self.vlan))
                 || (self.rapid
                     && p.rapid_peer
                     && now.saturating_sub(received) >= Duration::from_secs(6))
@@ -664,7 +664,7 @@ impl Tree {
                 && p.inconsistent.is_none()
                 && port.is_forwarding()
                 && channels.logical(i) == Some(i)
-                && (self.msti || self.vlan == 0 || port.mode.carries(self.vlan));
+                && (self.msti || self.vlan == 0 || port.carries(self.vlan));
             let role = if p.inconsistent.is_some() {
                 Role::Disabled
             } else if p.edge {

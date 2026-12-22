@@ -31,6 +31,7 @@ pub mod svi;
 pub mod switch_dev;
 pub mod switch_kernel;
 pub mod tcp;
+pub mod vlan_control;
 
 use sund_core::NodeId;
 use sund_sim::device::Device;

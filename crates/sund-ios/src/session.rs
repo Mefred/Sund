@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::vlan::DYNAMIC..=crate::vlan::PORTS|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -679,6 +679,15 @@ impl CliSession {
             host.write_line("% This command requires a switch");
             return;
         }
+        if matches!(handler, VLAN | NO_VLAN | VLAN_NAME)
+            && !apply
+            && with_switch(host, |s| {
+                s.kernel.vtp.role == sund_devices::vlan_control::Role::Client
+            }) == Some(true)
+        {
+            host.write_line("% VLAN database is read-only in VTP client mode");
+            return;
+        }
         if matches!(
             handler,
             SW_MODE | SW_ACCESS_VLAN | SW_TRUNK_ALLOWED | SW_TRUNK_NATIVE | crate::bridge::EDGE
@@ -859,6 +868,14 @@ impl CliSession {
                 if let Some(err) = with_switch(host, |s| {
                     let k = &mut s.kernel;
                     if let (Some(group), Some(mode)) = (key, mode) {
+                        let port = &k.ports[i as usize];
+                        if port.dtp.dynamic.is_some()
+                            || port.voice.is_some()
+                            || port.tunnel
+                            || port.qinq
+                        {
+                            return Some("Incompatible channel member policy");
+                        }
                         for (&j, &(g, m)) in &k.channels.config {
                             if j == i || group != g {
                                 continue;
@@ -1030,6 +1047,20 @@ impl CliSession {
             }
             crate::bridge::AUTO..=crate::bridge::SHOW => {
                 crate::bridge::execute(host, handler, args)
+            }
+            crate::vlan::DYNAMIC..=crate::vlan::PORTS => {
+                if let Some(r) = with_switch(host, |s| {
+                    crate::vlan::execute(&mut s.kernel, self.mode, handler, args, apply)
+                }) {
+                    match r {
+                        Ok(lines) => {
+                            for line in lines {
+                                host.write_line(&line)
+                            }
+                        }
+                        Err(e) => host.write_line(&format!("% {e}")),
+                    }
+                }
             }
             crate::mst::ENTER => self.mode = Mode::MstConfig,
             crate::mst::ENTER..=crate::mst::CONFIG => {
@@ -1248,7 +1279,11 @@ impl CliSession {
                 let arg = args.last().map(|a| a.as_str()).unwrap_or("");
                 let error = with_switch(host, |s| {
                     let p = &mut s.kernel.ports[port as usize];
-                    if !matches!(p.mode, sund_devices::PortMode::Access(_)) {
+                    if p.tunnel
+                        || p.voice.is_some()
+                        || p.dtp.dynamic.is_some()
+                        || !matches!(p.mode, sund_devices::PortMode::Access(_))
+                    {
                         return Some("Port security requires access mode");
                     }
                     if handler == NO_PORT_SECURITY {
@@ -1931,10 +1966,12 @@ impl CliSession {
                 match id {
                     Some(id) if (1..=4094).contains(&id) => {
                         with_switch(host, |s| {
-                            s.kernel
-                                .vlans
-                                .entry(id)
-                                .or_insert_with(|| format!("VLAN{id:04}"));
+                            if let std::collections::btree_map::Entry::Vacant(entry) =
+                                s.kernel.vlans.entry(id)
+                            {
+                                entry.insert(format!("VLAN{id:04}"));
+                                s.kernel.vtp.edited();
+                            }
                         });
                         self.mode = Mode::VlanConfig(id);
                     }
@@ -1950,7 +1987,9 @@ impl CliSession {
                     Some(1) => host.write_line("% Default VLAN 1 may not be deleted"),
                     Some(id @ 2..=4094) => {
                         with_switch(host, |s| {
-                            s.kernel.vlans.remove(&id);
+                            if s.kernel.vlans.remove(&id).is_some() {
+                                s.kernel.vtp.edited();
+                            }
                             // Ports on a deleted VLAN fall back to VLAN 1.
                             for p in s.kernel.ports.iter_mut() {
                                 match &mut p.mode {
@@ -2246,7 +2285,10 @@ impl CliSession {
                         .map(|a| a.as_str().to_string())
                         .unwrap_or_default();
                     with_switch(host, |s| {
-                        s.kernel.vlans.insert(id, name);
+                        if s.kernel.vlans.get(&id) != Some(&name) {
+                            s.kernel.vlans.insert(id, name);
+                            s.kernel.vtp.edited();
+                        }
                     });
                 }
             }
@@ -2474,6 +2516,7 @@ impl CliSession {
                 let changed = with_switch(host, |s| {
                     if let Some(p) = s.kernel.ports.get_mut(port as usize) {
                         if !up {
+                            p.reset_dtp();
                             p.bpdu_disabled = None;
                             if let Some(sec) = &mut p.security {
                                 sec.disabled = false;

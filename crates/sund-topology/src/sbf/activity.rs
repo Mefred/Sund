@@ -128,6 +128,35 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
                 put(b, (*vlan).into());
                 put(b, (*instance).into());
             }
+            Task::VtpLearned {
+                device,
+                domain,
+                vlan,
+            } => {
+                b.push(19);
+                string(b, device);
+                string(b, domain);
+                put(b, (*vlan).into());
+            }
+            Task::VoiceVlan {
+                device,
+                interface,
+                vlan,
+            }
+            | Task::TunnelVlan {
+                device,
+                interface,
+                vlan,
+            } => {
+                b.push(if matches!(o.check, Task::VoiceVlan { .. }) {
+                    20
+                } else {
+                    21
+                });
+                string(b, device);
+                write_port(b, interface);
+                put(b, (*vlan).into());
+            }
             Task::StpRoot { device } => {
                 b.push(7);
                 string(b, device);
@@ -214,6 +243,21 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            19 => Task::VtpLearned {
+                device,
+                domain: r.text()?,
+                vlan: r.count(1005)? as u16,
+            },
+            20 => Task::VoiceVlan {
+                device,
+                interface: read_port(r)?,
+                vlan: r.count(4094)? as u16,
+            },
+            21 => Task::TunnelVlan {
+                device,
+                interface: read_port(r)?,
+                vlan: r.count(4094)? as u16,
+            },
             18 => Task::MstRoot {
                 device,
                 vlan: r.count(4094)? as u16,

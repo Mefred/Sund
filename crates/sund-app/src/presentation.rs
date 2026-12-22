@@ -118,6 +118,10 @@ impl Studio {
                     .device_as::<sund_devices::Switch>(id)
                     .and_then(|s| s.kernel.ports.get(i));
                 let vlan = sw.map(|p| match &p.mode {
+                    sund_devices::PortMode::Access(v) if p.tunnel => format!("Tunnel VLAN {v}"),
+                    sund_devices::PortMode::Access(v) if p.voice.is_some() => {
+                        format!("Data {v} · voice {}", p.voice.unwrap())
+                    }
                     sund_devices::PortMode::Access(v) => format!("Access VLAN {v}"),
                     sund_devices::PortMode::Trunk { native, allowed } => {
                         format!("Trunk · native {native} · {} allowed", allowed.len())

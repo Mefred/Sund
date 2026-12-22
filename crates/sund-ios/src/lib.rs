@@ -21,6 +21,7 @@ mod nat;
 mod ospf;
 pub mod parser;
 pub mod session;
+mod vlan;
 
 pub use parser::{Arg, Match, Node, ParamKind, Token};
 pub use session::{CliHost, CliSession, Mode};

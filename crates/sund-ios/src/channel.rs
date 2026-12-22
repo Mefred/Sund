@@ -121,6 +121,13 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
         }
         return Ok(());
     }
+    if h != SW_MODE
+        && members
+            .iter()
+            .any(|&i| k.ports[i as usize].dtp.dynamic.is_some())
+    {
+        return Err("Select a static mode first".into());
+    }
     // Validate on a copy so a malformed incremental VLAN list changes no ports.
     let mut next = k.ports[members[0] as usize].mode.clone();
     let vlan = || {
@@ -138,10 +145,10 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
                 }
             }
             "trunk" => {
-                if members
-                    .iter()
-                    .any(|&i| k.ports[i as usize].security.is_some())
-                {
+                if members.iter().any(|&i| {
+                    let p = &k.ports[i as usize];
+                    p.security.is_some() || p.voice.is_some() || p.tunnel
+                }) {
                     return Err("Disable port security before enabling trunk mode".into());
                 }
                 if !matches!(next, PortMode::Trunk { .. }) {
@@ -155,7 +162,19 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
         },
         SW_ACCESS_VLAN => {
             let v = vlan()?;
-            k.vlans.entry(v).or_insert_with(|| format!("VLAN{v:04}"));
+            if members
+                .iter()
+                .any(|&i| k.ports[i as usize].voice == Some(v))
+            {
+                return Err("Voice and data VLAN must differ".into());
+            }
+            // A client assignment is inactive until VTP installs the VLAN.
+            if k.vtp.role != sund_devices::vlan_control::Role::Client
+                && let std::collections::btree_map::Entry::Vacant(entry) = k.vlans.entry(v)
+            {
+                entry.insert(format!("VLAN{v:04}"));
+                k.vtp.edited();
+            }
             next = PortMode::Access(v);
         }
         SW_TRUNK_NATIVE | SW_TRUNK_ALLOWED => {
@@ -172,6 +191,14 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
     }
     for i in members {
         let p = &mut k.ports[i as usize];
+        if h == SW_MODE {
+            p.dtp.dynamic = None;
+            p.dtp.peer = None;
+            p.tunnel = false;
+            if matches!(next, PortMode::Access(_)) {
+                p.qinq = false;
+            }
+        }
         if p.mode != next {
             p.mode = next.clone();
             if let Some(sec) = &mut p.security {

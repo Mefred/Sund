@@ -92,6 +92,7 @@ pub fn build_tables() -> ModeTables {
     let mut global = Node::default();
     let mut iface = Node::default();
     crate::bridge::register(&mut global, &mut iface, &mut user);
+    crate::vlan::register(&mut global, &mut iface, &mut user);
     crate::mst::register(&mut global, &mut user);
     let mut priv_ = user.clone();
     priv_.add(&[L("disable")], "Turn off privileged commands", DISABLE);

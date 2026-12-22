@@ -30,6 +30,7 @@ pub mod ospf;
 pub mod pagp;
 pub mod tcp;
 pub mod udp;
+pub mod vlan;
 
 pub use ethernet::{EtherType, Frame, VlanTag};
 pub use mac::MacAddr;

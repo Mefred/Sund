@@ -31,10 +31,12 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 
 - [x] Access VLANs and trunk allow lists
 - [x] Static, LACP and simulated PAgP Layer 2 bundles, failure and minimum links
-- [ ] DTP negotiation and nonegotiate
-- [ ] VTP domain, advertisement, revision and synchronization
-- [ ] Voice VLAN classification
-- [ ] QinQ encapsulation and decapsulation
+- [x] DTP negotiation and nonegotiate
+- [x] VTP Ethernet VLAN domain, revision, subset synchronization and deletion
+- [ ] VTP authentication, transparent relay failure tests and independent wire validation
+- [x] Voice VLAN classification
+- [x] QinQ encapsulation and stacked tag codec
+- [ ] Verify customer tag after provider egress
 - [ ] Dual-stack routed physical switch ports
 - [ ] Routed static EtherChannel
 - [ ] Routed LACP and PAgP

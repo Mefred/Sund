@@ -102,6 +102,10 @@ pub struct SwitchPort {
     pub bandwidth_bps: u64,
     /// Description.
     pub description: String,
+    pub dtp: crate::vlan_control::Negotiation,
+    pub voice: Option<u16>,
+    pub tunnel: bool,
+    pub qinq: bool,
     pub policy: crate::stp::Policy,
     pub bpdu_disabled: Option<Duration>,
     pub security: Option<PortSecurity>,
@@ -125,30 +129,52 @@ impl SwitchPort {
             lines.push(format!("interface {}", self.name));
             lines.push(format!(" description {}", self.description));
         }
-        match &self.mode {
-            PortMode::Access(vlan) => {
-                if !lines.iter().any(|l| l.starts_with("interface")) {
-                    lines.push(format!("interface {}", self.name));
+        if let Some(mode) = self.dtp.dynamic {
+            if lines.is_empty() {
+                lines.push(format!("interface {}", self.name));
+            }
+            if self.dtp.access != 1 {
+                lines.push(format!(" switchport access vlan {}", self.dtp.access));
+            }
+            lines.push(format!(" switchport mode dynamic {}", mode.name()));
+        } else {
+            match &self.mode {
+                PortMode::Access(vlan) => {
+                    if !lines.iter().any(|l| l.starts_with("interface")) {
+                        lines.push(format!("interface {}", self.name));
+                    }
+                    if *vlan != 1 {
+                        lines.push(format!(" switchport access vlan {}", vlan));
+                    }
                 }
-                if *vlan != 1 {
-                    lines.push(format!(" switchport access vlan {}", vlan));
+                PortMode::Trunk { native, allowed } => {
+                    if !lines.iter().any(|l| l.starts_with("interface")) {
+                        lines.push(format!("interface {}", self.name));
+                    }
+                    lines.push(" switchport mode trunk".to_string());
+                    let list: Vec<String> = allowed.iter().map(|v| v.to_string()).collect();
+                    if allowed.is_empty() {
+                        lines.push(" switchport trunk allowed vlan none".into())
+                    } else if allowed.len() != 4094 {
+                        lines.push(format!(" switchport trunk allowed vlan {}", list.join(",")));
+                    }
+                    if *native != 1 {
+                        lines.push(format!(" switchport trunk native vlan {}", native));
+                    }
                 }
             }
-            PortMode::Trunk { native, allowed } => {
-                if !lines.iter().any(|l| l.starts_with("interface")) {
-                    lines.push(format!("interface {}", self.name));
-                }
-                lines.push(" switchport mode trunk".to_string());
-                let list: Vec<String> = allowed.iter().map(|v| v.to_string()).collect();
-                if allowed.is_empty() {
-                    lines.push(" switchport trunk allowed vlan none".into())
-                } else if allowed.len() != 4094 {
-                    lines.push(format!(" switchport trunk allowed vlan {}", list.join(",")));
-                }
-                if *native != 1 {
-                    lines.push(format!(" switchport trunk native vlan {}", native));
-                }
-            }
+        }
+        if self.dtp.silent {
+            lines.push(" switchport nonegotiate".into());
+        }
+        if self.tunnel {
+            lines.push(" switchport mode dot1q-tunnel".into());
+        }
+        if self.qinq {
+            lines.push(" switchport trunk qinq".into());
+        }
+        if let Some(v) = self.voice {
+            lines.push(format!(" switchport voice vlan {v}"));
         }
         self.policy.config(&mut lines);
         if let Some(cost) = self.path_cost {
@@ -201,6 +227,7 @@ pub struct SwitchKernel {
     pub svis: Option<Box<crate::svi::Svis>>,
     pub channels: crate::lacp::Channels,
     pub snooping: crate::snooping::Snooping,
+    pub vtp: crate::vlan_control::Database,
     pub bpdu_recovery: bool,
     pub recovery_interval: u32,
     pub tree: crate::stp::Tree,
@@ -226,6 +253,7 @@ impl SwitchKernel {
         let mut vlans = BTreeMap::new();
         vlans.insert(1, "default".to_string());
         SwitchKernel {
+            vtp: Default::default(),
             bpdu_recovery: false,
             recovery_interval: 300,
             svis: None,
@@ -282,7 +310,7 @@ impl SwitchKernel {
     }
 
     /// Processes a frame that arrived on `port`.
-    pub fn receive_frame(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
+    pub fn receive_frame(&mut self, ctx: &mut NetCtx, port: u16, mut frame: Frame) {
         let now = ctx.now();
         let Some(ingress) = self.ports.get_mut(port as usize) else {
             return;
@@ -296,6 +324,10 @@ impl SwitchKernel {
             return;
         }
 
+        if let Some(msg) = sund_packet::vlan::Message::parse(&frame) {
+            self.control_rx(ctx, port, &frame, msg);
+            return;
+        }
         if frame.dst == crate::lacp::GROUP || frame.dst == sund_packet::pagp::GROUP {
             self.channels.receive(port, &frame, now.as_duration());
             return;
@@ -309,40 +341,55 @@ impl SwitchKernel {
         }
 
         // --- Ingress VLAN classification ---
-        let ingress_vlan = match frame.outer_vlan() {
-            Some(tagged) => match &ingress.mode {
-                PortMode::Trunk { allowed, .. } => {
-                    if !allowed.contains(&tagged) {
+        let ingress_vlan = if ingress.tunnel {
+            let PortMode::Access(service) = ingress.mode else {
+                return;
+            };
+            if frame.vlans.len() > 1 {
+                return;
+            }
+            frame.vlans.insert(0, VlanTag::new(service));
+            service
+        } else {
+            match frame.outer_vlan() {
+                Some(v) if ingress.voice == Some(v) => v,
+                Some(tagged) => match &ingress.mode {
+                    PortMode::Trunk { allowed, .. } => {
+                        if !allowed.contains(&tagged) {
+                            ctx.log(
+                                LogKind::FrameDrop,
+                                Some(port),
+                                format!(
+                                    "tagged VLAN {tagged} not allowed on trunk {}",
+                                    ingress.name
+                                ),
+                            );
+                            return;
+                        }
+                        tagged
+                    }
+                    PortMode::Access(_) => {
                         ctx.log(
                             LogKind::FrameDrop,
                             Some(port),
-                            format!("tagged VLAN {tagged} not allowed on trunk {}", ingress.name),
+                            format!("tagged frame on access port {}", ingress.name),
                         );
                         return;
                     }
-                    tagged
-                }
-                PortMode::Access(_) => {
-                    ctx.log(
-                        LogKind::FrameDrop,
-                        Some(port),
-                        format!("tagged frame on access port {}", ingress.name),
-                    );
-                    return;
-                }
-            },
-            None => match &ingress.mode {
-                PortMode::Access(v) => *v,
-                PortMode::Trunk { native, .. } => *native,
-            },
+                },
+                None => match &ingress.mode {
+                    PortMode::Access(v) => *v,
+                    PortMode::Trunk { native, .. } => *native,
+                },
+            }
         };
 
         if !self.tree.allows(logical, ingress_vlan, true) {
             return;
         }
-        if !ingress.mode.carries(ingress_vlan)
+        if !ingress.carries(ingress_vlan)
             || !self.vlans.contains_key(&ingress_vlan)
-            || frame.vlans.len() > 1
+            || frame.vlans.len() > if ingress.tunnel || ingress.qinq { 2 } else { 1 }
         {
             ctx.log(
                 LogKind::FrameDrop,
@@ -398,7 +445,7 @@ impl SwitchKernel {
         if !self.tree.allows(logical, ingress_vlan, false) {
             return;
         }
-        if self.route_frame(ctx, ingress_vlan, &frame) {
+        if frame.vlans.len() < 2 && self.route_frame(ctx, ingress_vlan, &frame) {
             return;
         }
         self.bridge_forward(ctx, ingress_vlan, logical, frame);
@@ -417,7 +464,7 @@ impl SwitchKernel {
             self.channels.logical(entry.port) == Some(entry.port)
                 && p.is_forwarding()
                 && self.tree.allows(entry.port, ingress_vlan, false)
-                && p.mode.carries(ingress_vlan)
+                && p.carries(ingress_vlan)
                 && (entry.entry_type == "STATIC"
                     || now.as_duration().saturating_sub(entry.last_seen) < self.aging_time)
         });
@@ -515,10 +562,16 @@ impl SwitchKernel {
             let p = &mut self.ports[physical as usize];
             if self.tree.allows(pf.port, pf.vlan, false)
                 && p.is_forwarding()
-                && p.mode.carries(pf.vlan)
+                && p.carries(pf.vlan)
                 && self.vlans.contains_key(&pf.vlan)
             {
-                if p.mode.is_native_for(pf.vlan) {
+                if p.tunnel {
+                    if pf.frame.outer_vlan() == Some(pf.vlan) {
+                        pf.frame.vlans.remove(0);
+                    }
+                } else if pf.frame.vlans.len() > 1 && (!p.qinq || p.native(pf.vlan)) {
+                    continue;
+                } else if p.native(pf.vlan) {
                     pf.frame.vlans.clear();
                 } else if pf.frame.vlans.is_empty() {
                     pf.frame.vlans.push(VlanTag::new(pf.vlan));
@@ -572,7 +625,7 @@ impl SwitchKernel {
                     && self.channels.logical(p.index) == Some(p.index)
                     && self.tree.allows(p.index, vlan, false)
                     && p.is_forwarding()
-                    && p.mode.carries(vlan)
+                    && p.carries(vlan)
             })
             .map(|p| p.index)
             .collect()

@@ -59,6 +59,10 @@ impl Switch {
                 mode: PortMode::Access(1),
                 bandwidth_bps: p.default_bandwidth_bps,
                 description: String::new(),
+                dtp: Default::default(),
+                voice: None,
+                tunnel: false,
+                qinq: false,
                 policy: Default::default(),
                 bpdu_disabled: None,
                 security: None,
@@ -192,6 +196,7 @@ impl Switch {
                 "exit".into(),
             ]);
         }
+        self.kernel.vtp.config(&mut lines);
         lines
     }
 
@@ -235,6 +240,7 @@ impl Device for Switch {
         true
     }
     fn bridge_link(&mut self, ctx: &mut NetCtx, port: u16, connected: bool) {
+        self.kernel.ports[port as usize].reset_dtp();
         self.kernel.channels.invalidate(port);
         self.kernel.tree.change(ctx, port, connected);
         self.kernel.topology_change();
@@ -272,6 +278,7 @@ impl Device for Switch {
         match timer.kind {
             crate::stp::RECOVER => self.kernel.recover_bpdu(ctx, timer.aux as u16),
             crate::stp::TICK => {
+                self.kernel.control_tick(ctx);
                 if self.kernel.channels.tick(ctx, &self.kernel.ports) {
                     self.kernel.topology_change();
                     for &i in self.kernel.channels.config.keys() {

@@ -142,10 +142,12 @@ impl Frame {
         buf.extend_from_slice(&self.dst.0);
         buf.extend_from_slice(&self.src.0);
         for (i, tag) in self.vlans.iter().enumerate() {
-            // 0x8100 for the first tag; for extra tags the TPID is still
-            // 0x8100 (802.1ad uses 0x88a8 for outer, not modeled yet).
-            let _ = i;
-            buf.extend_from_slice(&EtherType::Vlan.to_u16().to_be_bytes());
+            let tpid = if i == 0 && self.vlans.len() > 1 {
+                0x88a8u16
+            } else {
+                0x8100
+            };
+            buf.extend_from_slice(&tpid.to_be_bytes());
             buf.extend_from_slice(&tag.to_tci().to_be_bytes());
         }
         buf.extend_from_slice(&self.ethertype.to_u16().to_be_bytes());
@@ -171,8 +173,8 @@ impl Frame {
         let mut pos = 12;
         let mut vlans = Vec::new();
         let mut ethertype = EtherType::from_u16(u16::from_be_bytes([data[pos], data[pos + 1]]));
-        while ethertype == EtherType::Vlan {
-            if data.len() < pos + 4 {
+        while matches!(ethertype, EtherType::Vlan | EtherType::Other(0x88a8)) {
+            if data.len() < pos + 6 {
                 return Err(PacketError::Truncated {
                     offset: pos,
                     context: "802.1Q tag",
@@ -197,6 +199,15 @@ impl Frame {
 
     /// Human-readable summary for event logs.
     pub fn summary(&self) -> String {
+        if let Some(message) = crate::vlan::Message::parse(self) {
+            return message.summary();
+        }
+        if self.vlans.len() == 2 {
+            return format!(
+                "QinQ S-VLAN {} C-VLAN {} {} → {}",
+                self.vlans[0].vlan_id, self.vlans[1].vlan_id, self.src, self.dst
+            );
+        }
         if self.ethertype == EtherType::Ipv6
             && let Ok(ip) = crate::ipv6::Packet::decode(&self.payload)
         {

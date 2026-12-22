@@ -62,6 +62,9 @@ function activityPanel() {
       ["vlan", "VLAN", 10],
       ["instance", "Instance", 1],
     ],
+    "vtp-learned": ["VTP client update", "switch", ["domain", "Domain"], ["vlan", "VLAN", 10]],
+    "voice-vlan": ["Voice VLAN", "switch", ["interface", "Interface"], ["vlan", "VLAN", 20]],
+    "tunnel-vlan": ["Service VLAN", "switch", ["interface", "Interface"], ["vlan", "VLAN", 200]],
     "stp-root": ["STP root bridge", "switch"],
     "stp-protection": [
       "STP protection state",
