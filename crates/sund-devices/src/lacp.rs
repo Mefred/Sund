@@ -87,8 +87,64 @@ impl Mode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Balance {
+    #[default]
+    Mac,
+    SrcMac,
+    DstMac,
+    Ip,
+    SrcIp,
+    DstIp,
+}
+impl Balance {
+    pub const ALL: [Self; 6] = [
+        Self::Mac,
+        Self::SrcMac,
+        Self::DstMac,
+        Self::Ip,
+        Self::SrcIp,
+        Self::DstIp,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mac => "src-dst-mac",
+            Self::SrcMac => "src-mac",
+            Self::DstMac => "dst-mac",
+            Self::Ip => "src-dst-ip",
+            Self::SrcIp => "src-ip",
+            Self::DstIp => "dst-ip",
+        }
+    }
+    fn hash(self, f: &Frame) -> usize {
+        let mac = (&f.src.0[..], &f.dst.0[..]);
+        let p = &f.payload;
+        // Use only network addresses so fragments stay on one member.
+        let (src, dst) = if matches!(self, Self::Ip | Self::SrcIp | Self::DstIp) {
+            match f.ethertype {
+                EtherType::Ipv4 if p.len() >= 20 && p[0] >> 4 == 4 && p[0] & 15 >= 5 => {
+                    (&p[12..16], &p[16..20])
+                }
+                EtherType::Ipv6 if p.len() >= 40 && p[0] >> 4 == 6 => (&p[8..24], &p[24..40]),
+                _ => mac,
+            }
+        } else {
+            mac
+        };
+        let (a, b) = match self {
+            Self::SrcMac | Self::SrcIp => (src, &[][..]),
+            Self::DstMac | Self::DstIp => (&[][..], dst),
+            _ => (src, dst),
+        };
+        a.iter()
+            .chain(b)
+            .fold(0u32, |h, b| h.wrapping_mul(31) ^ u32::from(*b)) as usize
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Channels {
+    pub balance: Balance,
     pub minimum: BTreeMap<u16, u16>,
     pub disabled: std::collections::BTreeSet<u16>,
     pub config: BTreeMap<u16, (u16, Mode)>,
@@ -151,12 +207,7 @@ impl Channels {
         if !self.config.contains_key(&i) {
             return i;
         }
-        let hash = frame
-            .src
-            .0
-            .iter()
-            .chain(&frame.dst.0)
-            .fold(0usize, |h, b| h.wrapping_mul(31) ^ usize::from(*b));
+        let hash = self.balance.hash(frame);
         let members = self.selected.iter().filter(|(_, leader)| **leader == i);
         let n = members.clone().count();
         members.map(|(&j, _)| j).nth(hash % n.max(1)).unwrap_or(i)
@@ -302,5 +353,43 @@ impl Channels {
         let changed = next != self.selected;
         self.selected = next;
         changed
+    }
+}
+
+#[test]
+fn distribution_uses_selected_fields_and_falls_back_for_non_ip() {
+    let mut c = Channels::default();
+    c.config.insert(1, (1, Mode::Active));
+    c.selected.extend([(1, 1), (2, 1)]);
+    let mut f = Frame::new(
+        MacAddr([0; 6]),
+        MacAddr([0; 6]),
+        EtherType::Ipv4,
+        vec![0; 20],
+    );
+    for (ty, len, version, src) in [
+        (EtherType::Ipv4, 20, 0x45, 15),
+        (EtherType::Ipv6, 40, 0x60, 23),
+    ] {
+        f.ethertype = ty;
+        f.payload = vec![0; len];
+        f.payload[0] = version;
+        f.payload[src] = 1;
+        for (b, member) in [
+            (Balance::SrcIp, 2),
+            (Balance::DstIp, 1),
+            (Balance::Ip, 2),
+            (Balance::Mac, 1),
+        ] {
+            c.balance = b;
+            assert_eq!(c.physical(1, &f), member);
+        }
+        f.payload[len - 1] = 1;
+        c.balance = Balance::Ip;
+        assert_eq!(c.physical(1, &f), 1);
+        f.payload.clear();
+        f.dst.0[5] = 1;
+        assert_eq!(c.physical(1, &f), 2);
+        f.dst.0[5] = 0;
     }
 }

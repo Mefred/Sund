@@ -197,6 +197,10 @@ impl Switch {
             ]);
         }
         self.kernel.vtp.config(&mut lines);
+        let balance = self.kernel.channels.balance;
+        if balance != crate::lacp::Balance::default() {
+            lines.push(format!("port-channel load-balance {}", balance.name()));
+        }
         lines
     }
 

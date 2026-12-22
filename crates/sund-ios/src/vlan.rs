@@ -18,9 +18,30 @@ const DOMAIN: u16 = 558;
 const ROLE: u16 = 559;
 const REV: u16 = 560;
 const STATUS: u16 = 561;
-pub const PORTS: u16 = 562;
+const PORTS: u16 = 562;
+const SET_BALANCE: u16 = 563;
+const RESET_BALANCE: u16 = 564;
+pub const SHOW_BALANCE: u16 = 565;
+use sund_devices::lacp::Balance;
 
 pub fn register(g: &mut Node, f: &mut Node, user: &mut Node) {
+    for balance in Balance::ALL {
+        g.add(
+            &[L("port-channel"), L("load-balance"), L(balance.name())],
+            "Select EtherChannel flow hash",
+            SET_BALANCE,
+        );
+    }
+    g.add(
+        &[L("no"), L("port-channel"), L("load-balance")],
+        "Restore source and destination MAC hashing",
+        RESET_BALANCE,
+    );
+    user.add(
+        &[L("show"), L("etherchannel"), L("load-balance")],
+        "Show EtherChannel flow hash",
+        SHOW_BALANCE,
+    );
     for mode in ["auto", "desirable"] {
         f.add(
             &[L("switchport"), L("mode"), L("dynamic"), L(mode)],
@@ -98,6 +119,19 @@ pub fn execute(
     let last = args.last().unwrap().as_str();
     let v = &mut k.vtp;
     match h {
+        SET_BALANCE => {
+            k.channels.balance = Balance::ALL
+                .into_iter()
+                .find(|b| b.name() == last)
+                .ok_or("Invalid hash")?
+        }
+        RESET_BALANCE => k.channels.balance = Balance::default(),
+        SHOW_BALANCE => {
+            return Ok(vec![format!(
+                "EtherChannel load balancing: {}",
+                k.channels.balance.name()
+            )]);
+        }
         DOMAIN => {
             if last.len() > 32 || last.chars().any(char::is_control) {
                 return Err("Expected domain up to 32 bytes".into());

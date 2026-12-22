@@ -78,6 +78,8 @@ pub struct Database {
 impl Database {
     pub fn reset(&mut self) {
         self.revision = 0;
+        self.accepted = 0;
+        self.rejected = 0;
         self.updates.clear();
         self.next = Duration::ZERO;
     }

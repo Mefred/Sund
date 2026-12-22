@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::vlan::DYNAMIC..=crate::vlan::PORTS|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -1048,7 +1048,7 @@ impl CliSession {
             crate::bridge::AUTO..=crate::bridge::SHOW => {
                 crate::bridge::execute(host, handler, args)
             }
-            crate::vlan::DYNAMIC..=crate::vlan::PORTS => {
+            crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE => {
                 if let Some(r) = with_switch(host, |s| {
                     crate::vlan::execute(&mut s.kernel, self.mode, handler, args, apply)
                 }) {

@@ -196,6 +196,9 @@ fn voice_and_service_tags_are_isolated() {
     run(&mut s, 15);
     tagged(&mut s, &[37]);
     assert!(learned(&s, 200) && !learned(&s, 37));
+    assert!(s.net.log().entries().any(|e| e.node == Some(NodeId(4))
+        && matches!(e.kind, sund_sim::LogKind::FrameRx)
+        && e.text.contains(", vlan 37,")));
     assert!(
         s.net
             .log()
@@ -223,4 +226,23 @@ fn negotiated_trunk_grade_and_replay() {
         let report = reopened.grade().unwrap();
         assert!(report.contains("Score 10/10"), "{report}");
     }
+}
+
+#[test]
+fn flow_hash_policy_survives_reopen() {
+    let mut s = lab();
+    for b in sund_devices::lacp::Balance::ALL {
+        config(
+            &mut s,
+            "SW1",
+            &[&format!("port-channel load-balance {}", b.name())],
+        );
+        assert!(cmd(&mut s, "SW1", "show etherchannel load-balance").contains(b.name()));
+        let other = Studio::open("hash.sbf", &s.doc.to_sbf().unwrap())
+            .unwrap()
+            .0;
+        assert_eq!(sw(&other, 1).channels.balance, b);
+    }
+    config(&mut s, "SW1", &["no port-channel load-balance"]);
+    assert_eq!(sw(&s, 1).channels.balance, sund_devices::lacp::Balance::Mac);
 }

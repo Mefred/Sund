@@ -36,11 +36,11 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [ ] VTP authentication, transparent relay failure tests and independent wire validation
 - [x] Voice VLAN classification
 - [x] QinQ encapsulation and stacked tag codec
-- [ ] Verify customer tag after provider egress
+- [x] Verify customer tag after provider egress
 - [ ] Dual-stack routed physical switch ports
 - [ ] Routed static EtherChannel
 - [ ] Routed LACP and PAgP
-- [ ] Configurable MAC and IP load balancing
+- [x] Configurable MAC and IP load balancing
 
 ## Security
 

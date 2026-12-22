@@ -4365,6 +4365,7 @@ dependencies = [
  "sund-core",
  "sund-devices",
  "sund-ios",
+ "sund-packet",
  "sund-sim",
  "sund-topology",
 ]
