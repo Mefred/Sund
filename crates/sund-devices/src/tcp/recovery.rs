@@ -201,4 +201,117 @@ mod tests {
         x.recover(true, SECOND, &mut out);
         assert!(x.recovery.is_none());
     }
+
+    fn endpoint() -> Connection {
+        let mut x = Connection::new(
+            Stream {
+                local: "10.0.0.1:9".parse().unwrap(),
+                peer: "10.0.0.2:9".parse().unwrap(),
+            },
+            u32::MAX - 7,
+            2,
+        );
+        x.state = Established;
+        x.sack = true;
+        x.expected = x.una;
+        x.cwnd = 16;
+        x
+    }
+
+    #[test]
+    fn every_small_scoreboard_matches_bytewise_pipe_and_loss() {
+        let mut x = endpoint();
+        x.next = x.una.wrapping_add(12);
+        // First byte necessarily outstanding. Enumerate every pattern above it.
+        for mask in (0u32..4096).step_by(2) {
+            let sacked = |i: usize| mask & (1 << i) != 0;
+            x.scoreboard.clear();
+            for i in 0..12 {
+                if !sacked(i) {
+                    continue;
+                }
+                if i > 0 && sacked(i - 1) {
+                    x.scoreboard.last_mut().unwrap().1 += 1;
+                } else {
+                    x.scoreboard.push((i as u32, i as u32 + 1));
+                }
+            }
+            for high in 0..=12 {
+                let mut pipe = 0;
+                let mut lost = None;
+                for i in 0..12 {
+                    if sacked(i) {
+                        continue;
+                    }
+                    let bytes = (i + 1..12).filter(|&j| sacked(j)).count();
+                    let runs = (i + 1..12).filter(|&j| sacked(j) && !sacked(j - 1)).count();
+                    if bytes > 4 || runs >= 3 {
+                        if i >= high {
+                            lost.get_or_insert(i);
+                        }
+                    } else {
+                        pipe += 1;
+                    }
+                    if i < high {
+                        pipe += 1;
+                    }
+                }
+                let p = x.plan(high);
+                assert_eq!(
+                    (p.pipe, p.lost.map(|r| r.0)),
+                    (pipe, lost),
+                    "mask {mask} high {high}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_eight_segment_loss_patterns_recover_after_one_loss_burst() {
+        for renege in [false, true] {
+            for mask in 0u32..256 {
+                let mut tx = endpoint();
+                let mut rx = endpoint();
+                // Full-size options need room beyond the minimal test MSS.
+                tx.mss = 64;
+                rx.mss = 64;
+                tx.cwnd = 512;
+                let payload: Vec<u8> = (0..512).map(|n| n as u8).collect();
+                tx.tx.extend(&payload);
+                let mut initial = vec![];
+                tx.flush(Duration::ZERO, &mut initial);
+                let mut wire: VecDeque<_> = initial
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| (mask & (1 << i) == 0).then_some(p))
+                    .collect();
+                let mut now = Duration::ZERO;
+                let initial_count = wire.len();
+                for step in 0..80 {
+                    // A receiver under pressure can discard previously SACKed
+                    // data. Do so before the first repair reaches the receiver.
+                    if renege && step == initial_count {
+                        rx.reorder.clear();
+                    }
+                    if tx.tx.is_empty() {
+                        break;
+                    }
+                    let mut repairs = vec![];
+                    if let Some(p) = wire.pop_front() {
+                        let mut acks = vec![];
+                        rx.input(p, now, &mut acks);
+                        for ack in acks {
+                            tx.input(ack, now, &mut repairs);
+                        }
+                    } else {
+                        now = tx.deadline.unwrap();
+                        tx.retry(now, &mut repairs);
+                    }
+                    wire.extend(repairs);
+                }
+                assert!(tx.tx.is_empty(), "mask {mask} renege {renege}");
+                assert_eq!(rx.rx.make_contiguous(), payload, "mask {mask}");
+            }
+        }
+    }
 }
