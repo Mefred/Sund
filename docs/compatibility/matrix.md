@@ -37,7 +37,7 @@ differences are validated by controlled observation where possible (see
 | IPv4 forwarding, longest-prefix | 🔶 | Configurable egress MTU, fragmentation, bounded reassembly and quoted PMTU feedback. Fragmentation of packets with options remains unsupported |
 | Floating static routes | 🔶 | Recursive IPv4 next hops, static ECMP by address pair, administrative failover and physical interface tracking. No IP SLA tracking |
 | Router-on-a-stick | 🔶 | IPv4 and IPv6 over tagged and native Ethernet subinterfaces. No QinQ |
-| Port security | 🔶 | Dynamic access port MAC limit, restrict and shutdown, administrative recovery. No sticky MACs |
+| Port security | 🔶 | Dynamic, static and sticky access-port sources. Protect, restrict, shutdown and administrative recovery. Absolute and inactivity timers apply to dynamic entries |
 | ICMP echo/unreachable/TTL-exceeded | 🔶 | IPv4 extended ping, dual-stack echo traceroute, ICMPv6 packet-too-big, unreachable, parameter and hop-limit errors. Limited IPv6 quoting and header support |
 | IPv6 / ND | 🔶 | Multiple SLAAC prefixes with independent DAD, deprecation and expiry. Scoped static routes, SVIs, NUD, router failover and validated on-link and better-router redirects. No OSPFv3 |
 | IPv6 fragmentation | 🔶 | Source fragmentation of UDP and echo, destination reassembly, overlap rejection, atomic fragments, expiry, Hop-by-Hop and Destination Options. TCP and UDP jumbograms on high-MTU paths with configurable link queues. Tested with 1 MiB plus one byte of UDP payload. No IPsec |

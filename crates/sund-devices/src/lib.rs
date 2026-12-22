@@ -24,6 +24,7 @@ pub mod ospf;
 pub mod pc;
 pub mod rip;
 pub mod router_dev;
+pub mod secure;
 pub mod snooping;
 pub mod sockets;
 pub mod stp;

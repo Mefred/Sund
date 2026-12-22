@@ -359,6 +359,33 @@ impl Studio {
             .ok_or("Device missing")?
     }
 
+    /// Include sources learned since the last configuration edit without
+    /// making packet arrivals into undoable editor commands.
+    pub fn snapshot(&self) -> TopologySpec {
+        let mut doc = self.doc.clone();
+        for (id, n) in doc.nodes.iter_mut().enumerate() {
+            let Some(sw) = self
+                .net
+                .device_as::<sund_devices::Switch>(NodeId(id as u32))
+            else {
+                continue;
+            };
+            for p in &sw.kernel.ports {
+                let Some(sec) = &p.security else { continue };
+                for (mac, a) in &sec.learned {
+                    if a.kind != sund_devices::secure::Kind::Sticky {
+                        continue;
+                    }
+                    let line = format!("switchport port-security mac-address sticky {mac}");
+                    let block = [format!("interface {}", p.name), line, "exit".into()];
+                    if !n.config.windows(3).any(|w| w == block) {
+                        n.config.extend(block);
+                    }
+                }
+            }
+        }
+        doc
+    }
     pub fn grade(&mut self) -> Result<String, String> {
         let a = self.doc.activity.as_mut().ok_or("No activity attached")?;
         a.grade(&self.net).map_err(str::to_owned)

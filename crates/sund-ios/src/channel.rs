@@ -14,6 +14,12 @@ pub fn convert(k: &mut SwitchKernel, i: u16, route: bool) -> Result<(), String> 
     if k.channels.config.contains_key(&i) {
         return Err("Remove channel-group first".into());
     }
+    if k.mac_table
+        .values()
+        .any(|e| e.port == i && e.entry_type == "STATIC")
+    {
+        return Err("Remove static MAC entries first".into());
+    }
     if route {
         if p.security.is_some()
             || p.policy != Default::default()
@@ -206,6 +212,17 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
         },
         SW_ACCESS_VLAN => {
             let v = vlan()?;
+            if members.iter().any(|&i| {
+                let p = &k.ports[i as usize];
+                p.mode != PortMode::Access(v)
+                    && p.security.as_ref().is_some_and(|sec| {
+                        sec.learned
+                            .values()
+                            .any(|a| a.kind != sund_devices::secure::Kind::Dynamic)
+                    })
+            }) {
+                return Err("Remove fixed secure addresses before changing VLAN".into());
+            }
             if members
                 .iter()
                 .any(|&i| k.ports[i as usize].voice == Some(v))
@@ -233,6 +250,12 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
         }
         _ => return Err("Unsupported switchport operation".into()),
     }
+    if k.mac_table
+        .values()
+        .any(|e| e.entry_type == "STATIC" && members.contains(&e.port) && !next.carries(e.vlan))
+    {
+        return Err("Remove static MAC entries first".into());
+    }
     for i in members {
         let p = &mut k.ports[i as usize];
         if h == SW_MODE {
@@ -246,9 +269,11 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
         if p.mode != next {
             p.mode = next.clone();
             if let Some(sec) = &mut p.security {
-                sec.learned.clear();
+                sec.reset_dynamic();
             }
-            k.mac_table.retain(|_, e| e.port != i);
+            k.mac_table
+                .retain(|_, e| e.port != i || e.entry_type == "STATIC");
+            k.sync_secure(i, Default::default());
         }
     }
     Ok(())

@@ -81,10 +81,10 @@ impl Worker {
             }
             "reset" => self.studio = Studio::new(self.studio.doc.clone())?,
             "binary" => {
-                self.binary = self.studio.doc.to_sbf().map_err(|e| e.to_string())?;
+                self.binary = self.studio.snapshot().to_sbf().map_err(|e| e.to_string())?;
                 return Ok(json!({"size":self.binary.len()}));
             }
-            "save" => return Ok(json!({"file":self.studio.doc.to_json()})),
+            "save" => return Ok(json!({"file":self.studio.snapshot().to_json()})),
             _ => {
                 let old = self.studio.doc.clone();
                 selection = Some(
@@ -100,7 +100,7 @@ impl Worker {
         let view = self.studio.view(self.cursor);
         self.cursor = self.studio.net.log().total();
         let doc = (!matches!(op, "step" | "skip" | "assess" | "queue"))
-            .then(|| self.studio.doc.to_json());
+            .then(|| self.studio.snapshot().to_json());
         Ok(json!({
             "view":view,"message":msg,"selection":selection,
             "terminal":terminal,"reset":reset,"doc":doc

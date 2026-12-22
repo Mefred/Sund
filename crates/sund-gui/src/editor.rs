@@ -133,7 +133,7 @@ impl SundApp {
     }
     pub(super) fn save(&self, cx: &mut Context<Self>) {
         let path = cx.prompt_for_new_path(std::path::Path::new("."), Some("lab.sund"));
-        let doc = self.studio.doc.clone();
+        let doc = self.studio.snapshot();
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = path.await {
                 let msg = doc

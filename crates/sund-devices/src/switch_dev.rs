@@ -197,6 +197,14 @@ impl Switch {
         if let Some(s) = &self.kernel.svis {
             s.config(&mut lines);
         }
+        for ((v, mac), e) in self.kernel.mac_table_sorted() {
+            if e.entry_type == "STATIC" {
+                lines.push(format!(
+                    "mac address-table static {mac} vlan {v} interface {}",
+                    self.kernel.ports[e.port as usize].name
+                ));
+            }
+        }
         self.kernel.vtp.config(&mut lines);
         let balance = self.kernel.channels.balance;
         if balance != crate::lacp::Balance::default() {
@@ -281,6 +289,7 @@ impl Device for Switch {
 
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
         match timer.kind {
+            crate::secure::AGE => self.kernel.age_secure(ctx, timer.aux as u16),
             crate::stp::RECOVER => self.kernel.recover_bpdu(ctx, timer.aux as u16),
             crate::stp::TICK => {
                 self.kernel.control_tick(ctx);

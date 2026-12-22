@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -943,7 +943,11 @@ impl CliSession {
                     }
                     if let (Some(group), Some(mode)) = (key, mode) {
                         let port = &k.ports[i as usize];
-                        if port.dtp.dynamic.is_some()
+                        if k.mac_table
+                            .values()
+                            .any(|e| e.port == i && e.entry_type == "STATIC")
+                            || port.security.is_some()
+                            || port.dtp.dynamic.is_some()
                             || port.voice.is_some()
                             || port.tunnel
                             || port.qinq
@@ -1302,6 +1306,27 @@ impl CliSession {
                     host.write_line(&row);
                 }
             }
+            crate::secure::STICKY..=crate::secure::DELETE => {
+                let node = host.node();
+                let result = host.network().act_on_device(node, |dev, ctx| {
+                    let k = &mut dev
+                        .as_any_mut()
+                        .downcast_mut::<sund_devices::Switch>()
+                        .unwrap()
+                        .kernel;
+                    crate::secure::execute(k, ctx, self.mode, handler, args)
+                });
+                if let Some(result) = result {
+                    match result {
+                        Ok(rows) => {
+                            for line in rows {
+                                host.write_line(&line)
+                            }
+                        }
+                        Err(e) => host.write_line(&format!("% {e}")),
+                    }
+                }
+            }
             SHOW_SECURITY | SHOW_TRUNK => {
                 let rows = with_switch(host, |s| {
                     s.kernel
@@ -1322,7 +1347,7 @@ impl CliSession {
                                     } else {
                                         "down"
                                     },
-                                    if sec.restrict { "restrict" } else { "shutdown" },
+                                    sec.action.name(),
                                     sec.violations
                                 ))
                             } else if let sund_devices::PortMode::Trunk { native, allowed } =
@@ -1367,7 +1392,8 @@ impl CliSession {
                 let arg = args.last().map(|a| a.as_str()).unwrap_or("");
                 let error = with_switch(host, |s| {
                     let p = &mut s.kernel.ports[port as usize];
-                    if p.tunnel
+                    if s.kernel.channels.config.contains_key(&port)
+                        || p.tunnel
                         || p.voice.is_some()
                         || p.dtp.dynamic.is_some()
                         || !matches!(p.mode, sund_devices::PortMode::Access(_))
@@ -1376,9 +1402,17 @@ impl CliSession {
                     }
                     if handler == NO_PORT_SECURITY {
                         p.security = None;
+                        s.kernel.sync_secure(port, Default::default());
                         return None;
                     }
                     if handler == PORT_SECURITY {
+                        if s.kernel
+                            .mac_table
+                            .values()
+                            .any(|e| e.port == port && e.entry_type == "STATIC")
+                        {
+                            return Some("Remove static MAC entries first");
+                        }
                         p.security.get_or_insert_default();
                         return None;
                     }
@@ -1392,9 +1426,10 @@ impl CliSession {
                         }
                     } else {
                         match arg.to_ascii_lowercase().as_str() {
-                            "restrict" => sec.restrict = true,
-                            "shutdown" => sec.restrict = false,
-                            _ => return Some("Expected restrict or shutdown"),
+                            "restrict" => sec.action = sund_devices::secure::Action::Restrict,
+                            "shutdown" => sec.action = sund_devices::secure::Action::Shutdown,
+                            "protect" => sec.action = sund_devices::secure::Action::Protect,
+                            _ => return Some("Expected protect, restrict or shutdown"),
                         }
                     }
                     None
@@ -2082,7 +2117,7 @@ impl CliSession {
                             for p in s.kernel.ports.iter_mut() {
                                 match &mut p.mode {
                                     sund_devices::switch_kernel::PortMode::Access(v)
-                                        if *v == id =>
+                                        if *v == id && p.security.is_none() =>
                                     {
                                         *v = 1;
                                     }
@@ -2099,7 +2134,9 @@ impl CliSession {
                                 }
                             }
                             // MAC entries for that VLAN are gone with it.
-                            s.kernel.mac_table.retain(|(vlan, _), _| *vlan != id);
+                            s.kernel
+                                .mac_table
+                                .retain(|(vlan, _), e| *vlan != id || e.entry_type == "SECURE");
                         });
                     }
                     _ => host.write_line("% Invalid VLAN id"),
@@ -2612,14 +2649,19 @@ impl CliSession {
                             p.bpdu_disabled = None;
                             if let Some(sec) = &mut p.security {
                                 sec.disabled = false;
-                                sec.learned.clear();
+                                sec.reset_dynamic();
                             }
                             s.kernel.channels.invalidate(port);
                             s.kernel.tree.invalidate(port);
-                            s.kernel.mac_table.retain(|_, e| e.port != port);
+                            s.kernel
+                                .mac_table
+                                .retain(|_, e| e.port != port || e.entry_type == "STATIC");
                         }
                         let changed = p.admin_up != up;
                         p.admin_up = up;
+                        if !up {
+                            s.kernel.sync_secure(port, Default::default());
+                        }
                         return changed;
                     }
                     false

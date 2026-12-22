@@ -64,12 +64,16 @@ impl PortMode {
     }
 }
 
-/// Dynamic access-port policy. Learned addresses and counters are runtime state.
+/// Secure access-port policy and live authorization state.
 #[derive(Clone, Debug)]
 pub struct PortSecurity {
     pub maximum: u16,
-    pub restrict: bool,
-    pub learned: BTreeSet<MacAddr>,
+    pub action: crate::secure::Action,
+    pub sticky: bool,
+    pub minutes: u16,
+    pub inactivity: bool,
+    pub pending: Option<Duration>,
+    pub learned: BTreeMap<MacAddr, crate::secure::Address>,
     pub violations: u64,
     pub disabled: bool,
 }
@@ -77,8 +81,12 @@ impl Default for PortSecurity {
     fn default() -> Self {
         Self {
             maximum: 1,
-            restrict: false,
-            learned: BTreeSet::new(),
+            action: Default::default(),
+            sticky: false,
+            minutes: 0,
+            inactivity: false,
+            pending: None,
+            learned: BTreeMap::new(),
             violations: 0,
             disabled: false,
         }
@@ -196,9 +204,7 @@ impl SwitchPort {
             if sec.maximum != 1 {
                 lines.push(format!(" switchport port-security maximum {}", sec.maximum))
             }
-            if sec.restrict {
-                lines.push(" switchport port-security violation restrict".into())
-            }
+            sec.config(&mut lines);
         }
         if !self.admin_up {
             if !lines.iter().any(|l| l.starts_with("interface")) {
@@ -285,7 +291,7 @@ impl SwitchKernel {
         let tree = &self.tree;
         let changed = |v| tree.instance(v).is_none_or(|t| t.flush);
         self.mac_table
-            .retain(|(v, _), e| e.entry_type == "STATIC" || !changed(*v));
+            .retain(|(v, _), e| e.entry_type != "DYNAMIC" || !changed(*v));
         self.pending.retain(|p| !changed(p.vlan));
         self.tree.flush = false;
         for t in self.tree.instances.values_mut() {
@@ -293,7 +299,7 @@ impl SwitchKernel {
         }
     }
     pub fn topology_change(&mut self) {
-        self.mac_table.retain(|_, v| v.entry_type == "STATIC");
+        self.mac_table.retain(|_, v| v.entry_type != "DYNAMIC");
         self.pending.clear();
     }
     /// Resolves a typed port name to an index (see `naming::resolve_port`).
@@ -316,7 +322,7 @@ impl SwitchKernel {
     pub fn age_out(&mut self, now: Duration) -> usize {
         let before = self.mac_table.len();
         self.mac_table
-            .retain(|_, e| e.entry_type == "STATIC" || now - e.last_seen < self.aging_time);
+            .retain(|_, e| e.entry_type != "DYNAMIC" || now - e.last_seen < self.aging_time);
         before - self.mac_table.len()
     }
 
@@ -419,12 +425,23 @@ impl SwitchKernel {
             ctx.log(LogKind::FrameDrop, Some(port), "invalid source MAC");
             return;
         }
+        use crate::secure::{Action, Address, Kind};
+        let conflict = self
+            .mac_table
+            .get(&(ingress_vlan, frame.src))
+            .is_some_and(|e| e.port != logical && e.entry_type != "DYNAMIC");
         if let Some(sec) = &mut ingress.security {
-            if !sec.learned.contains(&frame.src) && sec.learned.len() >= sec.maximum as usize {
-                sec.violations += 1;
-                sec.disabled = !sec.restrict;
+            if conflict
+                || (!sec.learned.contains_key(&frame.src)
+                    && sec.learned.len() >= sec.maximum as usize)
+            {
+                if sec.action != Action::Protect {
+                    sec.violations += 1;
+                }
+                sec.disabled = sec.action == Action::Shutdown;
                 if sec.disabled {
-                    self.mac_table.retain(|_, e| e.port != port);
+                    self.mac_table
+                        .retain(|_, e| e.port != port || e.entry_type != "DYNAMIC");
                 }
                 ctx.log(
                     LogKind::FrameDrop,
@@ -435,16 +452,20 @@ impl SwitchKernel {
                         if sec.disabled {
                             "err-disabled"
                         } else {
-                            "restrict"
+                            sec.action.name()
                         }
                     ),
                 );
                 return;
             }
-            sec.learned.insert(frame.src);
+        } else if conflict {
+            ctx.log(
+                LogKind::FrameDrop,
+                Some(port),
+                "source MAC pinned to another port",
+            );
+            return;
         }
-        ingress.counters.packets_in += 1;
-        ingress.counters.bytes_in += frame.wire_len() as u64;
         if self.tree.allows(logical, ingress_vlan, false)
             && let Err(reason) =
                 self.snooping
@@ -458,6 +479,21 @@ impl SwitchKernel {
             );
             return;
         }
+        if let Some(sec) = &mut ingress.security {
+            let at = now.as_duration();
+            let kind = if sec.sticky {
+                Kind::Sticky
+            } else {
+                Kind::Dynamic
+            };
+            sec.learned
+                .entry(frame.src)
+                .or_insert_with(|| Address::new(kind, at))
+                .last = at;
+            sec.schedule(ctx, port);
+        }
+        ingress.counters.packets_in += 1;
+        ingress.counters.bytes_in += frame.wire_len() as u64;
         self.learn(ctx, ingress_vlan, frame.src, logical, now);
         if !self.tree.allows(logical, ingress_vlan, false) {
             return;
@@ -482,12 +518,19 @@ impl SwitchKernel {
                 && p.is_forwarding()
                 && self.tree.allows(entry.port, ingress_vlan, false)
                 && p.carries(ingress_vlan)
-                && (entry.entry_type == "STATIC"
+                && (entry.entry_type != "DYNAMIC"
                     || now.as_duration().saturating_sub(entry.last_seen) < self.aging_time)
         });
         let ports = match known {
             Some(entry) if entry.port == logical => return,
             Some(entry) => vec![entry.port],
+            None if self
+                .mac_table
+                .get(&key)
+                .is_some_and(|e| e.entry_type != "DYNAMIC") =>
+            {
+                return;
+            }
             None => {
                 self.mac_table.remove(&key);
                 self.flood_ports(ingress_vlan, logical)
@@ -514,9 +557,14 @@ impl SwitchKernel {
             port,
             vlan,
             last_seen: now.as_duration(),
-            entry_type: "DYNAMIC",
+            entry_type: if self.ports[port as usize].security.is_some() {
+                "SECURE"
+            } else {
+                "DYNAMIC"
+            },
         };
         match self.mac_table.get(&key) {
+            Some(old) if old.entry_type == "STATIC" => return,
             Some(old) if old.port == port => {
                 self.mac_table.insert(key, fresh);
             }
@@ -573,6 +621,13 @@ impl SwitchKernel {
         while self.pending.front().is_some_and(|pf| pf.due <= now) {
             let mut pf = self.pending.pop_front().unwrap();
             if self.channels.logical(pf.port) != Some(pf.port) {
+                continue;
+            }
+            if self
+                .mac_table
+                .get(&(pf.vlan, pf.frame.dst))
+                .is_some_and(|e| e.port != pf.port)
+            {
                 continue;
             }
             let physical = self.channels.physical(pf.port, &pf.frame);

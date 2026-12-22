@@ -48,9 +48,9 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 
 ## Security
 
-- [ ] Static and sticky secure MAC persistence
-- [ ] Protect, restrict and shutdown violations
-- [ ] Absolute and inactivity aging
+- [x] Static and sticky secure MAC persistence
+- [x] Protect, restrict and shutdown violations
+- [x] Absolute and inactivity aging of dynamic secure addresses
 - [ ] DHCP snooping Option 82 and rate limits
 - [ ] Binding expiry, release and interface lifecycle
 - [ ] Dynamic ARP Inspection
@@ -60,8 +60,8 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 
 ## Ethernet and discovery
 
-- [ ] Static MAC configuration
-- [ ] MAC moves and stale forwarding prevention
+- [x] Static MAC configuration
+- [x] MAC moves and stale forwarding prevention
 - [ ] Speed and duplex negotiation
 - [ ] Media compatibility and switchport jumbo MTUs
 - [ ] CDP advertisements, neighbor table and expiration

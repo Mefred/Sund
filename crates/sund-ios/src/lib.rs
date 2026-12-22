@@ -20,6 +20,7 @@ mod mst;
 mod nat;
 mod ospf;
 pub mod parser;
+mod secure;
 pub mod session;
 mod vlan;
 
