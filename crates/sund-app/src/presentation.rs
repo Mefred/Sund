@@ -24,6 +24,16 @@ impl Studio {
     }
     pub fn tree_label(&self, id: NodeId, port: u16) -> Option<String> {
         let k = &self.net.device_as::<sund_devices::Switch>(id)?.kernel;
+        let physical = k.ports.get(port as usize)?;
+        if physical.bpdu_disabled.is_some() {
+            return Some("STP err-disabled · BPDU Guard".into());
+        }
+        if physical.policy.filter {
+            return Some("STP BPDU Filter".into());
+        }
+        if !k.tree.ports.contains_key(&port) && physical.policy.portfast {
+            return Some("STP PortFast · edge".into());
+        }
         let group = k.channels.config.get(&port).map(|(g, _)| format!("Po{g} "));
         let Some(i) = k.channels.logical(port) else {
             let &(g, mode) = k.channels.config.get(&port)?;
@@ -44,6 +54,17 @@ impl Studio {
                 tree.mode().to_uppercase()
             } else {
                 format!("VLAN {}", tree.vlan)
+            };
+            if let Some(reason) = p.inconsistent {
+                parts.push(format!("{label} {} · Blocking", reason.name()));
+                continue;
+            }
+            let label = if p.edge {
+                format!("{label} PortFast")
+            } else if p.boundary {
+                format!("{label} boundary")
+            } else {
+                label
             };
             parts.push(format!(
                 "{label} {:?} · {:?} · cost {}",

@@ -1,0 +1,146 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "Protect the campus root",
+  "positions": {
+    "SW0": [
+      400,
+      100
+    ],
+    "SW1": [
+      190,
+      350
+    ],
+    "SW2": [
+      610,
+      350
+    ],
+    "PC0": [
+      20,
+      350
+    ],
+    "PC1": [
+      780,
+      350
+    ]
+  },
+  "nodes": [
+    {
+      "name": "SW0",
+      "kind": "switch"
+    },
+    {
+      "name": "SW1",
+      "kind": "switch",
+      "config": [
+        "spanning-tree priority 8192"
+      ]
+    },
+    {
+      "name": "SW2",
+      "kind": "switch"
+    },
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.1 255.255.255.0"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.2 255.255.255.0"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "SW0",
+        "port": "Fa0/1"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "SW1",
+        "port": "Fa0/2"
+      },
+      "b": {
+        "node": "SW2",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "SW2",
+        "port": "Fa0/2"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/2"
+      }
+    },
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/3"
+      }
+    },
+    {
+      "a": {
+        "node": "PC1",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW2",
+        "port": "Fa0/3"
+      }
+    }
+  ],
+  "activity": {
+    "instructions": "Keep all cables and priorities. On SW0 prevent Fa0/1 from accepting a superior bridge with Root Guard. Put the PC on SW1 Fa0/3 in PortFast mode. Inspect show spanning-tree inconsistentports and verify connectivity after 60 seconds.",
+    "objectives": [
+      {
+        "title": "Reject the superior BPDU",
+        "hint": "Use spanning-tree guard root on SW0 Fa0/1.",
+        "points": 4,
+        "check": {
+          "type": "stp-protection",
+          "device": "SW0",
+          "interface": "Fa0/1",
+          "state": "root-inconsistent"
+        }
+      },
+      {
+        "title": "Enable edge forwarding",
+        "points": 2,
+        "check": {
+          "type": "stp-protection",
+          "device": "SW1",
+          "interface": "Fa0/3",
+          "state": "portfast"
+        }
+      },
+      {
+        "title": "Preserve end-to-end reachability",
+        "points": 4,
+        "check": {
+          "type": "connectivity",
+          "from": "PC0",
+          "to": "192.0.2.2",
+          "min_success_pct": 100
+        }
+      }
+    ]
+  }
+}

@@ -773,3 +773,196 @@ fn invalid_member_edits_are_atomic_and_channel_survives_startup_reload() {
     );
     assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").ends_with("(0% loss)"));
 }
+
+fn config(s: &mut Studio, sw: &str, lines: &[&str]) {
+    cmd(s, sw, "conf t");
+    for line in lines {
+        cmd(s, sw, line);
+    }
+    cmd(s, sw, "end");
+}
+#[test]
+fn guard_lab_blocks_superior_and_recovers_after_priority_change() {
+    let mut s = Studio::guards().unwrap();
+    assert!(s.grade().unwrap().contains("Score 4/10"));
+    for sw in ["SW0", "SW1"] {
+        cmd(&mut s, sw, "enable");
+    }
+    config(&mut s, "SW0", &["int fa0/1", "spanning-tree guard root"]);
+    config(&mut s, "SW1", &["int fa0/3", "spanning-tree portfast"]);
+    run(&mut s, 60);
+    assert!(cmd(&mut s, "SW0", "sh span inconsistentports").contains("root-inconsistent"));
+    assert!(
+        s.tree_label(NodeId(0), 0)
+            .unwrap()
+            .contains("root-inconsistent")
+    );
+    for bytes in [s.doc.to_sbf().unwrap(), s.doc.to_json().into_bytes()] {
+        let mut reopened = Studio::open("guards.sund", &bytes).unwrap().0;
+        let grade = reopened.grade().unwrap();
+        assert!(grade.contains("Score 10/10"), "{grade}");
+    }
+    config(&mut s, "SW0", &["span pri 4096"]);
+    run(&mut s, 40);
+    assert!(s.tree_label(NodeId(0), 0).unwrap().contains("Forwarding"));
+}
+#[test]
+fn bpdu_guard_manual_and_virtual_time_recovery() {
+    let mut s = lab();
+    cmd(&mut s, "SW0", "enable");
+    config(
+        &mut s,
+        "SW0",
+        &["int fa0/1", "span portfast", "span bpduguard enable"],
+    );
+    run(&mut s, 4);
+    assert!(s.tree_label(NodeId(0), 0).unwrap().contains("err-disabled"));
+    assert!(cmd(&mut s, "SW0", "show interfaces status err-disabled").contains("bpduguard"));
+    config(
+        &mut s,
+        "SW0",
+        &["int fa0/1", "no span bpduguard enable", "shut", "no shut"],
+    );
+    run(&mut s, 40);
+    assert!(s.tree_label(NodeId(0), 0).unwrap().contains("Forwarding"));
+    config(
+        &mut s,
+        "SW0",
+        &[
+            "errdisable recovery cause bpduguard",
+            "errdisable recovery interval 30",
+            "int fa0/1",
+            "span bpduguard enable",
+        ],
+    );
+    run(&mut s, 4);
+    assert!(s.tree_label(NodeId(0), 0).unwrap().contains("err-disabled"));
+    config(&mut s, "SW0", &["int fa0/1", "no span bpduguard enable"]);
+    run(&mut s, 20);
+    assert!(s.tree_label(NodeId(0), 0).unwrap().contains("err-disabled"));
+    run(&mut s, 12);
+    assert!(!s.tree_label(NodeId(0), 0).unwrap().contains("err-disabled"));
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("BPDU Guard recovered"))
+    );
+}
+#[test]
+fn loop_guard_holds_silent_root_until_real_bpdu_returns() {
+    let mut s = protocol("rstp");
+    config(&mut s, "SW2", &["int fa0/2", "span guard loop"]);
+    run(&mut s, 12);
+    assert!(state(&s, 1).contains("Root"));
+    config(&mut s, "SW0", &["int fa0/2", "span bpdufilter enable"]);
+    run(&mut s, 9);
+    assert!(
+        state(&s, 1).contains("loop-inconsistent"),
+        "{}",
+        state(&s, 1)
+    );
+    assert!(state(&s, 0).contains("Root"));
+    assert!(s.tree_label(NodeId(0), 1).unwrap().contains("Filter"));
+    config(&mut s, "SW0", &["int fa0/2", "no span bpdufilter"]);
+    run(&mut s, 12);
+    assert!(
+        state(&s, 1).contains("Root · Forwarding"),
+        "{}",
+        state(&s, 1)
+    );
+}
+#[test]
+fn mixed_common_and_per_vlan_triangle_converges() {
+    for left in ["stp", "rstp"] {
+        for right in ["pvst", "rapid-pvst"] {
+            let mut s = protocol(right);
+            config(
+                &mut s,
+                "SW0",
+                &[&format!("span mode {left}"), "span pri 4096"],
+            );
+            run(&mut s, 65);
+            let roots: Vec<_> = (0..3)
+                .map(|i| {
+                    s.net
+                        .device_as::<Switch>(NodeId(i))
+                        .unwrap()
+                        .kernel
+                        .tree
+                        .root
+                        .unwrap()
+                })
+                .collect();
+            assert!(
+                roots.iter().all(|r| *r == roots[0]),
+                "{left} {right} {roots:?}"
+            );
+            assert!(s.tree_label(NodeId(1), 0).unwrap().contains("boundary"));
+            assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"));
+        }
+    }
+}
+
+#[test]
+fn native_mismatch_is_held_and_clears_after_repair() {
+    let mut s = protocol("rapid-pvst");
+    run(&mut s, 15);
+    config(
+        &mut s,
+        "SW2",
+        &["int fa0/2", "switchport trunk native vlan 10"],
+    );
+    run(&mut s, 6);
+    assert!(
+        state(&s, 1).contains("PVID-inconsistent"),
+        "{}",
+        state(&s, 1)
+    );
+    config(
+        &mut s,
+        "SW2",
+        &["int fa0/2", "switchport trunk native vlan 1"],
+    );
+    run(&mut s, 20);
+    assert!(!state(&s, 1).contains("inconsistent"));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"));
+}
+
+#[test]
+fn rapid_vlan_change_preserves_other_learned_addresses() {
+    let mut s = protocol("rapid-pvst");
+    run(&mut s, 30);
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"));
+    let learned = |s: &Studio| {
+        s.net
+            .device_as::<Switch>(NodeId(1))
+            .unwrap()
+            .kernel
+            .mac_table_sorted()
+            .into_iter()
+            .filter(|((v, _), _)| *v == 10)
+            .collect::<Vec<_>>()
+    };
+    let before = learned(&s);
+    assert!(!before.is_empty());
+    config(&mut s, "SW2", &["spanning-tree vlan 20 priority 0"]);
+    run(&mut s, 20);
+    assert_eq!(learned(&s), before);
+    config(&mut s, "SW2", &["spanning-tree vlan 10 priority 0"]);
+    run(&mut s, 20);
+    assert!(learned(&s).is_empty());
+}
+
+#[test]
+fn portfast_withdrawal_and_classic_tcn_acknowledgement() {
+    let mut s = lab();
+    cmd(&mut s, "SW0", "enable");
+    config(&mut s, "SW0", &["int fa0/1", "span portfast"]);
+    run(&mut s, 0);
+    assert!(s.tree_label(NodeId(0), 0).unwrap().contains("PortFast"));
+    run(&mut s, 2);
+    assert!(!s.tree_label(NodeId(0), 0).unwrap().contains("PortFast"));
+    run(&mut s, 40);
+    assert!(s.net.log().entries().any(|e| e.text.contains("TCA 1")));
+}

@@ -108,6 +108,16 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
                 string(b, from);
                 b.extend(to.octets());
             }
+            Task::StpProtection {
+                device,
+                interface,
+                state,
+            } => {
+                b.push(17);
+                string(b, device);
+                write_port(b, interface);
+                string(b, state);
+            }
             Task::StpRoot { device } => {
                 b.push(7);
                 string(b, device);
@@ -194,6 +204,11 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            17 => Task::StpProtection {
+                device,
+                interface: read_port(r)?,
+                state: r.text()?,
+            },
             16 => Task::OspfElection {
                 device,
                 interface: r.text()?,

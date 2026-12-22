@@ -40,14 +40,15 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
             | VLAN
             | NO_VLAN
             | SHOW_SECURITY
-            | CHANNEL..=SHOW_CHANNEL | SNOOP..=SHOW_SNOOP | TREE_MODE | TREE_VLAN | SHOW_TREE_VLAN | TREE_COST
+            | CHANNEL..=SHOW_CHANNEL | SNOOP..=SHOW_SNOOP | TREE_MODE | TREE_VLAN | SHOW_TREE_VLAN
+                    | TREE_COST
             | NO_TREE_COST
             | SHOW_TREE
             | TREE_PRIORITY
@@ -124,6 +125,7 @@ fn device_tables(kind: Option<DeviceKind>) -> &'static crate::commands::ModeTabl
                     | NO_MIN_LINKS
                     | IF_SHUTDOWN
                     | IF_NO_SHUTDOWN
+                    | crate::bridge::EDGE..=crate::bridge::NO_GUARD
                     | TREE_COST
                     | NO_TREE_COST
                     | SW_MODE
@@ -674,12 +676,8 @@ impl CliSession {
         }
         if matches!(
             handler,
-            SW_MODE
-                | SW_ACCESS_VLAN
-                | SW_TRUNK_ALLOWED
-                | SW_TRUNK_NATIVE
-                | TREE_COST
-                | NO_TREE_COST
+            SW_MODE | SW_ACCESS_VLAN | SW_TRUNK_ALLOWED | SW_TRUNK_NATIVE | crate::bridge::EDGE
+                ..=crate::bridge::NO_GUARD | TREE_COST | NO_TREE_COST
         ) || (matches!(self.mode, Mode::Channel(_))
             && matches!(
                 handler,
@@ -865,6 +863,9 @@ impl CliSession {
                             }
                             let port = &k.ports[i as usize];
                             let peer = &k.ports[j as usize];
+                            if port.policy != peer.policy {
+                                return Some("Incompatible spanning-tree protection");
+                            }
                             if port.bandwidth_bps != peer.bandwidth_bps || port.mode != peer.mode {
                                 return Some("Incompatible member speed or VLAN configuration");
                             }
@@ -1022,6 +1023,9 @@ impl CliSession {
                     }
                 });
             }
+            crate::bridge::AUTO..=crate::bridge::SHOW => {
+                crate::bridge::execute(host, handler, args)
+            }
             TREE_MODE => {
                 let m = args.last().unwrap().as_str();
                 with_switch(host, |s| {
@@ -1099,6 +1103,7 @@ impl CliSession {
                                     ""
                                 }
                             ),
+                            format!("Topology changes {}", tree.changes),
                             "Interface             Role         State       Cost".into(),
                         ];
                         for (&i, p) in &tree.ports {
@@ -1108,8 +1113,23 @@ impl CliSession {
                                 continue;
                             };
                             rows.push(format!(
-                                "{:<21} {:?}  {:?}  {}",
-                                name, p.role, p.state, p.cost
+                                "{:<21} {:?}  {:?}  {} {} {}",
+                                name,
+                                p.role,
+                                p.state,
+                                p.cost,
+                                p.inconsistent.map_or("", |r| r.name()),
+                                if s.kernel.ports[i as usize].bpdu_disabled.is_some() {
+                                    "err-disabled bpduguard"
+                                } else if p.edge {
+                                    "PortFast"
+                                } else if p.boundary {
+                                    "boundary"
+                                } else if tree.rapid && !p.rapid_peer {
+                                    "legacy"
+                                } else {
+                                    ""
+                                }
                             ));
                         }
                         result.extend(rows);
@@ -2415,6 +2435,7 @@ impl CliSession {
                 let changed = with_switch(host, |s| {
                     if let Some(p) = s.kernel.ports.get_mut(port as usize) {
                         if !up {
+                            p.bpdu_disabled = None;
                             if let Some(sec) = &mut p.security {
                                 sec.disabled = false;
                                 sec.learned.clear();

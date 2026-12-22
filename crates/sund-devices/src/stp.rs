@@ -1,6 +1,8 @@
 //! Common spanning tree for point-to-point bridge links.
 //! Both ends send periodic configuration BPDUs. A silent peer is blocked.
+mod protection;
 use crate::SwitchPort;
+pub use protection::*;
 use std::{collections::BTreeMap, time::Duration};
 use sund_packet::{EtherType, Frame, MacAddr};
 use sund_sim::{LogKind, NetCtx, device::DeviceTimerId};
@@ -80,7 +82,14 @@ pub struct Segment {
     pub cost: u32,
     automatic_cost: u32,
     since: Duration,
-    rapid_peer: bool,
+    pub inconsistent: Option<Inconsistent>,
+    pub edge: bool,
+    seen_bpdu: bool,
+    pub boundary: bool,
+    pub rapid_peer: bool,
+    pv_seen: Option<Duration>,
+    mismatch: Option<Duration>,
+    ack_tcn: bool,
     flags: u8,
     proposed: bool,
     agreed: bool,
@@ -96,6 +105,9 @@ pub struct Tree {
     pub ports: BTreeMap<u16, Segment>,
     pub root: Option<u64>,
     pub cost: u32,
+    pub(crate) flush: bool,
+    pub changes: u64,
+    awaiting_ack: bool,
     notify: bool,
     announce: bool,
     pending: bool,
@@ -112,6 +124,9 @@ impl Default for Tree {
             ports: BTreeMap::new(),
             root: None,
             cost: 0,
+            flush: false,
+            changes: 0,
+            awaiting_ack: false,
             notify: false,
             announce: false,
             pending: false,
@@ -145,8 +160,10 @@ impl Tree {
         if (self.rapid, self.vlan != 0) == (rapid, per_vlan) {
             return;
         }
+        let priorities = std::mem::take(&mut self.priorities);
         let priority = self.priority;
         self.reset();
+        self.priorities = priorities;
         self.priority = priority;
         self.vlan = u16::from(per_vlan);
         self.rapid = rapid;
@@ -159,6 +176,19 @@ impl Tree {
         }
     }
     pub fn allows(&self, port: u16, vlan: u16, learn: bool) -> bool {
+        if self
+            .ports
+            .get(&port)
+            .is_some_and(|p| p.boundary || p.inconsistent == Some(Inconsistent::Pvid))
+        {
+            if !(if learn {
+                self.learning(port)
+            } else {
+                self.forwarding(port)
+            }) {
+                return false;
+            }
+        }
         !self.ports.contains_key(&port)
             || self.instance(vlan).is_some_and(|t| {
                 t.ports.contains_key(&port)
@@ -177,6 +207,11 @@ impl Tree {
                 ..Default::default()
             };
         }
+        self.notify = false;
+        self.announce = false;
+        self.awaiting_ack = false;
+        self.flush = false;
+        self.changes = 0;
         self.instances.clear();
         self.priorities.clear();
         self.vlan = 0;
@@ -244,6 +279,12 @@ impl Tree {
     }
     // PVST frames carry an originating VLAN even when the native tag is absent.
     fn send(&self, ctx: &mut NetCtx, port: &SwitchPort, mut frame: Frame) {
+        if port.policy.filter || (self.vlan > 1 && self.ports[&port.index].boundary) {
+            return;
+        }
+        if self.vlan == 1 && port.mode.is_native_for(1) {
+            ctx.transmit(port.index, frame.clone());
+        }
         if self.vlan != 0 {
             frame.dst = PV_GROUP;
             frame.payload.splice(..3, SNAP);
@@ -260,6 +301,23 @@ impl Tree {
         if self.vlan == 0 {
             return frame.dst == GROUP && self.receive(ctx, port.index, &frame);
         }
+        let now = ctx.now().as_duration();
+        if frame.dst == GROUP {
+            if !port.mode.is_native_for(1) || !port.mode.carries(1) {
+                return false;
+            }
+            if let Some(p) = self.ports.get_mut(&port.index) {
+                if p.pv_seen
+                    .is_some_and(|t| now.saturating_sub(t) < Duration::from_secs(6))
+                {
+                    return false;
+                }
+                if Vector::parse(&frame).is_some() {
+                    p.boundary = true;
+                }
+            }
+            return self.receive(ctx, port.index, &frame);
+        }
         let n = frame.payload.len();
         if frame.dst != PV_GROUP
             || !matches!(n, 19 | 50 | 51)
@@ -270,11 +328,28 @@ impl Tree {
             return false;
         }
         let vlan = u16::from_be_bytes([frame.payload[n - 2], frame.payload[n - 1]]);
+        if frame.vlans.is_empty()
+            && !port.mode.is_native_for(vlan)
+            && let Some(p) = self.ports.get_mut(&port.index)
+        {
+            p.mismatch = Some(now);
+            p.inconsistent = Some(Inconsistent::Pvid);
+            p.state = State::Blocking;
+            self.flush = true;
+            for t in self.instances.values_mut() {
+                t.flush = true;
+            }
+            return true;
+        }
         if !port.mode.carries(vlan)
             || frame.vlans.len() > 1
             || frame.outer_vlan() != (!port.mode.is_native_for(vlan)).then_some(vlan)
         {
             return false;
+        }
+        if let Some(p) = self.ports.get_mut(&port.index) {
+            p.pv_seen = Some(now);
+            p.boundary = false;
         }
         frame.payload.truncate(n - 7);
         frame.payload.splice(..8, [66, 66, 3]);
@@ -297,13 +372,34 @@ impl Tree {
             && p.role == Role::Designated
         {
             self.notify = true;
+            p.ack_tcn = true;
+            self.flush = true;
             return true;
         }
         if let Some((v, age)) = Vector::parse(frame) {
+            p.seen_bpdu = true;
+            if p.edge {
+                p.state = State::Blocking;
+                p.edge = false;
+                self.flush = true;
+                self.notify = true;
+            }
+            if p.inconsistent == Some(Inconsistent::Loop) {
+                p.inconsistent = None;
+            }
+            if p.role == Role::Root && frame.payload[7] & 128 != 0 {
+                self.awaiting_ack = false;
+            }
             p.rapid_peer = frame.payload[5] == 2;
             p.flags = frame.payload[7];
             p.peer = Some((v, age, ctx.now().as_duration()));
+            if p.rapid_peer && frame.payload[7] & 1 != 0 && p.role == Role::Designated {
+                self.notify = true;
+                self.flush = true;
+                return true;
+            }
             if frame.payload[7] & 1 != 0 && p.role == Role::Root {
+                self.flush = true;
                 self.announce = true;
                 return true;
             }
@@ -335,10 +431,19 @@ impl Tree {
                 });
                 t.priority = self.priorities.get(&v).copied().unwrap_or(self.priority);
                 for (&i, p) in &self.ports {
-                    t.ports.entry(i).or_insert_with(|| Segment {
+                    let member = t.ports.entry(i).or_insert_with(|| Segment {
                         automatic_cost: p.automatic_cost,
                         ..Default::default()
                     });
+                    if p.boundary {
+                        member.peer = p.peer;
+                        member.flags = p.flags;
+                        member.rapid_peer = p.rapid_peer;
+                        member.boundary = true;
+                    } else if member.boundary {
+                        member.boundary = false;
+                        member.peer = None;
+                    }
                 }
                 changed |= t.elect(ctx, ports, channels);
             }
@@ -377,6 +482,18 @@ impl Tree {
                     _ => p.automatic_cost,
                 }
             });
+            if p.mismatch
+                .is_some_and(|t| now.saturating_sub(t) >= Duration::from_secs(6))
+            {
+                p.mismatch = None;
+                p.inconsistent = None;
+            }
+            if p.inconsistent == Some(Inconsistent::Pvid) {
+                continue;
+            }
+            if p.inconsistent == Some(Inconsistent::Root) {
+                p.inconsistent = None;
+            }
             let Some((v, msg_age, received)) = p.peer else {
                 continue;
             };
@@ -389,7 +506,16 @@ impl Tree {
                     && now.saturating_sub(received) >= Duration::from_secs(6))
                 || next >= u64::from(MAX_AGE)
             {
+                if ports[i as usize].policy.guard == Guard::Loop
+                    && matches!(p.role, Role::Root | Role::Alternate)
+                    && ports[i as usize].is_forwarding()
+                {
+                    p.inconsistent = Some(Inconsistent::Loop);
+                }
                 p.peer = None;
+                continue;
+            }
+            if ports[i as usize].policy.guard == Guard::Root {
                 continue;
             }
             let path = (v.root, v.cost.saturating_add(p.cost), v.bridge, v.port, i);
@@ -420,11 +546,31 @@ impl Tree {
                 port: 0x8000 | (i + 1),
             };
 
-            let role = match p.peer {
-                None => Role::Disabled,
-                Some(_) if root != id && root_port == i => Role::Root,
-                Some((v, ..)) if ours < v => Role::Designated,
-                _ => Role::Alternate,
+            if port.policy.guard == Guard::Root
+                && p.peer.is_some_and(|(v, ..)| v < ours)
+                && p.mismatch.is_none()
+            {
+                p.inconsistent = Some(Inconsistent::Root);
+            }
+            p.edge = port.policy.portfast
+                && !p.seen_bpdu
+                && !port.policy.filter
+                && p.peer.is_none()
+                && p.inconsistent.is_none()
+                && port.is_forwarding()
+                && channels.logical(i) == Some(i)
+                && (self.vlan == 0 || port.mode.carries(self.vlan));
+            let role = if p.inconsistent.is_some() {
+                Role::Disabled
+            } else if p.edge {
+                Role::Designated
+            } else {
+                match p.peer {
+                    None => Role::Disabled,
+                    Some(_) if root != id && root_port == i => Role::Root,
+                    Some((v, ..)) if ours < v => Role::Designated,
+                    _ => Role::Alternate,
+                }
             };
             let old = (p.role, p.state);
             if role != old.0 || changed || sync {
@@ -453,7 +599,9 @@ impl Tree {
                     p.agreed = true;
                 }
             }
-            if matches!(role, Role::Disabled | Role::Alternate) {
+            if p.edge {
+                p.state = State::Forwarding;
+            } else if matches!(role, Role::Disabled | Role::Alternate) {
                 p.state = State::Blocking;
             } else if self.rapid && p.rapid_peer {
                 p.state = if p.agreed {
@@ -490,12 +638,20 @@ impl Tree {
         if send || flush || self.notify || self.announce {
             self.hello = now + Duration::from_secs(2);
             let notify = flush || self.notify;
+            if root == id {
+                self.awaiting_ack = false;
+            } else if notify {
+                self.awaiting_ack = true;
+            }
+            if notify || self.announce {
+                self.changes += 1;
+            }
             for (&i, p) in &self.ports {
                 let port = &ports[i as usize];
                 if channels.logical(i) != Some(i) || !self.active(port) {
                     continue;
                 }
-                if notify && p.role == Role::Root {
+                if self.awaiting_ack && p.role == Role::Root && !(self.rapid && p.rapid_peer) {
                     self.send(
                         ctx,
                         port,
@@ -517,7 +673,13 @@ impl Tree {
                 if p.role == Role::Designated && (self.announce || (root == id && notify)) {
                     frame.payload[7] = 1;
                 }
-                if self.rapid {
+                if p.ack_tcn {
+                    frame.payload[7] |= 128;
+                }
+                if self.rapid && (p.rapid_peer || p.peer.is_none()) {
+                    if p.role == Role::Root && notify {
+                        frame.payload[7] |= 1;
+                    }
                     frame.ethertype = EtherType::Other(39);
                     frame.payload[5..7].copy_from_slice(&[2, 2]);
                     frame.payload.push(0);
@@ -530,9 +692,13 @@ impl Tree {
                 }
                 self.send(ctx, port, frame);
             }
+            for p in self.ports.values_mut() {
+                p.ack_tcn = false;
+            }
             self.notify = false;
             self.announce = false;
         }
-        flush
+        self.flush |= flush;
+        self.flush
     }
 }

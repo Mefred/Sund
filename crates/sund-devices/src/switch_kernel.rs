@@ -102,6 +102,8 @@ pub struct SwitchPort {
     pub bandwidth_bps: u64,
     /// Description.
     pub description: String,
+    pub policy: crate::stp::Policy,
+    pub bpdu_disabled: Option<Duration>,
     pub security: Option<PortSecurity>,
     pub path_cost: Option<u32>,
     /// Traffic counters.
@@ -111,7 +113,9 @@ pub struct SwitchPort {
 impl SwitchPort {
     /// `true` when the port forwards frames.
     pub fn is_forwarding(&self) -> bool {
-        self.admin_up && !self.security.as_ref().is_some_and(|s| s.disabled)
+        self.admin_up
+            && self.bpdu_disabled.is_none()
+            && !self.security.as_ref().is_some_and(|s| s.disabled)
     }
 
     /// IOS `switchport` configuration lines for this port.
@@ -146,6 +150,7 @@ impl SwitchPort {
                 }
             }
         }
+        self.policy.config(&mut lines);
         if let Some(cost) = self.path_cost {
             lines.push(format!(" spanning-tree cost {cost}"));
         }
@@ -196,6 +201,8 @@ pub struct SwitchKernel {
     pub svis: Option<Box<crate::svi::Svis>>,
     pub channels: crate::lacp::Channels,
     pub snooping: crate::snooping::Snooping,
+    pub bpdu_recovery: bool,
+    pub recovery_interval: u32,
     pub tree: crate::stp::Tree,
     /// Ports in index order.
     pub ports: Vec<SwitchPort>,
@@ -219,6 +226,8 @@ impl SwitchKernel {
         let mut vlans = BTreeMap::new();
         vlans.insert(1, "default".to_string());
         SwitchKernel {
+            bpdu_recovery: false,
+            recovery_interval: 300,
             svis: None,
             channels: Default::default(),
             snooping: Default::default(),
@@ -233,6 +242,17 @@ impl SwitchKernel {
         }
     }
 
+    pub fn flush_tree_changes(&mut self) {
+        let tree = &self.tree;
+        let changed = |v| tree.instance(v).is_none_or(|t| t.flush);
+        self.mac_table
+            .retain(|(v, _), e| e.entry_type == "STATIC" || !changed(*v));
+        self.pending.retain(|p| !changed(p.vlan));
+        self.tree.flush = false;
+        for t in self.tree.instances.values_mut() {
+            t.flush = false;
+        }
+    }
     pub fn topology_change(&mut self) {
         self.mac_table.retain(|_, v| v.entry_type == "STATIC");
         self.pending.clear();
@@ -284,12 +304,7 @@ impl SwitchKernel {
             return;
         };
         if matches!(frame.dst, crate::stp::GROUP | crate::stp::PV_GROUP) {
-            if self
-                .tree
-                .dispatch(ctx, &self.ports[logical as usize], frame)
-            {
-                self.mac_table.retain(|_, v| v.entry_type == "STATIC");
-            }
+            self.bpdu(ctx, port, logical, frame);
             return;
         }
 

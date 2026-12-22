@@ -1,0 +1,64 @@
+# Layer 2 implementation checklist
+
+A check means the named behavior has a passing simulation test. An unchecked
+item can include partial support. See the [compatibility matrix](matrix.md)
+for scope. Run `cargo test -p sund-app --test tree` for the baseline.
+
+## Spanning tree
+
+- [x] Common tree priority and link cost election, listening, learning and forwarding
+- [x] Rapid proposal and agreement on point-to-point links
+- [x] Independent PVST+ and Rapid PVST+ elections, trunk tagging and pruning
+- [x] Classic and rapid fallback on a mixed segment
+- [x] PVST+ and common-tree boundary forwarding on native VLAN 1
+- [x] Native VLAN mismatch detection and recovery
+- [x] PortFast and operational edge loss on BPDU reception
+- [x] Interface BPDU Guard and manual recovery
+- [x] Timed BPDU Guard recovery
+- [x] Interface BPDU Filter in both directions
+- [x] Root Guard and recovery
+- [x] Loop Guard and recovery
+- [x] TCN acknowledgement and TC propagation
+- [ ] TCN retry under controlled acknowledgement loss
+- [x] Per-instance dynamic MAC invalidation
+- [ ] MST region name, revision and VLAN map
+- [ ] MST internal instance elections and mapping
+- [ ] MST boundary CIST and external path selection
+- [ ] Standards wire interoperability with independent implementations
+
+## VLANs and aggregation
+
+- [x] Access VLANs and trunk allow lists
+- [x] Static, LACP and simulated PAgP Layer 2 bundles, failure and minimum links
+- [ ] DTP negotiation and nonegotiate
+- [ ] VTP domain, advertisement, revision and synchronization
+- [ ] Voice VLAN classification
+- [ ] QinQ encapsulation and decapsulation
+- [ ] Dual-stack routed physical switch ports
+- [ ] Routed static EtherChannel
+- [ ] Routed LACP and PAgP
+- [ ] Configurable MAC and IP load balancing
+
+## Security
+
+- [ ] Static and sticky secure MAC persistence
+- [ ] Protect, restrict and shutdown violations
+- [ ] Absolute and inactivity aging
+- [ ] DHCP snooping Option 82 and rate limits
+- [ ] Binding expiry, release and interface lifecycle
+- [ ] Dynamic ARP Inspection
+- [ ] IP Source Guard
+- [ ] IPv6 RA Guard
+- [ ] Storm control thresholds and actions
+
+## Ethernet and discovery
+
+- [ ] Static MAC configuration
+- [ ] MAC moves and stale forwarding prevention
+- [ ] Speed and duplex negotiation
+- [ ] Media compatibility and switchport jumbo MTUs
+- [ ] CDP advertisements, neighbor table and expiration
+- [ ] LLDP advertisements, neighbor table and expiration
+- [ ] SPAN ingress and egress mirroring
+- [ ] IGMP snooping
+- [ ] MLD snooping

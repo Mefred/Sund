@@ -88,6 +88,9 @@ pub fn build_tables() -> ModeTables {
         "DHCPv6 prefix, attachment and service status",
         crate::ipv6::BINDINGS,
     );
+    let mut global = Node::default();
+    let mut iface = Node::default();
+    crate::bridge::register(&mut global, &mut iface, &mut user);
     let mut priv_ = user.clone();
     priv_.add(&[L("disable")], "Turn off privileged commands", DISABLE);
     priv_.add(
@@ -142,7 +145,7 @@ pub fn build_tables() -> ModeTables {
     );
 
     // ---------------- Global configuration ----------------
-    let mut global = Node::default();
+
     crate::diagnostics::global(&mut global);
     global.add(
         &[L("router"), L("rip")],
@@ -316,7 +319,7 @@ pub fn build_tables() -> ModeTables {
     add_router_show(&mut global);
 
     // ---------------- Interface configuration ----------------
-    let mut iface = Node::default();
+
     crate::diagnostics::interface(&mut iface);
     crate::ospf::interface(&mut iface);
     crate::ipv6::configure(&mut global, &mut iface);

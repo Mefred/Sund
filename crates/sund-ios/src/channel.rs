@@ -100,6 +100,9 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
         }
         _ => return Err("Select a switch interface".into()),
     };
+    if (crate::bridge::EDGE..=crate::bridge::NO_GUARD).contains(&h) {
+        return crate::bridge::configure(k, members, h);
+    }
     let value = args.last().unwrap().as_str();
     if matches!(h, TREE_COST | NO_TREE_COST) {
         let cost = if h == NO_TREE_COST {

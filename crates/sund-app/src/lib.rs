@@ -128,6 +128,9 @@ impl Studio {
     pub fn relay_lab() -> Result<Self, String> {
         Self::open("relay.sund", include_bytes!("../../../labs/relay.sund")).map(|pair| pair.0)
     }
+    pub fn guards() -> Result<Self, String> {
+        Self::open("guards.sund", include_bytes!("../../../labs/guards.sund")).map(|pair| pair.0)
+    }
     pub fn triangle() -> Result<Self, String> {
         Self::open(
             "triangle.sund",

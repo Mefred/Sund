@@ -273,6 +273,22 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
+    await click("guards");
+    await page.waitForFunction(() => view.title === "Protect the campus root");
+    for (const [index, port, policy] of [[0, 1, "guard root"], [1, 3, "portfast"]]) {
+      await device(index);
+      for (const c of ["enable", "conf t", "int fa0/" + port, "spanning-tree " + policy, "end"])
+        await command(c);
+    }
+    await click("skip");
+    await page.waitForFunction(() => view.nodes[0].ports[0].tree.includes("root-inconsistent"));
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
     await click("access");
     await page.waitForFunction(() => view.title === "Research network");
     await device(3);

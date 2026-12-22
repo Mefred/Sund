@@ -260,13 +260,14 @@ impl Frame {
         {
             let b = &self.payload;
             return format!(
-                "STP BPDU root {:016x} cost {} bridge {:016x} port {:04x} age {}s TC {}",
+                "STP BPDU root {:016x} cost {} bridge {:016x} port {:04x} age {}s TC {} TCA {}",
                 u64::from_be_bytes(b[8..16].try_into().unwrap()),
                 u32::from_be_bytes(b[16..20].try_into().unwrap()),
                 u64::from_be_bytes(b[20..28].try_into().unwrap()),
                 u16::from_be_bytes([b[28], b[29]]),
                 b[30],
-                b[7] & 1
+                b[7] & 1,
+                (b[7] >> 7) & 1
             );
         }
         let vlan = self

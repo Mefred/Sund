@@ -59,6 +59,8 @@ impl Switch {
                 mode: PortMode::Access(1),
                 bandwidth_bps: p.default_bandwidth_bps,
                 description: String::new(),
+                policy: Default::default(),
+                bpdu_disabled: None,
                 security: None,
                 path_cost: None,
                 counters: Default::default(),
@@ -102,6 +104,15 @@ impl Switch {
             lines.push(format!("enable secret {secret}"));
         } else if let Some(pw) = &self.enable_password {
             lines.push(format!("enable password {pw}"));
+        }
+        if self.kernel.bpdu_recovery {
+            lines.push("errdisable recovery cause bpduguard".into());
+        }
+        if self.kernel.recovery_interval != 300 {
+            lines.push(format!(
+                "errdisable recovery interval {}",
+                self.kernel.recovery_interval
+            ));
         }
         let tree = &self.kernel.tree;
         if tree.mode() != "stp" {
@@ -246,6 +257,7 @@ impl Device for Switch {
 
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
         match timer.kind {
+            crate::stp::RECOVER => self.kernel.recover_bpdu(ctx, timer.aux as u16),
             crate::stp::TICK => {
                 if self.kernel.channels.tick(ctx, &self.kernel.ports) {
                     self.kernel.topology_change();
@@ -261,7 +273,7 @@ impl Device for Switch {
                     &self.kernel.vlans,
                     &self.kernel.channels,
                 ) {
-                    self.kernel.topology_change()
+                    self.kernel.flush_tree_changes()
                 }
             }
             TIMER_SWITCH_FORWARD => self.kernel.forward_tick(ctx),

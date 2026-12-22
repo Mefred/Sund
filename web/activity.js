@@ -57,6 +57,12 @@ function activityPanel() {
       ["to", "Destination IPv4"],
     ],
     "stp-root": ["STP root bridge", "switch"],
+    "stp-protection": [
+      "STP protection state",
+      "switch",
+      ["interface", "Interface"],
+      ["state", "Expected state", "root-inconsistent"],
+    ],
     "stp-alternate": [
       "STP alternate blocking",
       "switch",

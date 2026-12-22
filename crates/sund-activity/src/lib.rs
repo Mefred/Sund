@@ -60,6 +60,11 @@ pub enum Task {
     StpRoot {
         device: String,
     },
+    StpProtection {
+        device: String,
+        interface: String,
+        state: String,
+    },
     StpAlternate {
         device: String,
         interface: String,
@@ -361,7 +366,10 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                     ),
                 }
             }
-            Task::StpAlternate { device, interface }
+            Task::StpProtection {
+                device, interface, ..
+            }
+            | Task::StpAlternate { device, interface }
             | Task::AccessVlan {
                 device, interface, ..
             }
@@ -386,6 +394,25 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                     },
                     Some((kernel, p)) => {
                         let (ok, evidence) = match task {
+                            Task::StpProtection { state, .. } => {
+                                let segment = kernel
+                                    .channels
+                                    .logical(p.index)
+                                    .and_then(|i| kernel.tree.ports.get(&i));
+                                let actual = if p.bpdu_disabled.is_some() {
+                                    "err-disabled"
+                                } else if let Some(reason) = segment.and_then(|s| s.inconsistent) {
+                                    reason.name()
+                                } else if p.is_forwarding()
+                                    && p.policy.portfast
+                                    && segment.is_none_or(|s| s.edge)
+                                {
+                                    "portfast"
+                                } else {
+                                    "normal"
+                                };
+                                (state == actual && actual != "normal", actual.into())
+                            }
                             Task::StpAlternate { .. } => {
                                 let segment = kernel.tree.ports.get(&p.index);
                                 (
@@ -604,6 +631,22 @@ impl Activity {
                 return Err("A prerequisite must be an earlier objective");
             }
             match &o.check {
+                Task::StpProtection {
+                    state, interface, ..
+                } if interface.trim().is_empty()
+                    || !matches!(
+                        state.as_str(),
+                        "err-disabled"
+                            | "root-inconsistent"
+                            | "loop-inconsistent"
+                            | "PVID-inconsistent"
+                            | "portfast"
+                    ) =>
+                {
+                    return Err(
+                        "Expected an interface and a supported spanning-tree protection state",
+                    );
+                }
                 Task::OspfElection {
                     dr, bdr, interface, ..
                 } if dr == bdr
