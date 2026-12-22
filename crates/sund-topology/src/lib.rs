@@ -141,6 +141,9 @@ pub struct LinkSpec {
     /// One-way latency override (microseconds).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_us: Option<u64>,
+    /// Egress queue limit per direction, including frame headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_capacity_bytes: Option<u64>,
 }
 
 /// A declarative topology.
@@ -354,6 +357,9 @@ impl TopologySpec {
             if let Some(us) = link.latency_us {
                 config.latency = std::time::Duration::from_micros(us);
             }
+            if let Some(bytes) = link.queue_capacity_bytes {
+                config.queue_capacity_bytes = bytes;
+            }
             net.connect((node_a, port_a), (node_b, port_b), config)
                 .map_err(|e| BuildError::NotFound(e.to_string()))?;
         }
@@ -478,12 +484,14 @@ mod tests {
                 b: Endpoint::new("SW0", "Fa0/1"),
                 bandwidth_bps: None,
                 latency_us: None,
+                queue_capacity_bytes: None,
             })
             .with_link(LinkSpec {
                 a: Endpoint::new("SW0", "Fa0/2"),
                 b: Endpoint::new("PC1", "Fa0"),
                 bandwidth_bps: None,
                 latency_us: None,
+                queue_capacity_bytes: None,
             })
     }
 
@@ -545,6 +553,7 @@ mod tests {
                 b: Endpoint::new("B", "Fa99"),
                 bandwidth_bps: None,
                 latency_us: None,
+                queue_capacity_bytes: None,
             });
         assert!(spec.build().is_err());
     }

@@ -26,6 +26,7 @@ fn main() {
                     b: Endpoint::new(name((j + 1) % 3), "Fa0/2"),
                     bandwidth_bps: None,
                     latency_us: None,
+                    queue_capacity_bytes: None,
                 });
             }
         }

@@ -551,6 +551,7 @@ fn map_link(
         b: Endpoint::new(to_name, link.to_port.trim()),
         bandwidth_bps: None,
         latency_us: None,
+        queue_capacity_bytes: None,
     })
 }
 

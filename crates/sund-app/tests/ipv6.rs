@@ -1137,31 +1137,40 @@ fn jumbo_udp_echo_and_packet_too_big_across_two_routers() {
         for line in [
             "conf t",
             "int gi0/0",
-            "ipv6 mtu 200000",
+            "ipv6 mtu 1200000",
             "exit",
             "int gi0/1",
-            "ipv6 mtu 200000",
+            "ipv6 mtu 1200000",
             "end",
         ] {
             cmd(&mut s, r, line);
         }
     }
+    for link in &mut s.doc.links {
+        link.queue_capacity_bytes = Some(2_000_000);
+    }
     let copy = s.doc.to_sbf().unwrap();
     let mut s = Studio::open("jumbo.sbf", &copy).unwrap().0;
+    assert!(
+        s.net
+            .links()
+            .iter()
+            .all(|l| l.config.queue_capacity_bytes == 2_000_000)
+    );
     advance(&mut s, 3);
     let remote = "[2001:db8:2::10]:7".parse().unwrap();
     host(&mut s, 4, |ip, _| {
-        ip.with_v6(|v, _| v.mtu.insert(0, 200000));
+        ip.with_v6(|v, _| v.mtu.insert(0, 1200000));
         ip.udp6_echo(remote).unwrap();
         ip.tcp6_listen(remote, 1).unwrap();
     });
-    let bytes = vec![255; 150001];
+    let bytes = vec![255; 1048577];
     let a = host(&mut s, 0, |ip, c| {
         let a = ip.udp6_bind("[::]:0".parse().unwrap()).unwrap();
         ip.udp6_connect(a, Some(remote)).unwrap();
         assert!(ip.udp6_send_to(c, a, None, bytes.clone()).is_err());
-        ip.with_v6(|v, _| v.mtu.insert(0, 200000));
-        assert!(ip.udp6_send_to(c, a, None, vec![0; 199945]).is_err());
+        ip.with_v6(|v, _| v.mtu.insert(0, 1200000));
+        assert!(ip.udp6_send_to(c, a, None, vec![0; 1199945]).is_err());
         ip.udp6_send_to(c, a, None, bytes.clone()).unwrap();
         a
     });

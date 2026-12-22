@@ -18,7 +18,7 @@ mod recovery;
 mod v6;
 const SHIFT: u8 = 2;
 const RX: usize = 131072;
-const TX: usize = 262144;
+pub(crate) const TX: usize = 262144;
 const LIMIT: usize = 256;
 const WAIT: Duration = Duration::from_secs(120);
 const SECOND: Duration = Duration::from_secs(1);

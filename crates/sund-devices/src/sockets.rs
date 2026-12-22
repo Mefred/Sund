@@ -40,7 +40,11 @@ impl<A: Copy + Eq> Socket<A> {
         if self.peer.is_some_and(|p| p != d.source) {
             return;
         }
-        if self.queue.len() < 128 && self.bytes + d.payload.len() <= 262144 {
+        // A single jumbo may exceed the normal aggregate queue budget.
+        // Never stack another datagram behind an oversized one.
+        if self.queue.is_empty()
+            || (self.queue.len() < 128 && self.bytes.saturating_add(d.payload.len()) <= 262144)
+        {
             self.bytes += d.payload.len();
             self.queue.push_back(d);
         } else {

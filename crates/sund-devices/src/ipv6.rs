@@ -123,7 +123,9 @@ pub(crate) fn quoted_transport(q: &[u8], proto: u8) -> Option<(&[u8], usize)> {
     Some((q.get(48..56)?, 40 + len))
 }
 pub(crate) fn tcp_mss(mtu: usize) -> usize {
-    let mtu = mtu.min(sund_packet::ipv6::MAX_MTU);
+    // TCP cannot transmit more than its bounded send buffer in one
+    // segment. Keep congestion arithmetic bounded on wasm32 as well.
+    let mtu = mtu.min(crate::tcp::TX + 68);
     if mtu > 65583 {
         mtu - 68
     } else {

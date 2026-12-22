@@ -160,12 +160,14 @@ fn two_pcs_spec() -> TopologySpec {
             b: Endpoint::new("SW0", "Fa0/1"),
             bandwidth_bps: None,
             latency_us: None,
+            queue_capacity_bytes: None,
         })
         .with_link(LinkSpec {
             a: Endpoint::new("SW0", "Fa0/2"),
             b: Endpoint::new("PC1", "Fa0"),
             bandwidth_bps: None,
             latency_us: None,
+            queue_capacity_bytes: None,
         })
 }
 
@@ -230,24 +232,28 @@ fn two_subnets_spec() -> TopologySpec {
             b: Endpoint::new("SW0", "Fa0/1"),
             bandwidth_bps: None,
             latency_us: None,
+            queue_capacity_bytes: None,
         })
         .with_link(LinkSpec {
             a: Endpoint::new("SW0", "Fa0/2"),
             b: Endpoint::new("R0", "Gi0/0"),
             bandwidth_bps: None,
             latency_us: None,
+            queue_capacity_bytes: None,
         })
         .with_link(LinkSpec {
             a: Endpoint::new("R0", "Gi0/1"),
             b: Endpoint::new("SW1", "Fa0/1"),
             bandwidth_bps: None,
             latency_us: None,
+            queue_capacity_bytes: None,
         })
         .with_link(LinkSpec {
             a: Endpoint::new("SW1", "Fa0/2"),
             b: Endpoint::new("PC1", "Fa0"),
             bandwidth_bps: None,
             latency_us: None,
+            queue_capacity_bytes: None,
         })
 }
 

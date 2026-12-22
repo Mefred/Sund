@@ -21,6 +21,7 @@ fn campus(n: usize) -> TopologySpec {
                 b: Endpoint::new(format!("SW{i}"), "GigabitEthernet0/1"),
                 bandwidth_bps: None,
                 latency_us: None,
+                queue_capacity_bytes: None,
             });
         }
     }
@@ -51,6 +52,7 @@ fn campus(n: usize) -> TopologySpec {
                 b: dest,
                 bandwidth_bps: None,
                 latency_us: None,
+                queue_capacity_bytes: None,
             });
         }
         d.nodes.push(pc);

@@ -274,6 +274,7 @@ impl Studio {
                     b,
                     bandwidth_bps: Some(rate),
                     latency_us: None,
+                    queue_capacity_bytes: None,
                 });
             }
         }
@@ -488,12 +489,14 @@ pub fn demo_spec() -> TopologySpec {
             b: sund_topology::Endpoint::new("SW0", "Fa0/1"),
             bandwidth_bps: None,
             latency_us: None,
+            queue_capacity_bytes: None,
         })
         .with_link(sund_topology::LinkSpec {
             a: sund_topology::Endpoint::new("SW0", "Fa0/2"),
             b: sund_topology::Endpoint::new("PC1", "Fa0"),
             bandwidth_bps: None,
             latency_us: None,
+            queue_capacity_bytes: None,
         })
 }
 

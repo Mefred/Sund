@@ -390,6 +390,12 @@ fn raw(doc: &TopologySpec, offsets: &mut Vec<usize>) -> Result<(Vec<u8>, Sizes)>
                     put(&mut b, v)
                 }
             }
+            // A previously reserved nonzero multiple of four follows
+            // this link's optional bandwidth and latency record.
+            if let Some(bytes) = l.queue_capacity_bytes {
+                put(&mut b, ((k as u64) + 1) << 2);
+                put(&mut b, bytes);
+            }
         }
         b.push(0);
     }
@@ -619,6 +625,7 @@ fn decode_raw(data: &[u8], flags: u8) -> Result<TopologySpec> {
                 b: endpoint(2 * i + 1)?,
                 bandwidth_bps: None,
                 latency_us: None,
+                queue_capacity_bytes: None,
             });
         }
         let mut last = None;
@@ -627,11 +634,17 @@ fn decode_raw(data: &[u8], flags: u8) -> Result<TopologySpec> {
             if id == 0 {
                 break;
             }
-            if id & 3 == 0 || id >> 2 >= links as u64 || last.is_some_and(|x| x >= id >> 2) {
+            let index = (id - 1) >> 2;
+            let queue = id & 3 == 0;
+            if index >= links as u64 || last.is_some_and(|previous| previous >= (index, queue)) {
                 return Err("bad link override");
             }
-            last = Some(id >> 2);
-            let l = &mut doc.links[(id >> 2) as usize];
+            last = Some((index, queue));
+            let l = &mut doc.links[index as usize];
+            if queue {
+                l.queue_capacity_bytes = Some(r.var()?);
+                continue;
+            }
             if id & 1 != 0 {
                 l.bandwidth_bps = Some(r.var()?)
             }

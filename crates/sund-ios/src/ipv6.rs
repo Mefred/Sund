@@ -200,7 +200,7 @@ pub fn interface(iface: &mut Node) {
     );
     iface.add(
         &[L("ipv6"), L("mtu"), P(Number)],
-        "IPv6 MTU 1280-262144",
+        "IPv6 MTU 1280-4294967295",
         MTU,
     );
     iface.add(&[L("no"), L("ipv6"), L("mtu")], "Reset IPv6 MTU", RESET_MTU);
@@ -514,8 +514,8 @@ pub fn execute(
                                     i,
                                     last.parse::<usize>()
                                         .ok()
-                                        .filter(|n| (1280..=262144).contains(n))
-                                        .ok_or("Expected MTU 1280-262144")?,
+                                        .filter(|n| (1280..=u32::MAX as usize).contains(n))
+                                        .ok_or("Expected MTU 1280-4294967295")?,
                                 );
                             }
                             _ => {

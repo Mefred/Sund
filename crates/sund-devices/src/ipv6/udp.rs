@@ -207,7 +207,7 @@ impl V6 {
         let info = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
         let kind = p.data[0];
         let code = p.data[1];
-        if kind == 2 && (code != 0 || info < 1280 || info >= size as u32) {
+        if kind == 2 && (code != 0 || info < 1280 || info as usize >= size) {
             return;
         }
         let sent = self.feedback.recent.remove(index).unwrap();

@@ -12,7 +12,13 @@ pub struct Packet {
     pub data: Vec<u8>,
 }
 /// Maximum simulated IPv6 packet size including all headers.
-pub const MAX_MTU: usize = 262144;
+// The Jumbo Payload field excludes the fixed header. A contiguous
+// allocation on a 32-bit host must also fit in isize.
+pub const MAX_MTU: usize = if usize::BITS > 32 {
+    (u32::MAX as usize).saturating_add(40)
+} else {
+    isize::MAX as usize
+};
 fn invalid_jumbo() -> PacketError {
     PacketError::Unsupported {
         context: "IPv6 Jumbo Payload option",
@@ -340,4 +346,28 @@ fn jumbo_hop_options_preserve_padding_and_check_alignment() {
     fragmented[40] = 60;
     fragmented[56] = 44;
     assert!(Packet::decode(&fragmented).is_err());
+}
+
+#[test]
+fn jumbo_length_boundaries_do_not_allocate_from_advertised_size() {
+    let mut packet = Packet {
+        src: Ipv6Addr::LOCALHOST,
+        dst: Ipv6Addr::UNSPECIFIED,
+        hops: 1,
+        next: 17,
+        class_flow: 0,
+        data: vec![],
+    };
+    for len in [65535, 65536, 262143, 262144, 262145, 1048577] {
+        packet.data.resize(len, 42);
+        let raw = packet.encode().unwrap();
+        assert_eq!(raw.len(), len + if len > 65535 { 48 } else { 40 });
+        assert_eq!(Packet::decode(&raw).unwrap(), packet);
+    }
+    let mut header = packet.encode().unwrap();
+    header.truncate(48);
+    for size in [0u32, 65535, 65536, u32::MAX - 39, u32::MAX] {
+        header[44..48].copy_from_slice(&size.to_be_bytes());
+        assert!(Packet::decode(&header).is_err());
+    }
 }

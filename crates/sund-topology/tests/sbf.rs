@@ -23,6 +23,7 @@ fn generated(seed: u32) -> TopologySpec {
                 b: Endpoint::new(n.name.clone(), "FastEthernet0"),
                 bandwidth_bps: Some(u64::MAX),
                 latency_us: Some(0),
+                queue_capacity_bytes: (i % 3 == 0).then_some(1048576),
             });
         }
         d.nodes.push(n);
@@ -156,5 +157,28 @@ fn mutate_columns_and_activities() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn link_queue_extension_is_sparse_ordered_and_bounded() {
+    let mut doc = generated(2);
+    doc.links[0].latency_us = None;
+    doc.links[0].bandwidth_bps = None;
+    let mut raw = sbf::uncompressed(&doc).unwrap().0;
+    assert_eq!(raw.pop(), Some(0));
+    doc.links[0].queue_capacity_bytes = Some(0);
+    let mut valid = raw.clone();
+    valid.extend([4, 0, 0]);
+    assert_eq!(sbf::decode(&valid).unwrap(), doc);
+    for suffix in [
+        &[4, 0, 4, 1, 0][..],
+        &[8, 0, 0],
+        &[4, 0, 1, 1, 0],
+        &[4, 128],
+    ] {
+        let mut bad = raw.clone();
+        bad.extend(suffix);
+        assert!(sbf::decode(&bad).is_err());
     }
 }
