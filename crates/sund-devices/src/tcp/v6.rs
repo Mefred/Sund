@@ -48,22 +48,25 @@ impl V6 {
             return;
         }
         let mtu = u32::from_be_bytes(p.data[4..8].try_into().unwrap());
-        if mtu < 1280 || mtu >= 40 + u32::from(u16::from_be_bytes([q[4], q[5]])) {
+        let Some((h, size)) = crate::ipv6::quoted_transport(q, 6) else {
+            return;
+        };
+        if mtu < 1280 || mtu >= size as u32 {
             return;
         }
         let ip = IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(&q[24..40]).unwrap()));
         let key = Key {
-            local: Addr::new(p.dst.into(), u16::from_be_bytes([q[40], q[41]])),
-            peer: Addr::new(ip, u16::from_be_bytes([q[42], q[43]])),
+            local: Addr::new(p.dst.into(), u16::from_be_bytes([h[0], h[1]])),
+            peer: Addr::new(ip, u16::from_be_bytes([h[2], h[3]])),
         };
-        let seq = u32::from_be_bytes(q[44..48].try_into().unwrap());
+        let seq = u32::from_be_bytes(h[4..8].try_into().unwrap());
         let Some(x) = s.tcp.as_ref().and_then(|t| t.streams.get(&key)) else {
             return;
         };
         if seq.wrapping_sub(x.una) as usize >= x.flight() {
             return;
         }
-        for (key, out) in s.resegment(c, ip, mtu as usize - 60) {
+        for (key, out) in s.resegment(c, ip, crate::ipv6::tcp_mss(mtu as usize)) {
             self.emit_segments(s, c, key, out);
         }
     }

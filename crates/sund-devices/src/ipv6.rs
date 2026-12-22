@@ -104,6 +104,32 @@ pub struct V6 {
     pub result: Option<bool>,
     reply: Option<Reply>,
 }
+/// First eight bytes of a transport header quoted by ICMPv6. Sund emits
+/// either no extension header or a single eight-byte Jumbo option header.
+pub(crate) fn quoted_transport(q: &[u8], proto: u8) -> Option<(&[u8], usize)> {
+    if *q.get(6)? == proto {
+        return Some((
+            q.get(40..48)?,
+            40 + u16::from_be_bytes([q[4], q[5]]) as usize,
+        ));
+    }
+    if q.get(4..7)? != [0, 0, 0] || q.get(40..44)? != [proto, 0, 194, 4] {
+        return None;
+    }
+    let len = u32::from_be_bytes(q.get(44..48)?.try_into().ok()?) as usize;
+    if !(65544..=sund_packet::ipv6::MAX_MTU - 40).contains(&len) {
+        return None;
+    }
+    Some((q.get(48..56)?, 40 + len))
+}
+pub(crate) fn tcp_mss(mtu: usize) -> usize {
+    let mtu = mtu.min(sund_packet::ipv6::MAX_MTU);
+    if mtu > 65583 {
+        mtu - 68
+    } else {
+        mtu.min(65575) - 60
+    }
+}
 impl V6 {
     fn next_id(&mut self) -> u32 {
         self.serial = self.serial.wrapping_add(1);
@@ -367,10 +393,7 @@ impl V6 {
     }
     pub(crate) fn tcp_path(&self, s: &IpStack, dst: SocketAddrV6) -> Option<(Ip, usize)> {
         let (i, src) = self.socket_path(s, dst)?;
-        Some((
-            src,
-            self.mtu.get(&i).copied().unwrap_or(1500).min(65575) - 60,
-        ))
+        Some((src, tcp_mss(self.mtu.get(&i).copied().unwrap_or(1500))))
     }
     pub(crate) fn tcp_emit(
         &mut self,
@@ -691,12 +714,10 @@ impl V6 {
                 return;
             }
             if (1..=4).contains(&p.data[0]) {
-                if p.data.get(14) == Some(&6) {
+                if quoted_transport(&p.data[8..], 6).is_some() {
                     return self.tcp_error(s, c, &p);
                 }
-                if p.data.get(14) == Some(&17)
-                    || (p.data.get(14) == Some(&0) && p.data.get(48) == Some(&17))
-                {
+                if quoted_transport(&p.data[8..], 17).is_some() {
                     self.udp_error(c, i, &p);
                     return;
                 }

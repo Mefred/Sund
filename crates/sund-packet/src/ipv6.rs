@@ -35,9 +35,44 @@ fn jumbo_chain(mut next: u8, mut data: &[u8]) -> PacketResult<()> {
     }
     Err(invalid_jumbo())
 }
+// Return the advertised IPv6 payload size and the first header width.
+fn jumbo_header(data: &[u8]) -> PacketResult<(usize, usize)> {
+    let width = (*data.get(1).ok_or_else(invalid_jumbo)? as usize + 1) * 8;
+    let h = data.get(..width).ok_or_else(invalid_jumbo)?;
+    let mut size = None;
+    let mut pos = 2;
+    while pos < width {
+        if h[pos] == 0 {
+            pos += 1;
+            continue;
+        }
+        let len = *h.get(pos + 1).ok_or_else(invalid_jumbo)? as usize + 2;
+        if pos + len > width {
+            return Err(invalid_jumbo());
+        }
+        if h[pos] == 194 {
+            if pos % 4 != 2 || len != 6 || size.is_some() {
+                return Err(invalid_jumbo());
+            }
+            size = Some(u32::from_be_bytes(h[pos + 2..pos + 6].try_into().unwrap()) as usize);
+        }
+        pos += len;
+    }
+    let size = size.ok_or_else(invalid_jumbo)?;
+    if !(65536..=MAX_MTU - 40).contains(&size) || data.len() < size {
+        return Err(invalid_jumbo());
+    }
+    jumbo_chain(h[0], &data[width..size])?;
+    Ok((size, width))
+}
 impl Packet {
     pub fn wire_len(&self) -> usize {
-        self.data.len() + if self.data.len() > 65535 { 48 } else { 40 }
+        self.data.len()
+            + if self.data.len() > 65535 && self.next != 0 {
+                48
+            } else {
+                40
+            }
     }
     pub fn decode(b: &[u8]) -> PacketResult<Self> {
         let head = b.get(..40).ok_or(PacketError::Truncated {
@@ -52,14 +87,14 @@ impl Packet {
         }
         let n = u16::from_be_bytes([b[4], b[5]]) as usize;
         let (offset, n, next) = if n == 0 && b[6] == 0 {
-            if b.len() < 48 || b[41..44] != [0, 194, 4] {
-                return Err(invalid_jumbo());
+            let (len, width) = jumbo_header(&b[40..])?;
+            // Preserve additional options and jumbo lengths where removing the
+            // extension would change the representation when forwarding.
+            if width == 8 && len > 65543 {
+                (48, len - 8, b[40])
+            } else {
+                (40, len, 0)
             }
-            let len = u32::from_be_bytes(b[44..48].try_into().unwrap()) as usize;
-            if !(65544..=MAX_MTU - 40).contains(&len) {
-                return Err(invalid_jumbo());
-            }
-            (48, len - 8, b[40])
         } else {
             (40, n, b[6])
         };
@@ -67,9 +102,7 @@ impl Packet {
             offset: b.len(),
             context: "IPv6 payload",
         })?;
-        if offset == 48 {
-            jumbo_chain(next, data)?
-        } else if next == 0 && data.len() >= 2 {
+        if next == 0 && (2..=65535).contains(&data.len()) {
             let end = ((data[1] as usize + 1) * 8).min(data.len());
             let mut i = 2;
             while i < end {
@@ -99,7 +132,13 @@ impl Packet {
             if self.wire_len() > MAX_MTU {
                 return Err(invalid_jumbo());
             }
-            jumbo_chain(self.next, &self.data)?;
+            if self.next == 0 {
+                if jumbo_header(&self.data)?.0 != self.data.len() {
+                    return Err(invalid_jumbo());
+                }
+            } else {
+                jumbo_chain(self.next, &self.data)?;
+            }
         }
         let mut b = Vec::with_capacity(self.wire_len());
         b.extend((0x60000000 | (self.class_flow & 0x0fffffff)).to_be_bytes());
@@ -107,7 +146,7 @@ impl Packet {
         b.extend([if jumbo { 0 } else { self.next }, self.hops]);
         b.extend(self.src.octets());
         b.extend(self.dst.octets());
-        if jumbo {
+        if jumbo && self.next != 0 {
             b.extend([self.next, 0, 194, 4]);
             b.extend(((self.data.len() + 8) as u32).to_be_bytes());
         }
@@ -271,4 +310,34 @@ fn jumbo_lengths_and_checksum() {
     }
     assert!(Packet::decode(&raw[..raw.len() - 1]).is_err());
     assert!(Packet { next: 44, ..p }.encode().is_err());
+}
+
+#[test]
+fn jumbo_hop_options_preserve_padding_and_check_alignment() {
+    let mut data = vec![17, 1, 1, 2, 0, 0, 194, 4, 0, 1, 0, 0, 1, 2, 0, 0];
+    data.resize(65536, 0);
+    let p = Packet {
+        src: Ipv6Addr::LOCALHOST,
+        dst: Ipv6Addr::UNSPECIFIED,
+        hops: 64,
+        next: 0,
+        class_flow: 0,
+        data,
+    };
+    let raw = p.encode().unwrap();
+    assert_eq!(raw.len(), 65576);
+    assert_eq!(Packet::decode(&raw).unwrap(), p);
+    let mut bad = raw.clone();
+    bad[42..48].copy_from_slice(&[194, 4, 0, 1, 0, 0]);
+    bad[48..56].fill(0);
+    bad[50..56].copy_from_slice(&[194, 4, 0, 1, 0, 0]);
+    assert!(Packet::decode(&bad).is_err());
+    let mut misaligned = raw.clone();
+    misaligned[42..56].fill(0);
+    misaligned[43..49].copy_from_slice(&[194, 4, 0, 1, 0, 0]);
+    assert!(Packet::decode(&misaligned).is_err());
+    let mut fragmented = raw;
+    fragmented[40] = 60;
+    fragmented[56] = 44;
+    assert!(Packet::decode(&fragmented).is_err());
 }

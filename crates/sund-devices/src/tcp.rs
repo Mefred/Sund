@@ -236,7 +236,7 @@ impl Connection {
             }
             if kind == 2 && len == 4 {
                 let mss = u16::from_be_bytes([options[2], options[3]]) as usize;
-                if mss > 0 {
+                if mss > 0 && !(self.key.local.is_ipv6() && mss == 65535) {
                     self.mss = self.mss.min(mss);
                     self.cwnd = 2 * self.mss;
                 }
@@ -525,7 +525,7 @@ impl Connection {
                             + if self.cwnd < self.threshold {
                                 acknowledged.min(self.mss)
                             } else {
-                                (self.mss * self.mss / self.cwnd).max(1)
+                                ((self.mss as u64).pow(2) / self.cwnd as u64).max(1) as usize
                             })
                         .min(TX);
                     }

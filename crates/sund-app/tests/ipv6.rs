@@ -1153,6 +1153,7 @@ fn jumbo_udp_echo_and_packet_too_big_across_two_routers() {
     host(&mut s, 4, |ip, _| {
         ip.with_v6(|v, _| v.mtu.insert(0, 200000));
         ip.udp6_echo(remote).unwrap();
+        ip.tcp6_listen(remote, 1).unwrap();
     });
     let bytes = vec![255; 150001];
     let a = host(&mut s, 0, |ip, c| {
@@ -1168,15 +1169,31 @@ fn jumbo_udp_echo_and_packet_too_big_across_two_routers() {
     host(&mut s, 0, |ip, _| {
         assert_eq!(ip.udp6_recv_from(a).unwrap().payload, bytes);
     });
+    let stream = host(&mut s, 0, |ip, c| ip.tcp6_connect(c, 0, remote).unwrap());
+    advance(&mut s, 1);
+    let accepted = host(&mut s, 4, |ip, _| ip.tcp6_accept(remote).unwrap());
+    host(&mut s, 0, |ip, c| {
+        ip.tcp_write(c, stream, b"hello").unwrap()
+    });
+    advance(&mut s, 1);
+    host(&mut s, 4, |ip, c| {
+        assert_eq!(ip.tcp_read(c, accepted, 5).unwrap(), b"hello")
+    });
+    advance(&mut s, 1);
     for line in ["enable", "conf t", "int gi0/1", "ipv6 mtu 90000", "end"] {
         cmd(&mut s, "R0", line);
     }
     host(&mut s, 0, |ip, c| {
+        ip.tcp_write(c, stream, &bytes[..120000]).unwrap();
         ip.udp6_send_to(c, a, None, bytes.clone()).unwrap()
     });
     advance(&mut s, 2);
     host(&mut s, 0, |ip, c| {
+        assert!(ip.tcp_status(stream).unwrap().retransmissions > 0);
         assert_eq!(ip.udp6_take_error(a).unwrap().info, 90000);
         assert!(ip.udp6_send_to(c, a, None, bytes).is_err());
+    });
+    host(&mut s, 4, |ip, c| {
+        assert_eq!(ip.tcp_read(c, accepted, 120000).unwrap(), vec![255; 120000])
     });
 }

@@ -36,7 +36,7 @@ impl Connection {
         };
         seg.window = ((RX - self.rx.len()) >> shift).min(u16::MAX as usize) as u16;
         if syn {
-            let advertised = self.mss + if self.ts.is_some() { 12 } else { 0 };
+            let advertised = (self.mss + if self.ts.is_some() { 12 } else { 0 }).min(65535);
             seg.options = vec![2, 4, (advertised >> 8) as u8, advertised as u8];
             if self.state == SynSent || self.sack {
                 seg.options.extend([4, 2]);

@@ -191,17 +191,8 @@ impl V6 {
             return;
         }
         let now = c.now().as_duration();
-        let (header, size) = if q[6] == 0 {
-            if q.len() < 56 || q[4..6] != [0, 0] || q[40..44] != [17, 0, 194, 4] {
-                return;
-            }
-            let len = u32::from_be_bytes(q[44..48].try_into().unwrap()) as usize;
-            if !(65544..=sund_packet::ipv6::MAX_MTU - 40).contains(&len) {
-                return;
-            }
-            (&q[48..56], 40 + len)
-        } else {
-            (&q[40..48], 40 + u16::from_be_bytes([q[4], q[5]]) as usize)
+        let Some((header, size)) = quoted_transport(q, 17) else {
+            return;
         };
         let Some(index) = self.feedback.recent.iter().position(|r| {
             r.zone == endpoint_on(i, p.dst, 0).scope_id()

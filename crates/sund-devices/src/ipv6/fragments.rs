@@ -241,6 +241,7 @@ fn options(
         if end > data.len() {
             return Err(Some((0, pos + 1)));
         }
+        let hop = next == 0;
         next = data[pos];
         pos += 2;
         while pos < end {
@@ -255,6 +256,11 @@ fn options(
             let n = usize::from(data[pos + 1]) + 2;
             if pos + n > end {
                 return Err(Some((0, pos + 1)));
+            }
+            // Packet::decode validated the length, uniqueness and alignment.
+            if hop && kind == 194 && data.len() > 65535 {
+                pos += n;
+                continue;
             }
             match kind >> 6 {
                 0 => pos += n,
