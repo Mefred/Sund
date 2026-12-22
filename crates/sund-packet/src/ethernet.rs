@@ -238,6 +238,19 @@ impl Frame {
             );
         }
         if self.dst.0 == [1, 128, 194, 0, 0, 0]
+            && b.len() >= 105
+            && b.starts_with(&[66, 66, 3, 0, 0, 3, 2])
+        {
+            return format!(
+                "STP MSTP BPDU root {:016x} revision {} digest {:032x} hops {} instances {}",
+                u64::from_be_bytes(b[8..16].try_into().unwrap()),
+                u16::from_be_bytes([b[74], b[75]]),
+                u128::from_be_bytes(b[76..92].try_into().unwrap()),
+                b[104],
+                (b.len() - 105) / 16
+            );
+        }
+        if self.dst.0 == [1, 128, 194, 0, 0, 0]
             && b.len() >= 39
             && b.starts_with(&[66, 66, 3, 0, 0, 2, 2])
         {

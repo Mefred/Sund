@@ -1,5 +1,7 @@
 //! Common spanning tree for point-to-point bridge links.
 //! Both ends send periodic configuration BPDUs. A silent peer is blocked.
+mod mst;
+pub use mst::Region;
 mod protection;
 use crate::SwitchPort;
 pub use protection::*;
@@ -36,6 +38,8 @@ pub enum Role {
 struct Vector {
     root: u64,
     cost: u32,
+    regional: u64,
+    internal: u32,
     bridge: u64,
     port: u16,
 }
@@ -69,6 +73,8 @@ impl Vector {
         let v = Self {
             root: u64::from_be_bytes(b[8..16].try_into().ok()?),
             cost: u32::from_be_bytes(b[16..20].try_into().ok()?),
+            regional: 0,
+            internal: 0,
             bridge: u64::from_be_bytes(b[20..28].try_into().ok()?),
             port: u16::from_be_bytes([b[28], b[29]]),
         };
@@ -90,6 +96,8 @@ pub struct Segment {
     pv_seen: Option<Duration>,
     mismatch: Option<Duration>,
     ack_tcn: bool,
+    tx_flags: u8,
+    hops: u8,
     flags: u8,
     proposed: bool,
     agreed: bool,
@@ -97,6 +105,14 @@ pub struct Segment {
 }
 #[derive(Clone, Debug)]
 pub struct Tree {
+    pub mst: bool,
+    msti: bool,
+    region: Option<Box<Region>>,
+    pub mst_priorities: BTreeMap<u16, u16>,
+    pub regional: u64,
+    pub internal: u32,
+    hops: u8,
+    transmit_change: bool,
     pub rapid: bool,
     pub vlan: u16,
     pub instances: BTreeMap<u16, Tree>,
@@ -116,6 +132,14 @@ pub struct Tree {
 impl Default for Tree {
     fn default() -> Self {
         Self {
+            mst: false,
+            msti: false,
+            region: None,
+            mst_priorities: Default::default(),
+            regional: 0,
+            internal: 0,
+            hops: 20,
+            transmit_change: false,
             rapid: false,
             vlan: 0,
             instances: BTreeMap::new(),
@@ -136,6 +160,13 @@ impl Default for Tree {
 }
 impl Tree {
     pub fn effective_priority(&self) -> u16 {
+        if self.mst {
+            return self
+                .mst_priorities
+                .get(&0)
+                .copied()
+                .unwrap_or(self.priority);
+        }
         self.priorities
             .get(&self.vlan)
             .copied()
@@ -149,6 +180,9 @@ impl Tree {
         u64::from_be_bytes(bytes)
     }
     pub fn mode(&self) -> &'static str {
+        if self.mst || self.msti {
+            return "mst";
+        }
         match (self.vlan != 0, self.rapid) {
             (true, true) => "rapid-pvst",
             (true, false) => "pvst",
@@ -157,25 +191,37 @@ impl Tree {
         }
     }
     pub fn set_mode(&mut self, rapid: bool, per_vlan: bool) {
-        if (self.rapid, self.vlan != 0) == (rapid, per_vlan) {
+        if !self.mst && (self.rapid, self.vlan != 0) == (rapid, per_vlan) {
             return;
         }
+        let region = self.region.take();
+        let mst_priorities = std::mem::take(&mut self.mst_priorities);
         let priorities = std::mem::take(&mut self.priorities);
         let priority = self.priority;
         self.reset();
+        self.region = region;
+        self.mst_priorities = mst_priorities;
         self.priorities = priorities;
         self.priority = priority;
         self.vlan = u16::from(per_vlan);
         self.rapid = rapid;
     }
     pub fn instance(&self, vlan: u16) -> Option<&Tree> {
-        if self.vlan == 0 || self.vlan == vlan {
+        let vlan = self.mapping(vlan);
+        if self.vlan == vlan {
             Some(self)
         } else {
             self.instances.get(&vlan)
         }
     }
     pub fn allows(&self, port: u16, vlan: u16, learn: bool) -> bool {
+        if self.mst && self.ports.get(&port).is_some_and(|p| p.boundary) {
+            return if learn {
+                self.learning(port)
+            } else {
+                self.forwarding(port)
+            };
+        }
         if self
             .ports
             .get(&port)
@@ -212,6 +258,13 @@ impl Tree {
         self.awaiting_ack = false;
         self.flush = false;
         self.changes = 0;
+        self.mst = false;
+        self.msti = false;
+        self.mst_priorities.clear();
+        self.region = None;
+        self.regional = 0;
+        self.internal = 0;
+        self.hops = 20;
         self.instances.clear();
         self.priorities.clear();
         self.vlan = 0;
@@ -298,7 +351,20 @@ impl Tree {
         ctx.transmit(port.index, frame);
     }
     pub fn dispatch(&mut self, ctx: &mut NetCtx, port: &SwitchPort, mut frame: Frame) -> bool {
+        if frame.dst == GROUP
+            && frame.payload.get(5) == Some(&3)
+            && (self.vlan == 0 || port.mode.is_native_for(1) && port.mode.carries(1))
+        {
+            return self.mst_receive(ctx, port.index, frame);
+        }
         if self.vlan == 0 {
+            if self.mst
+                && frame.dst == GROUP
+                && Vector::parse(&frame).is_some()
+                && let Some(p) = self.ports.get_mut(&port.index)
+            {
+                p.boundary = true;
+            }
             return frame.dst == GROUP && self.receive(ctx, port.index, &frame);
         }
         let now = ctx.now().as_duration();
@@ -421,6 +487,9 @@ impl Tree {
         }
         ctx.schedule_timer(Duration::from_secs(1), DeviceTimerId::new(TICK, 0));
         let mut changed = false;
+        if self.mst {
+            changed = self.elect_instances(ctx, ports, channels);
+        }
         if self.vlan != 0 {
             self.instances.retain(|v, _| vlans.contains_key(v));
             for &v in vlans.keys().filter(|&&v| v > 1) {
@@ -451,7 +520,7 @@ impl Tree {
         self.elect(ctx, ports, channels) || changed
     }
     fn active(&self, p: &SwitchPort) -> bool {
-        p.is_forwarding() && (self.vlan == 0 || p.mode.carries(self.vlan))
+        p.is_forwarding() && (self.msti || self.vlan == 0 || p.mode.carries(self.vlan))
     }
     fn elect(
         &mut self,
@@ -461,7 +530,8 @@ impl Tree {
     ) -> bool {
         let now = ctx.now().as_duration();
         let id = self.id(ports[0].mac);
-        let mut best = (id, 0, id, 0, 0);
+        let mut best = (id, 0, if self.mst { id } else { 0 }, 0, id, 0, 0);
+        let mut hops = 20;
         let mut age = 0;
         for (&i, p) in &mut self.ports {
             p.cost = ports[i as usize].path_cost.unwrap_or_else(|| {
@@ -497,10 +567,16 @@ impl Tree {
             let Some((v, msg_age, received)) = p.peer else {
                 continue;
             };
-            let next = u64::from(msg_age) + now.saturating_sub(received).as_secs() + 1;
+            let inside = self.msti || self.mst && !p.boundary;
+            let next = u64::from(msg_age)
+                + if inside {
+                    0
+                } else {
+                    now.saturating_sub(received).as_secs() + 1
+                };
             if channels.logical(i) != Some(i)
                 || !ports[i as usize].is_forwarding()
-                || (self.vlan != 0 && !ports[i as usize].mode.carries(self.vlan))
+                || (!self.msti && self.vlan != 0 && !ports[i as usize].mode.carries(self.vlan))
                 || (self.rapid
                     && p.rapid_peer
                     && now.saturating_sub(received) >= Duration::from_secs(6))
@@ -518,14 +594,41 @@ impl Tree {
             if ports[i as usize].policy.guard == Guard::Root {
                 continue;
             }
-            let path = (v.root, v.cost.saturating_add(p.cost), v.bridge, v.port, i);
+            let path = if self.mst && inside {
+                (
+                    v.root,
+                    v.cost,
+                    v.regional,
+                    v.internal.saturating_add(p.cost),
+                    v.bridge,
+                    v.port,
+                    i,
+                )
+            } else {
+                (
+                    v.root,
+                    v.cost.saturating_add(p.cost),
+                    if self.mst { id } else { 0 },
+                    0,
+                    v.bridge,
+                    v.port,
+                    i,
+                )
+            };
             if path < best {
                 best = path;
                 age = next as u16;
+                hops = if inside { p.hops.saturating_sub(1) } else { 20 };
             }
         }
-        let (root, cost, _, _, root_port) = best;
-        let changed = self.root != Some(root) || self.cost != cost;
+        let (root, cost, regional, internal, _, _, root_port) = best;
+        let changed = self.root != Some(root)
+            || self.cost != cost
+            || self.regional != regional
+            || self.internal != internal;
+        self.regional = regional;
+        self.internal = internal;
+        self.hops = hops;
         // Synchronize downstream designated ports before agreeing to a new upstream.
         let sync = self.rapid
             && root != id
@@ -542,6 +645,8 @@ impl Tree {
             let ours = Vector {
                 root,
                 cost,
+                regional,
+                internal,
                 bridge: id,
                 port: 0x8000 | (i + 1),
             };
@@ -559,7 +664,7 @@ impl Tree {
                 && p.inconsistent.is_none()
                 && port.is_forwarding()
                 && channels.logical(i) == Some(i)
-                && (self.vlan == 0 || port.mode.carries(self.vlan));
+                && (self.msti || self.vlan == 0 || port.mode.carries(self.vlan));
             let role = if p.inconsistent.is_some() {
                 Role::Disabled
             } else if p.edge {
@@ -635,7 +740,8 @@ impl Tree {
         }
         // Send topology change notifications toward the root. Only the root
         // originates TC flags, relayed downstream via the selected tree.
-        if send || flush || self.notify || self.announce {
+        self.transmit_change = flush || self.notify || self.announce;
+        if send || self.transmit_change {
             self.hello = now + Duration::from_secs(2);
             let notify = flush || self.notify;
             if root == id {
@@ -646,12 +752,17 @@ impl Tree {
             if notify || self.announce {
                 self.changes += 1;
             }
+            let mut flags = vec![];
             for (&i, p) in &self.ports {
                 let port = &ports[i as usize];
                 if channels.logical(i) != Some(i) || !self.active(port) {
                     continue;
                 }
-                if self.awaiting_ack && p.role == Role::Root && !(self.rapid && p.rapid_peer) {
+                if !self.msti
+                    && self.awaiting_ack
+                    && p.role == Role::Root
+                    && !(self.rapid && p.rapid_peer)
+                {
                     self.send(
                         ctx,
                         port,
@@ -666,6 +777,8 @@ impl Tree {
                 let mut frame = Vector {
                     root,
                     cost,
+                    regional,
+                    internal,
                     bridge: id,
                     port: 0x8000 | (i + 1),
                 }
@@ -690,13 +803,30 @@ impl Tree {
                         _ => 0,
                     } | if p.state == State::Forwarding { 48 } else { 0 };
                 }
-                self.send(ctx, port, frame);
+                if self.msti {
+                    flags.push((i, frame.payload[7]));
+                } else {
+                    if self.mst && frame.payload[5] == 2 {
+                        frame = self.extend_mst(frame, i);
+                    }
+                    self.send(ctx, port, frame);
+                }
+            }
+            for (i, bits) in flags {
+                self.ports.get_mut(&i).unwrap().tx_flags = bits;
             }
             for p in self.ports.values_mut() {
                 p.ack_tcn = false;
             }
             self.notify = false;
             self.announce = false;
+        }
+        if self.mst {
+            for t in self.instances.values_mut() {
+                for p in t.ports.values_mut() {
+                    p.tx_flags &= !1;
+                }
+            }
         }
         self.flush |= flush;
         self.flush

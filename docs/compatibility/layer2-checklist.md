@@ -21,9 +21,10 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] TCN acknowledgement and TC propagation
 - [ ] TCN retry under controlled acknowledgement loss
 - [x] Per-instance dynamic MAC invalidation
-- [ ] MST region name, revision and VLAN map
-- [ ] MST internal instance elections and mapping
-- [ ] MST boundary CIST and external path selection
+- [x] MST region name, revision and VLAN map
+- [x] MST internal instance elections and mapping
+- [x] MST revision boundary and return to internal forwarding
+- [ ] Multiple external regions and independent external path cost validation
 - [ ] Standards wire interoperability with independent implementations
 
 ## VLANs and aggregation

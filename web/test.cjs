@@ -289,6 +289,22 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
+    await click("mst");
+    await page.waitForFunction(() => view.title === "Regional load sharing");
+    for (const i of [1, 2]) {
+      await device(i);
+      for (const c of ["enable", "conf t", "spanning-tree mst " + i + " priority 4096", "end"])
+        await command(c);
+    }
+    await click("skip");
+    await page.waitForFunction(() => view.nodes[1].ports[0].tree.includes("MST1"));
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
     await click("access");
     await page.waitForFunction(() => view.title === "Research network");
     await device(3);

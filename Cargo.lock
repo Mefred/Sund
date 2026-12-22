@@ -4404,6 +4404,8 @@ version = "0.1.0"
 name = "sund-devices"
 version = "0.1.0"
 dependencies = [
+ "hmac",
+ "md-5",
  "sund-core",
  "sund-packet",
  "sund-protocols",

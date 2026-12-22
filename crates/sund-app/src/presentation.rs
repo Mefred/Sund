@@ -46,11 +46,13 @@ impl Studio {
         };
         let mut parts = vec![];
         for tree in std::iter::once(&k.tree).chain(k.tree.instances.values()) {
-            if tree.vlan != 0 && !k.ports[i as usize].mode.carries(tree.vlan) {
+            if !k.tree.mst && tree.vlan != 0 && !k.ports[i as usize].mode.carries(tree.vlan) {
                 continue;
             }
             let p = tree.ports.get(&i)?;
-            let label = if tree.vlan == 0 {
+            let label = if k.tree.mst {
+                format!("MST{}", tree.vlan)
+            } else if tree.vlan == 0 {
                 tree.mode().to_uppercase()
             } else {
                 format!("VLAN {}", tree.vlan)

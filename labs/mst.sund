@@ -1,0 +1,210 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "Regional load sharing",
+  "positions": {
+    "SW0": [
+      400,
+      100
+    ],
+    "SW1": [
+      190,
+      350
+    ],
+    "SW2": [
+      610,
+      350
+    ],
+    "PC0": [
+      20,
+      350
+    ],
+    "PC1": [
+      780,
+      350
+    ]
+  },
+  "nodes": [
+    {
+      "name": "SW0",
+      "kind": "switch",
+      "config": [
+        "spanning-tree mode mst",
+        "spanning-tree mst configuration",
+        " name Ocean",
+        " revision 7",
+        " instance 1 vlan 10-12",
+        " instance 2 vlan 20",
+        "exit",
+        "vlan 10",
+        "exit",
+        "vlan 20",
+        "exit",
+        "interface Fa0/1",
+        " switchport mode trunk",
+        "exit",
+        "interface Fa0/2",
+        " switchport mode trunk",
+        "exit",
+        "interface Fa0/3",
+        " switchport access vlan 10",
+        "exit"
+      ]
+    },
+    {
+      "name": "SW1",
+      "kind": "switch",
+      "config": [
+        "spanning-tree mode mst",
+        "spanning-tree mst configuration",
+        " name Ocean",
+        " revision 7",
+        " instance 1 vlan 10-12",
+        " instance 2 vlan 20",
+        "exit",
+        "vlan 10",
+        "exit",
+        "vlan 20",
+        "exit",
+        "interface Fa0/1",
+        " switchport mode trunk",
+        "exit",
+        "interface Fa0/2",
+        " switchport mode trunk",
+        "exit",
+        "interface Fa0/3",
+        " switchport access vlan 10",
+        "exit"
+      ]
+    },
+    {
+      "name": "SW2",
+      "kind": "switch",
+      "config": [
+        "spanning-tree mode mst",
+        "spanning-tree mst configuration",
+        " name Ocean",
+        " revision 7",
+        " instance 1 vlan 10-12",
+        " instance 2 vlan 20",
+        "exit",
+        "vlan 10",
+        "exit",
+        "vlan 20",
+        "exit",
+        "interface Fa0/1",
+        " switchport mode trunk",
+        "exit",
+        "interface Fa0/2",
+        " switchport mode trunk",
+        "exit",
+        "interface Fa0/3",
+        " switchport access vlan 10",
+        "exit"
+      ]
+    },
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.1 255.255.255.0"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.2 255.255.255.0"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "SW0",
+        "port": "Fa0/1"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "SW1",
+        "port": "Fa0/2"
+      },
+      "b": {
+        "node": "SW2",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "SW2",
+        "port": "Fa0/2"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/2"
+      }
+    },
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/3"
+      }
+    },
+    {
+      "a": {
+        "node": "PC1",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW2",
+        "port": "Fa0/3"
+      }
+    }
+  ],
+  "activity": {
+    "instructions": "Keep all links in region Ocean revision 7. Elect SW1 as the MST1 root for VLAN 10 and SW2 as the MST2 root for VLAN 20. Confirm the two trees use different paths with show spanning-tree mst. Verify the PCs can still communicate.",
+    "objectives": [
+      {
+        "title": "Elect SW1 for MST1",
+        "hint": "Lower the instance priority on SW1.",
+        "points": 3,
+        "check": {
+          "type": "mst-root",
+          "device": "SW1",
+          "vlan": 10,
+          "instance": 1
+        }
+      },
+      {
+        "title": "Elect SW2 for MST2",
+        "hint": "Lower the instance priority on SW2.",
+        "points": 3,
+        "check": {
+          "type": "mst-root",
+          "device": "SW2",
+          "vlan": 20,
+          "instance": 2
+        }
+      },
+      {
+        "title": "Preserve end-to-end reachability",
+        "points": 4,
+        "check": {
+          "type": "connectivity",
+          "from": "PC0",
+          "to": "192.0.2.2",
+          "min_success_pct": 100
+        }
+      }
+    ]
+  }
+}

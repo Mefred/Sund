@@ -118,6 +118,16 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
                 write_port(b, interface);
                 string(b, state);
             }
+            Task::MstRoot {
+                device,
+                vlan,
+                instance,
+            } => {
+                b.push(18);
+                string(b, device);
+                put(b, (*vlan).into());
+                put(b, (*instance).into());
+            }
             Task::StpRoot { device } => {
                 b.push(7);
                 string(b, device);
@@ -204,6 +214,11 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            18 => Task::MstRoot {
+                device,
+                vlan: r.count(4094)? as u16,
+                instance: r.count(4094)? as u16,
+            },
             17 => Task::StpProtection {
                 device,
                 interface: read_port(r)?,

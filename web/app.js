@@ -137,6 +137,7 @@ worker.onmessage = ({ data: r }) => {
     "demo",
     "triangle",
     "guards",
+    "mst",
     "access",
     "relay",
   ].includes(q.op);
@@ -177,6 +178,7 @@ worker.onmessage = ({ data: r }) => {
         "new",
         "triangle",
     "guards",
+    "mst",
         "access",
         "relay",
         "demo",
@@ -651,7 +653,7 @@ function inspect() {
             '<button class="model">' + icon(n.kind) + esc(n.name) + "</button>",
         )
         .join("") +
-      '<h4>Workspace</h4><button id="demo">Load example lab</button><button id="triangle">STP · Redundant campus</button><button id="guards">STP · Protect the root</button><button id="access">ACL · Research network</button><button id="relay">DHCP · Remote classroom</button>';
+      '<h4>Workspace</h4><button id="demo">Load example lab</button><button id="triangle">STP · Redundant campus</button><button id="guards">STP · Protect the root</button><button id="mst">MST · Regional load sharing</button><button id="access">ACL · Research network</button><button id="relay">DHCP · Remote classroom</button>';
     el.querySelectorAll("button.model").forEach(
       (b, i) =>
         (b.onclick = () => {
@@ -672,6 +674,7 @@ function inspect() {
     on("access", () => {
       if (confirmChange()) send("access");
     });
+    on("mst", () => { if (confirmChange()) send("mst"); });
     on("guards", () => { if (confirmChange()) send("guards"); });
     on("triangle", () => {
       if (confirmChange()) send("triangle");

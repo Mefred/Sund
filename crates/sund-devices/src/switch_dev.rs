@@ -118,8 +118,21 @@ impl Switch {
         if tree.mode() != "stp" {
             lines.push(format!("spanning-tree mode {}", tree.mode()));
         }
-        for (v, p) in &tree.priorities {
-            lines.push(format!("spanning-tree vlan {v} priority {p}"));
+        if let Some(r) = tree.region() {
+            let config = r.lines();
+            if !config.is_empty() {
+                lines.push("spanning-tree mst configuration".into());
+                lines.extend(config.into_iter().map(|l| format!(" {l}")));
+                lines.push("exit".into());
+            }
+        }
+        for (id, p) in &tree.mst_priorities {
+            lines.push(format!("spanning-tree mst {id} priority {p}"));
+        }
+        if tree.vlan != 0 {
+            for (v, p) in &tree.priorities {
+                lines.push(format!("spanning-tree vlan {v} priority {p}"));
+            }
         }
         if self.kernel.tree.priority != 32768 {
             lines.push(format!(

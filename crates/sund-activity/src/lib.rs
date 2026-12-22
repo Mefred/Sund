@@ -57,6 +57,11 @@ pub enum Task {
         from: String,
         to: Ipv4Addr,
     },
+    MstRoot {
+        device: String,
+        vlan: u16,
+        instance: u16,
+    },
     StpRoot {
         device: String,
     },
@@ -295,6 +300,35 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
                         "{device} Po{group} {mode} · {count}/{members} required members bundled"
                     ),
                 }
+            }
+            Task::MstRoot {
+                device,
+                vlan,
+                instance,
+            } => {
+                let k = net
+                    .node_by_name(device)
+                    .and_then(|id| net.device_as::<sund_devices::Switch>(id))
+                    .map(|s| &s.kernel);
+                let live = k.and_then(|k| {
+                    let t = k.tree.instance(*vlan)?;
+                    if !k.tree.mst
+                        || k.tree.mapping(*vlan) != *instance
+                        || !k.vlans.contains_key(vlan)
+                    {
+                        return None;
+                    }
+                    let mac = k.ports.first()?.mac;
+                    Some((
+                        t.root?,
+                        t.id(mac),
+                        t.ports.iter().any(|(&i, p)| {
+                            p.state == sund_devices::stp::State::Forwarding
+                                && k.ports[i as usize].mode.carries(*vlan)
+                        }),
+                    ))
+                });
+                TaskResult{passed:live.is_some_and(|(root,ours,forwarding)|root==ours&&forwarding),detail:live.map_or_else(||format!("{device} VLAN {vlan} has no active MST{instance} mapping"),|(root,_,forwarding)|format!("{device} VLAN {vlan} MST{instance} root {root:016x} forwarding {forwarding}"))}
             }
             Task::StpRoot { device } => {
                 let tree = net
@@ -631,6 +665,11 @@ impl Activity {
                 return Err("A prerequisite must be an earlier objective");
             }
             match &o.check {
+                Task::MstRoot { vlan, instance, .. }
+                    if !(1..=4094).contains(vlan) || *instance > 4094 =>
+                {
+                    return Err("Expected VLAN 1-4094 and instance 0-4094");
+                }
                 Task::StpProtection {
                     state, interface, ..
                 } if interface.trim().is_empty()

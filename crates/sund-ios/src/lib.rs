@@ -16,6 +16,7 @@ mod channel;
 pub mod commands;
 mod diagnostics;
 mod ipv6;
+mod mst;
 mod nat;
 mod ospf;
 pub mod parser;

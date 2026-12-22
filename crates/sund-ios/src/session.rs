@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -170,6 +170,7 @@ pub enum Mode {
     /// Console line configuration.
     LineConfig,
     /// VLAN database configuration.
+    MstConfig,
     VlanConfig(u16),
     SviConfig(u16),
     /// PC console (Packet Tracer-style commands).
@@ -191,6 +192,7 @@ impl Mode {
             Mode::DhcpPoolConfig => &device_tables(kind).dhcp_pool_config,
             Mode::LineConfig => &device_tables(kind).line_config,
             Mode::SviConfig(_) => &device_tables(kind).svi_config,
+            Mode::MstConfig => &device_tables(kind).mst_config,
             Mode::VlanConfig(_) => &device_tables(kind).vlan_config,
             Mode::PcConsole => &device_tables(kind).pc_console,
         }
@@ -328,6 +330,7 @@ impl CliSession {
             Mode::DhcpPoolConfig => format!("{hostname}(config-dhcp)#"),
             Mode::LineConfig => format!("{hostname}(config-line)#"),
             Mode::SviConfig(_) => format!("{hostname}(config-if)#"),
+            Mode::MstConfig => format!("{hostname}(config-mst)#"),
             Mode::VlanConfig(_) => format!("{hostname}(config-vlan)#"),
             Mode::PcConsole => format!("{hostname}>"),
         }
@@ -535,6 +538,7 @@ impl CliSession {
                     | Mode::DhcpPoolConfig
                     | Mode::LineConfig
                     | Mode::SviConfig(_)
+                    | Mode::MstConfig
                     | Mode::VlanConfig(_)
             )
         {
@@ -599,6 +603,7 @@ impl CliSession {
             | Mode::DhcpPoolConfig
             | Mode::LineConfig
             | Mode::SviConfig(_)
+            | Mode::MstConfig
             | Mode::VlanConfig(_) => self.mode = Mode::GlobalConfig,
         }
     }
@@ -1026,12 +1031,31 @@ impl CliSession {
             crate::bridge::AUTO..=crate::bridge::SHOW => {
                 crate::bridge::execute(host, handler, args)
             }
+            crate::mst::ENTER => self.mode = Mode::MstConfig,
+            crate::mst::ENTER..=crate::mst::CONFIG => {
+                if let Some(result) =
+                    with_switch(host, |s| crate::mst::execute(&mut s.kernel, handler, args))
+                {
+                    match result {
+                        Ok(lines) => {
+                            for l in lines {
+                                host.write_line(&l)
+                            }
+                        }
+                        Err(e) => host.write_line(&format!("% {e}")),
+                    }
+                }
+            }
             TREE_MODE => {
                 let m = args.last().unwrap().as_str();
                 with_switch(host, |s| {
-                    s.kernel
-                        .tree
-                        .set_mode(m.starts_with('r'), m.ends_with("pvst"));
+                    if m == "mst" {
+                        s.kernel.tree.enable_mst()
+                    } else {
+                        s.kernel
+                            .tree
+                            .set_mode(m.starts_with('r'), m.ends_with("pvst"));
+                    }
                     s.kernel.topology_change();
                 });
             }
@@ -1068,17 +1092,26 @@ impl CliSession {
                     with_switch(host, |s| s.kernel.tree.priority = priority);
                 }
             }
-            SHOW_TREE | SHOW_TREE_VLAN => {
+            SHOW_TREE | SHOW_TREE_VLAN | crate::mst::SHOW => {
                 let rows = with_switch(host, |s| {
                     let base = &s.kernel.tree;
                     let mut result = vec![];
                     let vlan = args.last().and_then(|a| a.as_str().parse::<u16>().ok());
                     for tree in std::iter::once(base).chain(base.instances.values()) {
-                        if handler == SHOW_TREE_VLAN && (Some(tree.vlan) != vlan || tree.vlan == 0)
+                        if handler == crate::mst::SHOW
+                            && (!base.mst || vlan.is_some_and(|v| v != tree.vlan))
                         {
                             continue;
                         }
-                        let label = if tree.vlan == 0 {
+                        if handler == SHOW_TREE_VLAN
+                            && (vlan.map(|v| base.mapping(v)) != Some(tree.vlan)
+                                || !base.mst && tree.vlan == 0)
+                        {
+                            continue;
+                        }
+                        let label = if base.mst {
+                            format!("MST{}", tree.vlan)
+                        } else if tree.vlan == 0 {
                             "Common spanning tree".to_owned()
                         } else {
                             format!("VLAN{:04}", tree.vlan)
@@ -1106,6 +1139,12 @@ impl CliSession {
                             format!("Topology changes {}", tree.changes),
                             "Interface             Role         State       Cost".into(),
                         ];
+                        if tree.mst {
+                            rows.push(format!(
+                                "Regional root {:016x} internal cost {}",
+                                tree.regional, tree.internal
+                            ));
+                        }
                         for (&i, p) in &tree.ports {
                             let Some(name) =
                                 s.kernel.channels.bridge_name(&s.kernel.ports[i as usize])

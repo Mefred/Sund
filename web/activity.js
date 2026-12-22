@@ -56,6 +56,12 @@ function activityPanel() {
       ["from", "Source PC"],
       ["to", "Destination IPv4"],
     ],
+    "mst-root": [
+      "MST regional root",
+      "switch",
+      ["vlan", "VLAN", 10],
+      ["instance", "Instance", 1],
+    ],
     "stp-root": ["STP root bridge", "switch"],
     "stp-protection": [
       "STP protection state",

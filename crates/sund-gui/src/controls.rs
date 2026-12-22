@@ -282,6 +282,13 @@ impl SundApp {
                 }
                 c.notify()
             }));
+            col = col.child(self.tool_button(cx, "MST lab", |a, c| {
+                match Studio::mst_lab() {
+                    Ok(s) => a.replace(s),
+                    Err(e) => a.notice(e),
+                }
+                c.notify()
+            }));
             col = col.child(self.tool_button(cx, "STP guards", |a, c| {
                 match Studio::guards() {
                     Ok(s) => a.replace(s),

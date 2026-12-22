@@ -966,3 +966,140 @@ fn portfast_withdrawal_and_classic_tcn_acknowledgement() {
     run(&mut s, 40);
     assert!(s.net.log().entries().any(|e| e.text.contains("TCA 1")));
 }
+fn mst_lab() -> Studio {
+    let mut s = protocol("rapid-pvst");
+    for name in ["SW0", "SW1", "SW2"] {
+        config(
+            &mut s,
+            name,
+            &[
+                "spanning-tree mode mst",
+                "spanning-tree mst configuration",
+                "name Ocean",
+                "revision 7",
+                "instance 1 vlan 10-12",
+                "instance 2 vlan 20,30",
+                "exit",
+            ],
+        );
+    }
+    config(&mut s, "SW0", &["spanning-tree mst 1 priority 4096"]);
+    config(&mut s, "SW1", &["spanning-tree mst 2 priority 4096"]);
+    s
+}
+#[test]
+fn mst_instances_elect_distinct_roots_and_replay() {
+    let mut s = mst_lab();
+    run(&mut s, 16);
+    let output = cmd(&mut s, "SW2", "show spanning-tree mst configuration");
+    assert!(
+        output.contains("Ocean") && output.contains("instance 1 vlan 10-12"),
+        "{output}"
+    );
+    assert!(
+        s.net
+            .log()
+            .entries()
+            .any(|e| e.text.contains("MSTP BPDU") && e.text.contains("instances 2"))
+    );
+    let bytes = s.doc.to_sbf().unwrap();
+    let mut copy = Studio::open("mst.sbf", &bytes).unwrap().0;
+    run(&mut copy, 16);
+    for lab in [&mut s, &mut copy] {
+        for i in 0..3 {
+            let tree = &lab.net.device_as::<Switch>(NodeId(i)).unwrap().kernel.tree;
+            assert_eq!(tree.mapping(11), 1);
+            assert_eq!(tree.mapping(20), 2);
+            for (v, root) in [(10, 0), (20, 1)] {
+                let expected = &lab.net.device_as::<Switch>(NodeId(root)).unwrap().kernel;
+                assert_eq!(
+                    tree.instance(v).unwrap().root,
+                    Some(expected.tree.instance(v).unwrap().id(expected.ports[0].mac))
+                );
+            }
+        }
+        assert!(
+            state(lab, 0).contains("MST1 Alternate"),
+            "{}",
+            state(lab, 0)
+        );
+        assert!(
+            state(lab, 1).contains("MST2 Alternate"),
+            "{}",
+            state(lab, 1)
+        );
+        assert!(cmd(lab, "PC0", "ping 192.0.2.2").contains("Received = 4"));
+    }
+    config(&mut s, "SW0", &["int fa0/2", "shutdown"]);
+    run(&mut s, 15);
+    assert!(
+        state(&s, 0).contains("MST1 Root · Forwarding"),
+        "{}",
+        state(&s, 0)
+    );
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"));
+}
+#[test]
+fn mst_revision_boundary_and_atomic_reconfiguration() {
+    let mut s = mst_lab();
+    run(&mut s, 15);
+    config(&mut s, "SW2", &["span mst configuration", "revision 8"]);
+    run(&mut s, 16);
+    assert!(state(&s, 0).contains("boundary"), "{}", state(&s, 0));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"));
+    config(&mut s, "SW2", &["span mst configuration", "revision 7"]);
+    run(&mut s, 16);
+    assert!(!state(&s, 0).contains("boundary"));
+    assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"));
+    cmd(&mut s, "SW2", "conf t");
+    cmd(&mut s, "SW2", "span mst configuration");
+    let old = cmd(&mut s, "SW2", "show");
+    for line in [
+        "revision 65536",
+        "instance 1 vlan 10-4095",
+        "instance 0 vlan 10",
+        "name aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ] {
+        assert!(
+            s.terminal("SW2", line, false)
+                .unwrap()
+                .output
+                .last()
+                .unwrap()
+                .contains('%'),
+            "{line}"
+        );
+    }
+    assert!(cmd(&mut s, "SW2", "show").ends_with(old.lines().last().unwrap()));
+}
+
+#[test]
+fn mst_graded_lab_requires_active_roots() {
+    let mut s = Studio::mst_lab().unwrap();
+    assert!(s.grade().unwrap().contains("Score 4/10"));
+    for i in [1, 2] {
+        let name = format!("SW{i}");
+        cmd(&mut s, &name, "enable");
+        config(&mut s, &name, &[&format!("span mst {i} priority 4096")]);
+    }
+    let grade = s.grade().unwrap();
+    assert!(grade.contains("Score 10/10"), "{grade}");
+    let mut reopened = Studio::open("mst.sbf", &s.doc.to_sbf().unwrap()).unwrap().0;
+    assert!(reopened.grade().unwrap().contains("Score 10/10"));
+}
+#[test]
+fn mst_boundary_connects_legacy_and_per_vlan_neighbors() {
+    for mode in ["rstp", "stp", "pvst", "rapid-pvst"] {
+        let mut s = mst_lab();
+        config(&mut s, "SW2", &[&format!("span mode {mode}")]);
+        run(&mut s, 60);
+        assert!(
+            s.tree_label(NodeId(0), 1).unwrap().contains("boundary"),
+            "{mode}"
+        );
+        assert!(
+            cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"),
+            "{mode}"
+        );
+    }
+}

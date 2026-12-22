@@ -29,6 +29,7 @@ pub struct ModeTables {
     pub dhcp_pool_config: Node,
     pub line_config: Node,
     pub svi_config: Node,
+    pub mst_config: Node,
     pub vlan_config: Node,
     pub pc_console: Node,
 }
@@ -91,6 +92,7 @@ pub fn build_tables() -> ModeTables {
     let mut global = Node::default();
     let mut iface = Node::default();
     crate::bridge::register(&mut global, &mut iface, &mut user);
+    crate::mst::register(&mut global, &mut user);
     let mut priv_ = user.clone();
     priv_.add(&[L("disable")], "Turn off privileged commands", DISABLE);
     priv_.add(
@@ -172,7 +174,7 @@ pub fn build_tables() -> ModeTables {
     );
     rip.add(&[L("exit")], "Return to global configuration", EXIT);
     rip.add(&[L("end")], "Return to privileged EXEC", END);
-    for mode in ["stp", "rstp", "pvst", "rapid-pvst"] {
+    for mode in ["stp", "rstp", "pvst", "rapid-pvst", "mst"] {
         global.add(
             &[L("spanning-tree"), L("mode"), L(mode)],
             "Select bridge protocol",
@@ -754,6 +756,7 @@ pub fn build_tables() -> ModeTables {
         dhcp_pool_config: pool,
         line_config: line,
         svi_config: svi,
+        mst_config: crate::mst::table(),
         vlan_config: vlan,
         pc_console: pc,
     }
