@@ -209,6 +209,19 @@ impl Network {
                 });
             }
         }
+        use crate::device::PortType;
+        let ta = self.nodes[a.0.0 as usize].ports()[a.1 as usize].port_type;
+        let tb = self.nodes[b.0.0 as usize].ports()[b.1 as usize].port_type;
+        if ta == PortType::Console
+            || tb == PortType::Console
+            || (ta == PortType::Serial) != (tb == PortType::Serial)
+            || a == b
+        {
+            return Err(sund_core::CoreError::OutOfRange {
+                what: "compatible distinct data ports".into(),
+                got: format!("{ta:?} and {tb:?}"),
+            });
+        }
         let id = LinkId(self.next_link_id);
         self.next_link_id += 1;
         let link = Link::new(id, (a.0.0, a.1), (b.0.0, b.1), config);
@@ -234,8 +247,55 @@ impl Network {
         });
         self.nodes[a.0.0 as usize].cable_changed(a.1, true);
         self.nodes[b.0.0 as usize].cable_changed(b.1, true);
+        self.renegotiate(a.0, a.1);
         self.bridge_change(a, b, true);
         Ok(id)
+    }
+
+    pub fn physical_link(&self, node: NodeId, port: u16) -> Option<&Link> {
+        let id = self.link_on_port(node, port)?;
+        self.links.get(crate::link::locate(&self.links, id)?)
+    }
+    pub fn renegotiate(&mut self, node: NodeId, port: u16) {
+        let Some(id) = self.link_on_port(node, port) else {
+            return;
+        };
+        let Some(idx) = crate::link::locate(&self.links, id) else {
+            return;
+        };
+        let link = &mut self.links[idx];
+        let settings = |(n, i): (u32, u16)| {
+            let d = &self.nodes[n as usize];
+            (d.ethernet(i), d.ports()[i as usize].default_bandwidth_bps)
+        };
+        let ((a, x), (b, y)) = (settings(link.a), settings(link.b));
+        let max = x.min(y);
+        let half = a.half.or(b.half).unwrap_or(false);
+        let rate = a
+            .speed
+            .or(b.speed)
+            .unwrap_or(if half { max.min(100_000_000) } else { max });
+        let mismatch = matches!((a.speed,b.speed),(Some(a),Some(b)) if a!=b)
+            || matches!((a.half,b.half),(Some(a),Some(b)) if a!=b);
+        link.rate = if mismatch || rate > max || half && rate > 100_000_000 {
+            0
+        } else {
+            rate.min(link.config.bandwidth_bps)
+        };
+        if link.rate == 0 {
+            for dir in &mut link.directions {
+                self.stats.frames_dropped += dir.queue.len() as u64;
+                dir.queue.clear();
+                dir.queued_bytes = 0;
+            }
+        }
+        link.half = half;
+        link.mtu = a
+            .mtu
+            .into_iter()
+            .chain(b.mtu)
+            .min()
+            .map_or(usize::MAX, usize::from);
     }
 
     /// Reinitialize both bridge endpoints after a carrier transition. Keep
@@ -692,6 +752,15 @@ impl Network {
         // This event is the completion of the current occupancy window;
         // each window schedules exactly one completion event.
         self.links[idx].directions[end as usize].busy_until = None;
+        let link = &self.links[idx];
+        if link.half && link.directions[1 - end as usize].is_busy() {
+            return;
+        }
+        let end = if link.half && !link.directions[1 - end as usize].queue.is_empty() {
+            1 - end
+        } else {
+            end
+        };
         if !self.links[idx].directions[end as usize].queue.is_empty() {
             start_tx(
                 &mut self.links,
@@ -756,6 +825,28 @@ pub(crate) fn enqueue_and_start(
         return TransmitOutcome::Dropped(DropReason::NoLink);
     };
 
+    let link = &links[link_idx];
+    if link.rate == 0 || frame.payload.len() > link.mtu {
+        let reason = if link.rate == 0 {
+            DropReason::Incompatible
+        } else {
+            DropReason::Oversize
+        };
+        stats.frames_dropped += 1;
+        log.push(LogEntry {
+            flight: None,
+            time: now,
+            kind: LogKind::FrameDrop,
+            node: Some(node),
+            port: Some(port),
+            text: format!(
+                "Ethernet {reason:?} on link {} ({} payload bytes)",
+                link_id.0,
+                frame.payload.len()
+            ),
+        });
+        return TransmitOutcome::Dropped(reason);
+    }
     // Enforce the egress queue capacity (tail drop).
     let frame_bytes = frame.wire_len() as u64;
     let (capacity, queued, busy) = {
@@ -764,7 +855,7 @@ pub(crate) fn enqueue_and_start(
         (
             link.config.queue_capacity_bytes,
             dir.queued_bytes,
-            dir.is_busy(),
+            dir.is_busy() || link.half && link.directions[1 - end as usize].is_busy(),
         )
     };
     if queued + frame_bytes > capacity {
@@ -825,7 +916,7 @@ pub(crate) fn start_tx(
             frame,
             link.tx_port(end),
             link.rx_port(end),
-            link.config.bandwidth_bps,
+            link.rate,
             link.config.latency,
             link.config.interframe_gap_bits,
             link.config.reliability,

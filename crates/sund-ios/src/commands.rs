@@ -746,6 +746,16 @@ pub fn build_tables() -> ModeTables {
         crate::channel::BRIDGED,
     );
     crate::secure::register(&mut global, &mut iface);
+    iface.add(
+        &[L("mtu"), P(ParamKind::Number)],
+        "Maximum Ethernet payload 1500-9216 bytes",
+        crate::physical::FRAME_MTU,
+    );
+    iface.add(
+        &[L("no"), L("mtu")],
+        "Restore Ethernet MTU",
+        crate::physical::RESET_MTU,
+    );
     crate::span::register(&mut global);
     crate::inspection::register(&mut global, &mut iface);
     let mut channel_config = iface.clone();
@@ -1504,12 +1514,45 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
         )
     };
 
+    let node = host.node();
+    let physical = host
+        .network()
+        .physical_link(node, port)
+        .map(|l| (l.rate, l.half));
+    let state = if state.0 == "up" && physical.is_some_and(|(rate, _)| rate == 0) {
+        ("down", "down")
+    } else {
+        state
+    };
     let mut lines = vec![
         format!("{name} is {}", state.0),
         format!("  {} protocol is {}", ptype.short_name(), state.1),
     ];
 
+    if let Some((rate, half)) = physical
+        && matches!(
+            ptype,
+            sund_sim::device::PortType::Ethernet | sund_sim::device::PortType::GigabitEthernet
+        )
+    {
+        lines.push(if rate == 0 {
+            "  Ethernet negotiation failed".into()
+        } else {
+            format!(
+                "  {}-duplex, {} Mb/s",
+                if half { "Half" } else { "Full" },
+                rate / 1_000_000
+            )
+        });
+    }
     if is_switch {
+        let mtu = host
+            .network()
+            .device(node)
+            .unwrap()
+            .ethernet(port)
+            .mtu
+            .map_or_else(|| "automatic".into(), |n| format!("{n} bytes"));
         let p = with_switch(host, |s| s.kernel.ports.get(port as usize).cloned()).flatten();
         if let Some(p) = p {
             lines.push(format!(
@@ -1520,10 +1563,7 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
                     &p.description
                 }
             ));
-            lines.push(format!(
-                "  MTU 1500 bytes, BW {} Kbit",
-                p.bandwidth_bps / 1000
-            ));
+            lines.push(format!("  MTU {mtu}, BW {} Kbit", p.bandwidth_bps / 1000));
             lines.push(format!(
                 "  address is {} (bia {})",
                 cisco_mac(p.mac),

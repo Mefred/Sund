@@ -18,6 +18,7 @@ use crate::switch_kernel::{
 /// A simulated access switch.
 #[derive(Clone, Debug)]
 pub struct Switch {
+    pub phy: std::collections::BTreeMap<u16, sund_sim::link::Ethernet>,
     pub discovery: crate::discovery::Discovery,
     node: NodeId,
     name: String,
@@ -91,6 +92,7 @@ impl Switch {
             })
             .collect();
         Switch {
+            phy: Default::default(),
             discovery: Default::default(),
             node,
             name,
@@ -126,6 +128,9 @@ impl Switch {
         let mut lines = Vec::new();
         lines.push(format!("hostname {}", self.name));
         self.discovery.config(&self.ports, &mut lines);
+        for (&i, settings) in &self.phy {
+            settings.config(&mut lines, &self.ports[i as usize].name)
+        }
         if let Some(secret) = &self.enable_secret {
             lines.push(format!("enable secret {secret}"));
         } else if let Some(pw) = &self.enable_password {
@@ -267,6 +272,7 @@ impl Switch {
 
     /// Resets the switch to factory state (used by `reload`).
     pub fn reset_to_defaults(&mut self) {
+        self.phy.clear();
         self.discovery.reset();
         let name = self.name.clone();
         let fast = self
@@ -344,6 +350,9 @@ impl Device for Switch {
         &self.ports
     }
 
+    fn ethernet(&self, port: u16) -> sund_sim::link::Ethernet {
+        self.phy.get(&port).copied().unwrap_or_default()
+    }
     fn port_state(&self, port: u16) -> PortState {
         match self.kernel.ports.get(port as usize) {
             Some(p) if p.is_forwarding() || p.monitor && p.admin_up => PortState::Up,

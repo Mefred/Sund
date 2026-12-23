@@ -20,6 +20,7 @@ use crate::naming;
 /// A simulated router.
 #[derive(Clone, Debug)]
 pub struct Router {
+    pub phy: std::collections::BTreeMap<u16, sund_sim::link::Ethernet>,
     pub discovery: crate::discovery::Discovery,
     node: NodeId,
     name: String,
@@ -85,6 +86,7 @@ impl Router {
             });
         }
         Router {
+            phy: Default::default(),
             discovery: Default::default(),
             node,
             name,
@@ -101,6 +103,9 @@ impl Router {
         let mut lines = Vec::new();
         lines.push(format!("hostname {}", self.name));
         self.discovery.config(&self.ports, &mut lines);
+        for (&i, settings) in &self.phy {
+            settings.config(&mut lines, &self.ports[i as usize].name)
+        }
         if let Some(secret) = &self.enable_secret {
             // v1 note: secrets are stored as entered; hashed secrets are
             // tracked in docs/specifications/ios-cli.md.
@@ -211,6 +216,7 @@ impl Router {
 
     /// Resets the router to factory state (used by `reload`).
     pub fn reset_to_defaults(&mut self) {
+        self.phy.clear();
         self.discovery.reset();
         let name = self.name.clone();
         let ports = self.ports.clone();
@@ -318,6 +324,9 @@ impl Device for Router {
         &self.ports
     }
 
+    fn ethernet(&self, port: u16) -> sund_sim::link::Ethernet {
+        self.phy.get(&port).copied().unwrap_or_default()
+    }
     fn port_state(&self, port: u16) -> PortState {
         match self.stack.interface(port) {
             Some(i) if i.admin_up => PortState::Up,

@@ -67,6 +67,8 @@ impl LinkConfig {
 /// Why a frame could not be transmitted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DropReason {
+    Incompatible,
+    Oversize,
     /// The egress queue was full (congestion).
     QueueFull,
     /// The medium lost the frame (reliability < 1).
@@ -118,6 +120,31 @@ impl LinkDirection {
     }
 }
 
+/// Forced Ethernet settings, with None meaning auto negotiation.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Ethernet {
+    pub speed: Option<u64>,
+    pub half: Option<bool>,
+    pub mtu: Option<u16>,
+}
+impl Ethernet {
+    pub fn config(self, lines: &mut Vec<String>, name: &str) {
+        if self == Self::default() {
+            return;
+        }
+        lines.push(format!("interface {name}"));
+        if let Some(b) = self.speed {
+            lines.push(format!(" speed {}", b / 1_000_000));
+        }
+        if let Some(h) = self.half {
+            lines.push(format!(" duplex {}", if h { "half" } else { "full" }));
+        }
+        if let Some(m) = self.mtu {
+            lines.push(format!(" mtu {m}"));
+        }
+        lines.push("exit".into());
+    }
+}
 /// A point-to-point link between two ports.
 #[derive(Clone, Debug)]
 pub struct Link {
@@ -129,6 +156,10 @@ pub struct Link {
     pub b: (u32, u16),
     /// Configuration.
     pub config: LinkConfig,
+    /// Effective bit rate, or zero when forced endpoint settings conflict.
+    pub rate: u64,
+    pub half: bool,
+    pub mtu: usize,
     /// Per-direction runtime state. Index 0 = A→B, 1 = B→A.
     pub directions: [LinkDirection; 2],
 }
@@ -140,6 +171,9 @@ impl Link {
             id,
             a,
             b,
+            rate: config.bandwidth_bps,
+            half: false,
+            mtu: usize::MAX,
             config,
             directions: [LinkDirection::new(), LinkDirection::new()],
         }

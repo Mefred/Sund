@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::span::SOURCE..=crate::span::GROUPS|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::physical::FRAME_MTU|crate::physical::RESET_MTU|crate::span::SOURCE..=crate::span::GROUPS|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -976,7 +976,11 @@ impl CliSession {
                             if port.policy != peer.policy {
                                 return Some("Incompatible spanning-tree protection");
                             }
-                            if port.bandwidth_bps != peer.bandwidth_bps || port.mode != peer.mode {
+                            if s.phy.get(&i).copied().unwrap_or_default()
+                                != s.phy.get(&j).copied().unwrap_or_default()
+                                || port.bandwidth_bps != peer.bandwidth_bps
+                                || port.mode != peer.mode
+                            {
                                 return Some("Incompatible member speed or VLAN configuration");
                             }
                         }
@@ -1896,6 +1900,10 @@ impl CliSession {
                     _ => None,
                 }
                 .flatten();
+                let node = host.node();
+                for i in 0..ports_count(host) {
+                    host.network().renegotiate(node, i);
+                }
                 self.mode = Mode::UserExec;
                 if let Some(lines) = startup {
                     host.write_line("Applying startup configuration...");
@@ -2357,43 +2365,14 @@ impl CliSession {
                     self.with_iface(host, p, |i| i.description = String::new());
                 }
             }
-            IF_DUPLEX => {
-                if let Mode::IfConfig(p) = self.mode {
-                    let mode = args
-                        .last()
-                        .map(|a| a.as_str().to_ascii_lowercase())
-                        .unwrap_or_default();
-                    if !matches!(mode.as_str(), "auto" | "full" | "half") {
-                        host.write_line("% Invalid duplex mode (auto|full|half)");
-                    } else {
-                        // Accepted and stored in the description-free way:
-                        // v1 links are full duplex; duplex is informational.
-                        let _ = p;
-                    }
-                }
-            }
-            IF_SPEED => {
-                if let Mode::IfConfig(p) = self.mode {
-                    let speed = args
-                        .last()
-                        .map(|a| a.as_str().to_ascii_lowercase())
-                        .unwrap_or_default();
-                    let bps = match speed.as_str() {
-                        "auto" => None,
-                        "10" => Some(10_000_000u64),
-                        "100" => Some(100_000_000),
-                        "1000" => Some(1_000_000_000),
-                        _ => None,
-                    };
-                    match bps {
-                        None if speed != "auto" => {
-                            host.write_line("% Invalid speed (auto|10|100|1000)");
-                        }
-                        Some(b) => {
-                            self.with_iface(host, p, |i| i.bandwidth_bps = b);
-                        }
-                        None => {}
-                    }
+            IF_DUPLEX | IF_SPEED | crate::physical::FRAME_MTU | crate::physical::RESET_MTU => {
+                if let Err(e) = crate::physical::configure(
+                    host,
+                    self.mode,
+                    handler,
+                    &args.last().unwrap().as_str().to_ascii_lowercase(),
+                ) {
+                    host.write_line(&format!("% {e}"))
                 }
             }
             // ---- DHCP pool configuration ----

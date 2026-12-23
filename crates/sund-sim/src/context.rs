@@ -158,7 +158,9 @@ impl<'a> NetCtx<'a> {
 
     /// The id of the link attached to one of this node's ports, if any.
     pub fn link_on_port(&self, port: u16) -> Option<LinkId> {
-        self.port_links.get(self.node, port)
+        let id = self.port_links.get(self.node, port)?;
+        let idx = crate::link::locate(self.links, id)?;
+        (self.links[idx].rate != 0).then_some(id)
     }
 
     /// Bandwidth of the link attached to `port` in bits per second.
@@ -166,7 +168,7 @@ impl<'a> NetCtx<'a> {
         self.link_on_port(port).map(|id| {
             crate::link::locate(self.links, id)
                 .map(|i| &self.links[i])
-                .map(|l| l.config.bandwidth_bps)
+                .map(|l| l.rate)
                 .unwrap_or(0)
         })
     }

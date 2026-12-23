@@ -129,6 +129,10 @@ pub trait Device {
     /// The device's ports, in index order.
     fn ports(&self) -> &[PortDesc];
 
+    /// Configured Ethernet settings used during link negotiation.
+    fn ethernet(&self, _port: u16) -> crate::link::Ethernet {
+        Default::default()
+    }
     /// Current operational state of a port.
     fn port_state(&self, port: u16) -> PortState;
 
