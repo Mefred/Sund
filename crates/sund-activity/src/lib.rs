@@ -10,6 +10,17 @@ mod services;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Task {
+    GuardedAccess {
+        device: String,
+        interface: String,
+        vlan: u16,
+    },
+    DiscoveryNeighbor {
+        device: String,
+        interface: String,
+        protocol: String,
+        neighbor: String,
+    },
     EtherChannel {
         device: String,
         group: u16,
@@ -145,6 +156,76 @@ pub fn evaluate(net: &mut Network, tasks: &[Task]) -> Vec<TaskResult> {
     let mut results = Vec::new();
     for task in tasks {
         let result = match task {
+            Task::GuardedAccess {
+                device,
+                interface,
+                vlan,
+            } => {
+                let passed = net
+                    .node_by_name(device)
+                    .and_then(|id| net.device_as::<sund_devices::Switch>(id))
+                    .is_some_and(|sw| {
+                        let k = &sw.kernel;
+                        let Some(i) = k.port_by_name(interface) else {
+                            return false;
+                        };
+                        let p = &k.ports[i as usize];
+                        let snoop = &k.snooping;
+                        let g = &snoop.guard;
+                        p.is_forwarding()
+                            && p.carries(*vlan)
+                            && k.vlans.contains_key(vlan)
+                            && snoop.enabled
+                            && snoop.vlans.contains(vlan)
+                            && !snoop.trusted.contains(&i)
+                            && g.source.contains(&i)
+                            && g.ra.contains(&i)
+                            && g.dai.contains(vlan)
+                            && !g.arp_trust.contains(&i)
+                            && snoop.bindings.iter().any(|(&(v, mac), &(_, port, end))| {
+                                v == *vlan
+                                    && port == i
+                                    && end > net.now().as_duration()
+                                    && p.security
+                                        .as_ref()
+                                        .is_some_and(|sec| sec.learned.keys().any(|m| m.0 == mac))
+                            })
+                    });
+                TaskResult {
+                    passed,
+                    detail: format!(
+                        "{device} {interface} VLAN {vlan} secured DHCP binding with DAI, IPv4 and RA guards: {passed}"
+                    ),
+                }
+            }
+            Task::DiscoveryNeighbor {
+                device,
+                interface,
+                protocol,
+                neighbor,
+            } => {
+                let passed = net
+                    .node_by_name(device)
+                    .and_then(|id| net.device_as::<sund_devices::Switch>(id))
+                    .is_some_and(|sw| {
+                        let Some(i) = sw.kernel.port_by_name(interface) else {
+                            return false;
+                        };
+                        sw.kernel.ports[i as usize].is_forwarding()
+                            && sw.discovery.neighbors.iter().any(|(&(p, j), n)| {
+                                i == j
+                                    && p.name().eq_ignore_ascii_case(protocol)
+                                    && n.system == *neighbor
+                                    && n.expires > net.now().as_duration()
+                            })
+                    });
+                TaskResult {
+                    passed,
+                    detail: format!(
+                        "{device} {interface} received {protocol} from {neighbor}: {passed}"
+                    ),
+                }
+            }
             Task::OspfElection {
                 device,
                 interface,
@@ -732,6 +813,22 @@ impl Activity {
                 return Err("A prerequisite must be an earlier objective");
             }
             match &o.check {
+                Task::GuardedAccess {
+                    interface, vlan, ..
+                } if interface.trim().is_empty() || !(1..=4094).contains(vlan) => {
+                    return Err("Expected an access port and VLAN 1-4094");
+                }
+                Task::DiscoveryNeighbor {
+                    interface,
+                    neighbor,
+                    protocol,
+                    ..
+                } if interface.trim().is_empty()
+                    || neighbor.trim().is_empty()
+                    || !matches!(protocol.as_str(), "cdp" | "lldp") =>
+                {
+                    return Err("Expected a switch port, neighbor and cdp or lldp");
+                }
                 Task::MstRoot { vlan, instance, .. }
                     if !(1..=4094).contains(vlan) || *instance > 4094 =>
                 {
@@ -824,7 +921,8 @@ impl Activity {
                 || d.as_any()
                     .downcast_ref::<sund_devices::Switch>()
                     .is_some_and(|s| {
-                        !s.kernel.tree.ports.is_empty()
+                        !s.discovery.enabled.is_empty()
+                            || !s.kernel.tree.ports.is_empty()
                             || s.kernel
                                 .svis
                                 .as_ref()

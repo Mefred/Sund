@@ -203,3 +203,39 @@ fn guarded_access_uses_real_relay_bindings_and_invalidates_on_disconnect() {
         );
     }
 }
+
+#[test]
+fn guarded_lab_requires_active_binding_and_discovery() {
+    let mut s = Studio::guarded_lab().unwrap();
+    for c in [
+        "enable",
+        "conf t",
+        "lldp run",
+        "ip dhcp snooping",
+        "ip dhcp snooping vlan 1",
+        "ip arp inspection vlan 1",
+        "int gi0/1",
+        "ip dhcp snooping trust",
+        "ip arp inspection trust",
+        "exit",
+        "int fa0/1",
+        "switchport port-security",
+        "ip verify source",
+        "end",
+    ] {
+        run(&mut s, "SW0", c);
+    }
+    let partial = s.grade().unwrap();
+    assert!(partial.contains("Score 6/10"), "{partial}");
+    for c in ["conf t", "int fa0/1", "ipv6 nd raguard", "end"] {
+        run(&mut s, "SW0", c);
+    }
+    for bytes in [
+        s.snapshot().to_json().into_bytes(),
+        s.snapshot().to_sbf().unwrap(),
+    ] {
+        let mut s = Studio::open("guarded.sund", &bytes).unwrap().0;
+        let report = s.grade().unwrap();
+        assert!(report.contains("Score 10/10"), "{report}");
+    }
+}

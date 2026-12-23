@@ -62,6 +62,8 @@ function activityPanel() {
       ["vlan", "VLAN", 10],
       ["instance", "Instance", 1],
     ],
+    "guarded-access": ["Secured DHCP binding", "switch", ["interface", "Interface"], ["vlan", "VLAN", 1]],
+    "discovery-neighbor": ["Live neighbor", "switch", ["interface", "Interface"], ["protocol", "cdp or lldp", "lldp"], ["neighbor", "Remote system"]],
     "vtp-learned": ["VTP client update", "switch", ["domain", "Domain"], ["vlan", "VLAN", 10]],
     "voice-vlan": ["Voice VLAN", "switch", ["interface", "Interface"], ["vlan", "VLAN", 20]],
     "tunnel-vlan": ["Service VLAN", "switch", ["interface", "Interface"], ["vlan", "VLAN", 200]],

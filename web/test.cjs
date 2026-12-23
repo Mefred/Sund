@@ -289,6 +289,22 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
+    await click("guardedLab");
+    await page.waitForFunction(() => view.title === "Guarded classroom");
+    await device(1);
+    for (const c of [
+      "enable", "conf t", "lldp run", "ip dhcp snooping", "ip dhcp snooping vlan 1",
+      "ip arp inspection vlan 1", "int gi0/1", "ip dhcp snooping trust",
+      "ip arp inspection trust", "exit", "int fa0/1", "switchport port-security",
+      "ip verify source", "ipv6 nd raguard", "end",
+    ]) await command(c);
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
     await click("routedLab");
     await page.waitForFunction(() => view.title === "Routed campus uplinks");
     for (const i of [0, 1]) {

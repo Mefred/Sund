@@ -108,6 +108,28 @@ pub(super) fn write(b: &mut Vec<u8>, a: &Activity) -> Result<()> {
                 string(b, from);
                 b.extend(to.octets());
             }
+            Task::GuardedAccess {
+                device,
+                interface,
+                vlan,
+            } => {
+                b.push(22);
+                string(b, device);
+                write_port(b, interface);
+                put(b, (*vlan).into());
+            }
+            Task::DiscoveryNeighbor {
+                device,
+                interface,
+                protocol,
+                neighbor,
+            } => {
+                b.push(23);
+                string(b, device);
+                write_port(b, interface);
+                b.push(u8::from(protocol == "lldp"));
+                string(b, neighbor);
+            }
             Task::StpProtection {
                 device,
                 interface,
@@ -243,6 +265,22 @@ pub(super) fn read(r: &mut Reader) -> Result<Activity> {
         let tag = r.byte()?;
         let device = r.text()?;
         let check = match tag {
+            22 => Task::GuardedAccess {
+                device,
+                interface: read_port(r)?,
+                vlan: r.count(4094)? as u16,
+            },
+            23 => Task::DiscoveryNeighbor {
+                device,
+                interface: read_port(r)?,
+                protocol: match r.byte()? {
+                    0 => "cdp",
+                    1 => "lldp",
+                    _ => return Err("unknown discovery protocol"),
+                }
+                .into(),
+                neighbor: r.text()?,
+            },
             19 => Task::VtpLearned {
                 device,
                 domain: r.text()?,

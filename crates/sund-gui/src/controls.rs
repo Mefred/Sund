@@ -282,6 +282,13 @@ impl SundApp {
                 }
                 c.notify()
             }));
+            col = col.child(self.tool_button(cx, "Guarded access", |a, c| {
+                match Studio::guarded_lab() {
+                    Ok(s) => a.replace(s),
+                    Err(e) => a.notice(e),
+                }
+                c.notify()
+            }));
             col = col.child(self.tool_button(cx, "Routed bundle", |a, c| {
                 match Studio::routed_lab() {
                     Ok(s) => a.replace(s),

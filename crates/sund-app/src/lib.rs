@@ -128,6 +128,9 @@ impl Studio {
     pub fn relay_lab() -> Result<Self, String> {
         Self::open("relay.sund", include_bytes!("../../../labs/relay.sund")).map(|pair| pair.0)
     }
+    pub fn guarded_lab() -> Result<Self, String> {
+        Self::open("guarded.sund", include_bytes!("../../../labs/guarded.sund")).map(|pair| pair.0)
+    }
     pub fn routed_lab() -> Result<Self, String> {
         Self::open(
             "routed-bundle.sund",

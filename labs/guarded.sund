@@ -1,0 +1,149 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "Guarded classroom",
+  "positions": {
+    "PC0": [
+      40,
+      180
+    ],
+    "SW0": [
+      260,
+      180
+    ],
+    "R0": [
+      490,
+      180
+    ],
+    "R1": [
+      740,
+      180
+    ]
+  },
+  "nodes": [
+    {
+      "name": "PC0",
+      "kind": "pc"
+    },
+    {
+      "name": "SW0",
+      "kind": "switch"
+    },
+    {
+      "name": "R0",
+      "kind": "router",
+      "config": [
+        "interface GigabitEthernet0/0",
+        "ip address 10.10.0.1 255.255.255.0",
+        "no shutdown",
+        "exit",
+        "interface GigabitEthernet0/1",
+        "ip address 192.0.2.1 255.255.255.252",
+        "no shutdown",
+        "exit",
+        "interface Gi0/0",
+        "ip helper-address 192.0.2.2",
+        "exit",
+        "lldp run"
+      ]
+    },
+    {
+      "name": "R1",
+      "kind": "router",
+      "config": [
+        "interface GigabitEthernet0/0",
+        "ip address 192.0.2.2 255.255.255.252",
+        "no shutdown",
+        "exit",
+        "ip route 10.10.0.0 255.255.255.0 192.0.2.1",
+        "ip dhcp pool CLASS",
+        "network 10.10.0.0 255.255.255.0",
+        "default-router 10.10.0.1",
+        "dns-server 192.0.2.2",
+        "exit",
+        "ip host library.example 192.0.2.2"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW0",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "SW0",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "R0",
+        "port": "Gi0/0"
+      }
+    },
+    {
+      "a": {
+        "node": "R0",
+        "port": "Gi0/1"
+      },
+      "b": {
+        "node": "R1",
+        "port": "Gi0/0"
+      }
+    }
+  ],
+  "activity": {
+    "instructions": "Secure SW0. Discover R0 with LLDP. Enable DHCP snooping and ARP inspection for VLAN 1. Trust Gi0/1 for both. On Fa0/1 enable port security, IP Source Guard and RA Guard. Verify the PC acquires a lease and reaches the server.",
+    "objectives": [
+      {
+        "title": "Discover the uplink",
+        "points": 2,
+        "check": {
+          "type": "discovery-neighbor",
+          "device": "SW0",
+          "interface": "Gi0/1",
+          "protocol": "lldp",
+          "neighbor": "R0"
+        }
+      },
+      {
+        "title": "Acquire a lease from R1",
+        "points": 2,
+        "hint": "Check DHCP snooping trust on Gi0/1.",
+        "check": {
+          "type": "dhcp-lease",
+          "device": "PC0",
+          "server": "192.0.2.2",
+          "gateway": "10.10.0.1"
+        }
+      },
+      {
+        "title": "Protect the leased address",
+        "points": 4,
+        "requires": 1,
+        "check": {
+          "type": "guarded-access",
+          "device": "SW0",
+          "interface": "Fa0/1",
+          "vlan": 1
+        }
+      },
+      {
+        "title": "Reach the remote gateway",
+        "points": 2,
+        "requires": 1,
+        "check": {
+          "type": "connectivity",
+          "from": "PC0",
+          "to": "192.0.2.2",
+          "min_success_pct": 100
+        }
+      }
+    ]
+  }
+}
