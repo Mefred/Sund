@@ -358,3 +358,13 @@ With TShark installed, run
 generated Ethernet frames in a temporary in-memory capture. This checks
 the region name, revision, MST instance, VTP version, message codes,
 revision and VLAN IDs. It does not test a peer's election or digest logic.
+
+### Multicast leave processing
+
+Per-reporter source deadlines use virtual time. Incremental ALLOW and BLOCK
+updates leave unrelated source deadlines unchanged. A leave preserves the
+previous forwarding filter during the two-second response interval. The
+switch schedules probes by deadline, VLAN and multicast address. Before
+transmitting through the bridge it checks that the VLAN exists, a listener
+is still leaving and no lower-address querier has taken over. Both IPv4
+and IPv6 queries carry Router Alert and use the group's Ethernet address.

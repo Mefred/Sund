@@ -1157,11 +1157,19 @@ _=>return vec!["% Expected unicast IPv4 or link-local IPv6 address for this fami
                         for (&(v, a, i, mac), filter) in &m.members {
                             if a.is_ipv6() == v6 {
                                 rows.push(format!(
-                                    "VLAN {v} {a} {} {}s {mac} {} {:?}",
+                                    "VLAN {v} {a} {} {}s {mac} {} {}",
                                     k.ports[i as usize].name,
                                     (filter.end - now).as_secs(),
                                     if filter.exclude { "EXCLUDE" } else { "INCLUDE" },
-                                    filter.sources
+                                    filter
+                                        .sources
+                                        .iter()
+                                        .map(|(src, t)| format!(
+                                            "{src} ({}s)",
+                                            (*t - now).as_secs()
+                                        ))
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
                                 ))
                             }
                         }

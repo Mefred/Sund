@@ -480,6 +480,102 @@ fn multicast_listener_reports_prune_and_expire_per_family() {
                 "v6={v6} kind={kind}"
             );
         }
+        let show = if v6 {
+            "show ipv6 mld snooping groups"
+        } else {
+            "show ip igmp snooping groups"
+        };
+        // Refresh only B. A must age out while B remains a live subscription.
+        s.net.transmit_as(NodeId(3), 0, filtered(1, false));
+        run(&mut s, 120);
+        let mut second = filtered(5, false);
+        if v6 {
+            let ip = Packet::decode(&second.payload).unwrap();
+            let mut body = ip.data[4..].to_vec();
+            *body.last_mut().unwrap() = 9;
+            second.payload = Packet::icmp(ip.src, ip.dst, 1, 143, &body)
+                .encode()
+                .unwrap();
+        } else {
+            let mut ip = Ipv4Packet::decode(&second.payload).unwrap();
+            *ip.payload.last_mut().unwrap() = 9;
+            ip.payload[2..4].fill(0);
+            let sum = internet_checksum(&ip.payload);
+            ip.payload[2..4].copy_from_slice(&sum.to_be_bytes());
+            second.payload = ip.encode();
+        }
+        s.net.transmit_as(NodeId(3), 0, second);
+        run(&mut s, 150);
+        let table = command(&mut s, show);
+        assert!(
+            table.contains(if v6 { "2001:db8::9" } else { "10.0.0.9" }),
+            "{table}"
+        );
+        assert!(
+            !table.contains(if v6 { "2001:db8::1" } else { "10.0.0.2" }),
+            "{table}"
+        );
+        let before = s
+            .net
+            .log()
+            .entries()
+            .filter(|e| e.node == Some(NodeId(3)) && matches!(e.kind, sund_sim::LogKind::FrameRx))
+            .count();
+        s.net.transmit_as(NodeId(4), 0, data.clone());
+        run(&mut s, 1);
+        assert_eq!(
+            s.net
+                .log()
+                .entries()
+                .filter(
+                    |e| e.node == Some(NodeId(3)) && matches!(e.kind, sund_sim::LogKind::FrameRx)
+                )
+                .count(),
+            before
+        );
+        config(
+            &mut s,
+            &[if v6 {
+                "ipv6 mld snooping querier address fe80::5"
+            } else {
+                "ip igmp snooping querier address 10.0.0.5"
+            }],
+        );
+        run(&mut s, 1);
+        let group = if v6 { "ff3e::7" } else { "239.1.2.3" };
+        let queries = |s: &Studio| {
+            s.net
+                .log()
+                .entries()
+                .filter(|e| {
+                    e.node == Some(NodeId(3))
+                        && matches!(e.kind, sund_sim::LogKind::FrameRx)
+                        && e.text.contains("Query group")
+                        && e.text.contains(group)
+                })
+                .map(|e| e.time)
+                .collect::<Vec<_>>()
+        };
+        s.net.transmit_as(NodeId(3), 0, report(true));
+        run(&mut s, 3);
+        let q = queries(&s);
+        assert_eq!(q.len(), 2, "{q:?}");
+        assert_eq!(q[1].duration_since(q[0]), std::time::Duration::from_secs(1));
+        let out = command(&mut s, show);
+        assert!(!out.rsplit(show).next().unwrap().contains(group), "{out}");
+        s.net.transmit_as(NodeId(3), 0, report(false));
+        s.net.transmit_as(NodeId(3), 0, report(true));
+        assert!(s.net.run_bounded(std::time::Duration::from_millis(50), 500));
+        s.net.transmit_as(NodeId(3), 0, report(false));
+        run(&mut s, 3);
+        assert_eq!(queries(&s).len(), 3);
+        assert!(
+            command(&mut s, show)
+                .rsplit(show)
+                .next()
+                .unwrap()
+                .contains(group)
+        );
     }
 }
 

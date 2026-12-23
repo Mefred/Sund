@@ -76,7 +76,7 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] Passive MLDv1 snooping
 - [x] IGMPv3 and MLDv2 per-reporter source filters
 - [x] Periodic general queries with lower-address suppression
-- [ ] Group-specific last-listener queries and independent source timers
+- [x] Group-specific last-listener queries, report cancellation and independent source timers
 
 ## Reproduce the switching labs
 

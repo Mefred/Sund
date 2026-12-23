@@ -140,16 +140,37 @@ fn destination_bytes(f: &Frame) -> Option<IpAddr> {
     })
 }
 pub fn query(mac: MacAddr, src: IpAddr) -> Frame {
+    build_query(mac, src, None)
+}
+pub fn group_query(mac: MacAddr, src: IpAddr, group: IpAddr) -> Option<Frame> {
+    (group.is_multicast() && src.is_ipv6() == group.is_ipv6())
+        .then(|| build_query(mac, src, Some(group)))
+}
+fn build_query(mac: MacAddr, src: IpAddr, group: Option<IpAddr>) -> Frame {
     match src {
         IpAddr::V4(a) => {
             let mut b = vec![0x11, 100, 0, 0, 0, 0, 0, 0, 2, 125, 0, 0];
+            let dst = if let Some(IpAddr::V4(g)) = group {
+                b[1] = 10;
+                b[4..8].copy_from_slice(&g.octets());
+                g
+            } else {
+                Ipv4Addr::new(224, 0, 0, 1)
+            };
             let sum = internet_checksum(&b);
             b[2..4].copy_from_slice(&sum.to_be_bytes());
-            let mut ip = Ipv4Packet::new(a, Ipv4Addr::new(224, 0, 0, 1), Ipv4Protocol::Other(2), b);
+            let mut ip = Ipv4Packet::new(a, dst, Ipv4Protocol::Other(2), b);
             ip.ttl = 1;
             ip.options = vec![148, 4, 0, 0];
             Frame::new(
-                MacAddr([1, 0, 94, 0, 0, 1]),
+                MacAddr([
+                    1,
+                    0,
+                    94,
+                    dst.octets()[1] & 127,
+                    dst.octets()[2],
+                    dst.octets()[3],
+                ]),
                 mac,
                 EtherType::Ipv4,
                 ip.encode(),
@@ -157,13 +178,21 @@ pub fn query(mac: MacAddr, src: IpAddr) -> Frame {
         }
         IpAddr::V6(a) => {
             let mut body = vec![0; 20];
-            body[..2].copy_from_slice(&10000u16.to_be_bytes());
+            let dst = if let Some(IpAddr::V6(g)) = group {
+                body[4..20].copy_from_slice(&g.octets());
+                body[..2].copy_from_slice(&1000u16.to_be_bytes());
+                g
+            } else {
+                body[..2].copy_from_slice(&10000u16.to_be_bytes());
+                Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1)
+            };
+            let bytes = dst.octets();
             body.extend([2, 125, 0, 0]);
-            let mut ip = Packet::icmp(a, Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1), 1, 130, &body);
+            let mut ip = Packet::icmp(a, dst, 1, 130, &body);
             ip.next = 0;
             ip.data.splice(..0, [58, 0, 5, 2, 0, 0, 1, 0]);
             Frame::new(
-                MacAddr([51, 51, 0, 0, 0, 1]),
+                MacAddr([51, 51, bytes[12], bytes[13], bytes[14], bytes[15]]),
                 mac,
                 EtherType::Ipv6,
                 ip.encode().expect("fixed size MLD query"),

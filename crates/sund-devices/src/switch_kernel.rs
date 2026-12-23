@@ -611,7 +611,7 @@ impl SwitchKernel {
             }
         };
         self.multicast
-            .prune(&frame, ingress_vlan, logical, &mut ports, now.as_duration());
+            .prune(&frame, ingress_vlan, logical, &mut ports, ctx);
         for out in ports {
             self.enqueue_forward(ctx, out, ingress_vlan, frame.clone());
         }

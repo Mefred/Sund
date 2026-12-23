@@ -388,7 +388,10 @@ local queries in that VLAN and family for 255 seconds.
 
 Use `show ip igmp snooping groups` or `show ipv6 mld snooping groups` for
 reporter MACs, INCLUDE or EXCLUDE sources and remaining lifetimes. Reports
-refresh a 260-second reporter timer. Empty INCLUDE expires after two seconds.
+refresh the reporter timer. Each source expires 260 seconds after its own refresh.
+On Leave or empty INCLUDE, an active querier sends two group queries one
+second apart. A new report cancels the pending retry for that reporter.
+Without a refresh the listener expires after two seconds.
 Unknown groups flood. Each switch tracks up to 8192 memberships and falls
 back to any-source reception above 1024 sources per reporter and group.
 

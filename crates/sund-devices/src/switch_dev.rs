@@ -378,6 +378,10 @@ impl Device for Switch {
 
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
         self.span(ctx, None);
+        if timer.kind == crate::multicast::LAST_LISTENER {
+            self.kernel.last_listener_tick(ctx);
+            return;
+        }
         if timer.kind == crate::multicast::QUERY {
             self.kernel.query_tick(ctx, timer.aux);
             return;
