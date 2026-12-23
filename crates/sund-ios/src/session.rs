@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::physical::FRAME_MTU|crate::physical::RESET_MTU|crate::span::SOURCE..=crate::span::QUERIER|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::physical::FRAME_MTU|crate::physical::RESET_MTU|crate::span::SOURCE..=crate::span::QUERIER|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::PASSWORD|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -1273,7 +1273,7 @@ _=>return vec!["% Expected unicast IPv4 or link-local IPv6 address for this fami
             crate::bridge::AUTO..=crate::bridge::SHOW => {
                 crate::bridge::execute(host, handler, args)
             }
-            crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE => {
+            crate::vlan::DYNAMIC..=crate::vlan::PASSWORD => {
                 if let Some(r) = with_switch(host, |s| {
                     crate::vlan::execute(&mut s.kernel, self.mode, handler, args, apply)
                 }) {

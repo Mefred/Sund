@@ -340,3 +340,21 @@ refreshed. Unknown groups and link-local control traffic continue to flood.
 ### Half-duplex Ethernet
 
 A shared link waits one sensing window before committing a transmission. This adds the configured one-way latency capped at 256 bit times, with a one-nanosecond minimum. Competing heads remain queued on collision. Each station draws from the simulation RNG using a 512-bit slot, a window doubling through attempt ten, a 32-bit jam and the configured gap. The sixteenth collision drops that head. Link counters appear on both endpoints in `show interfaces`. This model covers two endpoints. Shared repeater domains and late collisions remain outside its scope.
+
+### VTP laboratory authentication
+
+Sund peers optionally authenticate an ordered update with HMAC-SHA256.
+The key is the exact configured password bytes. Input is the summary
+payload at offsets 8 through 63 inclusive followed by each subset from
+offset 8 up to its declared 802.3 length, excluding padding. The leftmost
+16 result bytes occupy the summary digest field. Receivers verify before
+installing any VLAN. A key change clears incomplete updates and preserves
+the installed revision. With no key Sund sends and expects a zero field,
+preserving earlier labs. This is a Sund-specific profile. Cisco password
+interoperability is unsupported.
+
+With TShark installed, run
+`cargo test -p sund-devices --lib tshark_decodes -- --ignored` to decode
+generated Ethernet frames in a temporary in-memory capture. This checks
+the region name, revision, MST instance, VTP version, message codes,
+revision and VLAN IDs. It does not test a peer's election or digest logic.

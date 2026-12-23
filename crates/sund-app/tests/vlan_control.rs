@@ -388,3 +388,96 @@ fn voice_and_tunnel_objectives_require_matching_live_ports_after_replay() {
         assert!(reopened.grade().unwrap().contains("Score 5/10"));
     }
 }
+
+#[test]
+fn authenticated_database_rejects_wrong_key_and_modified_final_subset() {
+    let mut s = lab();
+    config(
+        &mut s,
+        "SW1",
+        &[
+            "vtp domain Ocean",
+            "vtp password coral",
+            "vtp mode server",
+            "vlan 25",
+            "name Blue",
+            "exit",
+            "int fa0/2",
+            "switchport mode trunk",
+        ],
+    );
+    config(
+        &mut s,
+        "SW2",
+        &[
+            "vtp domain Ocean",
+            "vtp password reef",
+            "vtp mode client",
+            "int fa0/1",
+            "switchport mode trunk",
+        ],
+    );
+    for bytes in [s.doc.to_json().into_bytes(), s.doc.to_sbf().unwrap()] {
+        let mut s = Studio::open("auth.sund", &bytes).unwrap().0;
+        cmd(&mut s, "SW2", "enable");
+        run(&mut s, 40);
+        assert!(sw(&s, 2).vtp.auth_failures > 0);
+        assert!(!sw(&s, 2).vlans.contains_key(&25));
+        let status = cmd(&mut s, "SW2", "show vtp status");
+        assert!(status.contains("Sund HMAC") && !status.contains("reef"));
+        config(&mut s, "SW2", &["vtp password coral"]);
+        run(&mut s, 35);
+        assert_eq!(sw(&s, 2).vlans[&25], "Blue");
+        let mut server = sw(&s, 1).vtp.clone();
+        server.revision += 1;
+        let db = (1..=200).map(|i| (i, format!("Test{i}"))).collect();
+        let src = MacAddr([2, 1, 2, 3, 4, 5]);
+        let mut frames = server.frames(src, &db);
+        assert!(frames.len() > 3);
+        let send = |s: &mut Studio, frames: &[Frame]| {
+            for f in frames {
+                s.net.transmit_as(NodeId(1), 1, f.clone());
+            }
+            run(s, 1);
+        };
+        let last = frames.len() - 1;
+        frames[last].payload[60] = b'X';
+        let rejected = sw(&s, 2).vtp.auth_failures;
+        send(&mut s, &frames);
+        assert_eq!(sw(&s, 2).vtp.auth_failures, rejected + 1);
+        assert_eq!(sw(&s, 2).vlans[&25], "Blue");
+        frames[last].payload[60] = b'T';
+        send(&mut s, &frames);
+        assert_eq!(sw(&s, 2).vlans[&200], "Test200");
+        config(&mut s, "SW2", &["no vtp password"]);
+        server.revision += 1;
+        send(&mut s, &server.frames(src, &db));
+        assert!(sw(&s, 2).vtp.revision < server.revision);
+    }
+}
+
+#[test]
+fn grade_vtp_fault_after_password_repair() {
+    let mut s = Studio::open(
+        "vtp-auth.sund",
+        include_bytes!("../../../labs/vtp-auth.sund"),
+    )
+    .unwrap()
+    .0;
+    run(&mut s, 65);
+    assert!(sw(&s, 1).vtp.auth_failures > 0);
+    assert!(s.grade().unwrap().contains("Score 0/10"));
+    cmd(&mut s, "SW2", "enable");
+    config(&mut s, "SW2", &["vtp password coral"]);
+    run(&mut s, 35);
+    assert!(s.grade().unwrap().contains("Score 6/10"));
+    config(&mut s, "SW2", &["int fa0/3", "switchport access vlan 25"]);
+    for b in [s.doc.to_sbf().unwrap(), s.doc.to_json().into_bytes()] {
+        let report = Studio::open("vtp-auth.sund", &b)
+            .unwrap()
+            .0
+            .grade()
+            .unwrap();
+        assert!(report.contains("Score 10/10"), "{report}");
+    }
+}

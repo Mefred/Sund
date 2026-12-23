@@ -30,7 +30,7 @@ differences are validated by controlled observation where possible (see
 | RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. Mixed common-tree boundaries tested on native VLAN 1 |
 | STP protection | 🔶 | Interface PortFast, BPDU Guard with manual and timed recovery, BPDU Filter, Root Guard and Loop Guard. Point-to-point simulation. See [checklist](layer2-checklist.md) |
 | MSTP | 🔶 | Region name, revision, VLAN mapping, internal elections and common boundaries. Tests cover three single-switch regions and two redundant three-switch regions with internal and boundary failures. External peering remains unverified |
-| DTP and VTP | 🔶 | Dynamic auto/desirable, nonegotiate and domain revision updates for Ethernet VLANs 1–1005. Unauthenticated VTPv2 subset with no digest validation. No hardware interoperability claim |
+| DTP and VTP | 🔶 | Dynamic auto/desirable, nonegotiate and domain revision updates for Ethernet VLANs 1–1005. Optional Sund HMAC profile. TShark decodes VTPv2 summary and subsets. Cisco password compatibility remains unsupported |
 | Voice and provider VLANs | 🔶 | Tagged voice on access ports and explicit QinQ provider trunks. No automatic phone provisioning |
 | EtherChannel | 🔶 | Layer 2 and dual-stack routed Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, source/destination MAC and IP hashing, aggregate STP cost and member failover. No hardware PAgP interoperability claim |
 | ARP | 🔶 | RFC 826 learning and retries, PC conflict probes and gratuitous announcements. No continuous defense policy |

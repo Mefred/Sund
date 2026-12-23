@@ -295,3 +295,88 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires TShark"]
+fn tshark_decodes_switch_control_frames() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let src = MacAddr([2, 0, 0, 0, 0, 1]);
+    let bridge = 0x8000020000000001;
+    let mut tree = Tree::default();
+    let mut region = Region {
+        name: "Ocean".into(),
+        revision: 7,
+        ..Default::default()
+    };
+    region.map.insert(25, 3);
+    tree.configure_region(region).unwrap();
+    tree.regional = bridge;
+    let mut instance = Tree {
+        root: Some(bridge | (3 << 48)),
+        ..Default::default()
+    };
+    instance.ports.insert(0, Segment::default());
+    tree.instances.insert(3, instance);
+    let mut bpdu = Vector {
+        root: bridge,
+        cost: 0,
+        regional: bridge,
+        internal: 0,
+        bridge,
+        port: 0x8001,
+    }
+    .frame(src, 0);
+    bpdu.payload[5..7].copy_from_slice(&[2, 2]);
+    bpdu.payload.push(0);
+    let mut frames = vec![tree.extend_mst(bpdu, 0)];
+    frames.extend(sund_packet::vlan::advertisements(
+        src,
+        "Ocean",
+        9,
+        &BTreeMap::from([(1, "default".into()), (25, "Blue".into())]),
+    ));
+    let mut pcap = Vec::new();
+    for n in [0xa1b2c3d4u32, 0x00040002, 0, 0, 65535, 1] {
+        pcap.extend(n.to_le_bytes());
+    }
+    for f in frames {
+        let bytes = f.encode();
+        let len = bytes.len() as u32;
+        for n in [0, 0, len, len] {
+            pcap.extend(n.to_le_bytes());
+        }
+        pcap.extend(bytes);
+    }
+    let mut cmd = Command::new("tshark");
+    cmd.args(["-n", "-r", "-", "-T", "fields"]);
+    for field in [
+        "stp.version",
+        "mstp.config_name",
+        "mstp.config_revision_level",
+        "mstp.msti.msti_id",
+        "vtp.version",
+        "vtp.code",
+        "vtp.conf_rev_num",
+        "vtp.vlan_info.isl_vlan_id",
+        "_ws.malformed",
+    ] {
+        cmd.args(["-e", field]);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&pcap).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let fields = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        fields,
+        "3\tOcean\t7\t3\t\t\t\t\t\n\t\t\t\t0x02\t0x01\t9\t\t\n\t\t\t\t0x02\t0x02\t9\t0x0001,0x0019\t\n"
+    );
+}

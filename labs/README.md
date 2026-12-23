@@ -486,3 +486,14 @@ on Fa0/1 and grade again. The PC can still ping, but the missing protection
 costs four points. Re-enable it and remove DHCP trust from the uplink to
 see why a fresh lease fails. The grader runs probes on a separate simulation
 snapshot, so its packets do not fill the live tables.
+
+### VTP password fault
+
+Open [vtp-auth.sund](vtp-auth.sund). Run the simulation for 65 seconds,
+then compare `show interfaces trunk` and `show vtp status` on SW2.
+The link negotiates while authentication failures accumulate. Compare the
+lab passwords in both running configurations. On SW2 in global configuration
+mode enter `vtp password coral`. After 35 seconds the client should have
+learned Blue, earning six points. Assign Fa0/3 to access VLAN 25 and check
+PC0 can ping 192.0.2.2 for the remaining four points. The checks grade live
+learning and connectivity. They do not enforce a specific password.

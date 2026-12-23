@@ -4407,6 +4407,7 @@ version = "0.1.0"
 dependencies = [
  "hmac",
  "md-5",
+ "sha2",
  "sund-core",
  "sund-packet",
  "sund-protocols",

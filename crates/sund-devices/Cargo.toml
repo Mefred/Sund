@@ -12,4 +12,5 @@ sund-packet = { workspace = true }
 sund-sim = { workspace = true }
 sund-protocols = { workspace = true }
 hmac = "0.13"
+sha2 = "0.11"
 md-5 = "0.11"

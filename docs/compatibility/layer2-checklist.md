@@ -36,7 +36,9 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] VTP Ethernet VLAN domain, revision, subset synchronization and deletion
 - [x] VTP transparent relay failure and recovery
 - [x] VTP multipart ordering, expiry and replay rejection
-- [ ] VTP authentication and independent wire validation
+- [x] Sund peer authentication across ordered multipart VTP updates
+- [x] Independent TShark decoding of MST records and VTP summary and subset fields
+- [ ] Cisco VTP password format and live external peering
 - [x] Voice VLAN classification
 - [x] QinQ encapsulation and stacked tag codec
 - [x] Verify customer tag after provider egress

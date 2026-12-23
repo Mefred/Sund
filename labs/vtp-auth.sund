@@ -1,0 +1,128 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "VTP authentication fault",
+  "positions": {
+    "SW1": [
+      190,
+      350
+    ],
+    "SW2": [
+      610,
+      350
+    ],
+    "PC0": [
+      20,
+      350
+    ],
+    "PC1": [
+      780,
+      350
+    ]
+  },
+  "nodes": [
+    {
+      "name": "SW1",
+      "kind": "switch",
+      "config": [
+        "spanning-tree mode rstp",
+        "vtp domain Ocean",
+        "vtp password coral",
+        "vtp mode server",
+        "vlan 25",
+        " name Blue",
+        "exit",
+        "interface Fa0/2",
+        " switchport mode dynamic auto",
+        "exit",
+        "interface Fa0/3",
+        " switchport access vlan 25",
+        "exit"
+      ]
+    },
+    {
+      "name": "SW2",
+      "kind": "switch",
+      "config": [
+        "spanning-tree mode rstp",
+        "vtp domain Ocean",
+        "vtp password reef",
+        "vtp mode client",
+        "interface Fa0/1",
+        " switchport mode dynamic desirable",
+        "exit"
+      ]
+    },
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.1 255.255.255.0"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.2 255.255.255.0"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "SW1",
+        "port": "Fa0/2"
+      },
+      "b": {
+        "node": "SW2",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW1",
+        "port": "Fa0/3"
+      }
+    },
+    {
+      "a": {
+        "node": "PC1",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "SW2",
+        "port": "Fa0/3"
+      }
+    }
+  ],
+  "activity": {
+    "instructions": "The uplink negotiates but SW2 never learns VLAN 25. Compare show vtp status and the running configurations. Correct the lab password on SW2, wait for the next advertisement, then assign SW2 Fa0/3 to VLAN 25 and verify PC0 can reach PC1.",
+    "objectives": [
+      {
+        "title": "Receive VLAN 25",
+        "points": 6,
+        "check": {
+          "type": "vtp-learned",
+          "device": "SW2",
+          "domain": "Ocean",
+          "vlan": 25
+        }
+      },
+      {
+        "title": "Preserve end-to-end reachability",
+        "points": 4,
+        "check": {
+          "type": "connectivity",
+          "from": "PC0",
+          "to": "192.0.2.2",
+          "min_success_pct": 100
+        }
+      }
+    ]
+  }
+}

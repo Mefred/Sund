@@ -22,6 +22,7 @@ const PORTS: u16 = 562;
 const SET_BALANCE: u16 = 563;
 const RESET_BALANCE: u16 = 564;
 pub const SHOW_BALANCE: u16 = 565;
+pub const PASSWORD: u16 = 566;
 use sund_devices::lacp::Balance;
 
 pub fn register(g: &mut Node, f: &mut Node, user: &mut Node) {
@@ -80,6 +81,16 @@ pub fn register(g: &mut Node, f: &mut Node, user: &mut Node) {
         "Reject stacked tags",
         NO_QINQ,
     );
+    g.add(
+        &[L("vtp"), L("password"), P(Word)],
+        "Authenticate Sund VTP updates (lab password)",
+        PASSWORD,
+    );
+    g.add(
+        &[L("no"), L("vtp"), L("password")],
+        "Disable Sund VTP authentication",
+        PASSWORD,
+    );
     g.add(&[L("vtp"), L("domain"), P(Word)], "VTP domain", DOMAIN);
     for role in ["server", "client", "transparent", "off"] {
         g.add(
@@ -132,6 +143,13 @@ pub fn execute(
                 k.channels.balance.name()
             )]);
         }
+        PASSWORD => {
+            let key = if args[0].as_str() == "no" { "" } else { last };
+            if key.len() > 64 || key.chars().any(char::is_control) {
+                return Err("Expected at most 64 bytes".into());
+            }
+            v.password(key);
+        }
         DOMAIN => {
             if last.len() > 32 || last.chars().any(char::is_control) {
                 return Err("Expected domain up to 32 bytes".into());
@@ -173,13 +191,15 @@ pub fn execute(
         }
         STATUS => {
             return Ok(vec![format!(
-                "VTP {} domain [{}] revision {} VLANs {} accepted {} rejected {}",
+                "VTP {} domain [{}] revision {} VLANs {} accepted {} rejected {} authentication {} failures {}",
                 v.role.name(),
                 v.domain,
                 v.revision,
                 k.vlans.len(),
                 v.accepted,
-                v.rejected
+                v.rejected,
+                if v.protected() { "Sund HMAC" } else { "off" },
+                v.auth_failures
             )]);
         }
         PORTS => {

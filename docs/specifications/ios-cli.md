@@ -391,3 +391,10 @@ reporter MACs, INCLUDE or EXCLUDE sources and remaining lifetimes. Reports
 refresh a 260-second reporter timer. Empty INCLUDE expires after two seconds.
 Unknown groups flood. Each switch tracks up to 8192 memberships and falls
 back to any-source reception above 1024 sources per reporter and group.
+
+### VTP laboratory authentication
+
+Use `vtp password WORD` on both Sund peers, `show vtp status` for
+authentication failures and `no vtp password` to disable the profile.
+Use disposable lab passwords only. Running configuration, history and
+saved topologies can contain the password in plain text.

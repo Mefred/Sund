@@ -56,8 +56,24 @@ impl Role {
         }
     }
 }
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
+type Auth = Hmac<Sha256>;
+// Sund lab profile. Exclude LLC, the tag and any trailing Ethernet padding.
+fn begin(key: &str, summary: &Frame) -> Auth {
+    let mut mac = Auth::new_from_slice(key.as_bytes()).unwrap();
+    mac.update(&summary.payload[8..64]);
+    mac
+}
+fn append(mac: &mut Auth, subset: &Frame) {
+    if let sund_packet::EtherType::Other(n) = subset.ethertype {
+        mac.update(&subset.payload[8..n as usize]);
+    }
+}
 #[derive(Clone, Debug)]
 struct Update {
+    auth: Option<Box<Auth>>,
+    tag: [u8; 16],
     source: MacAddr,
     revision: u32,
     parts: u8,
@@ -72,14 +88,41 @@ pub struct Database {
     pub revision: u32,
     pub accepted: u64,
     pub rejected: u64,
+    password: String,
+    pub auth_failures: u64,
     updates: BTreeMap<u16, Update>,
     next: Duration,
 }
 impl Database {
+    pub fn protected(&self) -> bool {
+        !self.password.is_empty()
+    }
+    pub fn password(&mut self, key: &str) {
+        if key != self.password {
+            self.password = key.into();
+            self.updates.clear();
+            self.next = Duration::ZERO;
+        }
+    }
+    pub fn frames(&self, src: MacAddr, vlans: &BTreeMap<u16, String>) -> Vec<Frame> {
+        let mut frames = advertisements(src, &self.domain, self.revision, vlans);
+        if self.protected()
+            && let Some((summary, parts)) = frames.split_first_mut()
+        {
+            let mut mac = begin(&self.password, summary);
+            for part in parts {
+                append(&mut mac, part);
+            }
+            summary.payload[64..80].copy_from_slice(&mac.finalize().into_bytes()[..16]);
+        }
+        frames
+    }
+
     pub fn reset(&mut self) {
         self.revision = 0;
         self.accepted = 0;
         self.rejected = 0;
+        self.auth_failures = 0;
         self.updates.clear();
         self.next = Duration::ZERO;
     }
@@ -92,6 +135,9 @@ impl Database {
     pub fn config(&self, lines: &mut Vec<String>) {
         if !self.domain.is_empty() {
             lines.push(format!("vtp domain {}", self.domain));
+        }
+        if self.protected() {
+            lines.push(format!("vtp password {}", self.password));
         }
         if self.role != Role::Off {
             lines.push(format!("vtp mode {}", self.role.name()));
@@ -150,7 +196,7 @@ impl SwitchKernel {
                 continue;
             }
             let src = self.ports[i as usize].mac;
-            for f in advertisements(src, &self.vtp.domain, self.vtp.revision, &self.vlans) {
+            for f in self.vtp.frames(src, &self.vlans) {
                 c.transmit(i, f);
                 sent = true;
             }
@@ -227,6 +273,8 @@ impl SwitchKernel {
                 v.updates.insert(
                     i,
                     Update {
+                        auth: v.protected().then(|| Box::new(begin(&v.password, f))),
+                        tag: f.payload[64..80].try_into().unwrap(),
                         source: f.src,
                         revision: rev,
                         parts,
@@ -250,6 +298,9 @@ impl SwitchKernel {
                     v.rejected += 1;
                     return;
                 }
+                if let Some(auth) = &mut u.auth {
+                    append(auth, f);
+                }
                 for (id, name) in entries {
                     if u.vlans.insert(id, name.into()).is_some() {
                         v.rejected += 1;
@@ -259,6 +310,20 @@ impl SwitchKernel {
                 if index != u.parts {
                     u.next += 1;
                     v.updates.insert(i, u);
+                    return;
+                }
+                let verified = match u.auth {
+                    Some(mac) => mac.verify_truncated_left(&u.tag).is_ok(),
+                    None => u.tag == [0; 16],
+                };
+                if !verified {
+                    v.rejected += 1;
+                    v.auth_failures += 1;
+                    c.log(
+                        LogKind::Info,
+                        Some(i),
+                        format!("VTP authentication failed for revision {rev}"),
+                    );
                     return;
                 }
                 if !u.vlans.contains_key(&1) {
