@@ -15,6 +15,7 @@
 pub mod acl;
 mod datagram;
 pub mod diagnostics;
+pub mod inspection;
 pub mod ip_stack;
 pub mod ipv6;
 pub mod lacp;

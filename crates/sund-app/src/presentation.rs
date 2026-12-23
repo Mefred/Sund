@@ -43,6 +43,9 @@ impl Studio {
                 },
             ));
         }
+        if physical.storm.as_ref().is_some_and(|s| s.disabled) {
+            return Some("Storm control · err-disabled".into());
+        }
         if physical.bpdu_disabled.is_some() {
             return Some("STP err-disabled · BPDU Guard".into());
         }

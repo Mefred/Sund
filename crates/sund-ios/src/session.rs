@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -1071,6 +1071,20 @@ impl CliSession {
                     host.write_line(&row);
                 }
             }
+            crate::inspection::OPTION..=crate::inspection::SHOW => {
+                if let Some(result) = with_switch(host, |s| {
+                    crate::inspection::execute(&mut s.kernel, self.mode, handler, args)
+                }) {
+                    match result {
+                        Ok(rows) => {
+                            for line in rows {
+                                host.write_line(&line)
+                            }
+                        }
+                        Err(e) => host.write_line(&format!("% {e}")),
+                    }
+                }
+            }
             SHOW_SNOOP => {
                 let now = host.network().now().as_duration();
                 let rows = with_switch(host, |s| {
@@ -1086,6 +1100,23 @@ impl CliSession {
                         policy.vlans,
                         policy.drops
                     )];
+                    rows.push(format!(
+                        "Option 82 {}",
+                        if policy.guard.option82 {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        }
+                    ));
+                    for (i, rate) in &policy.guard.rate {
+                        rows.push(format!(
+                            "{} limit {rate} pps",
+                            s.kernel.ports[*i as usize].name
+                        ));
+                    }
+                    for (k, n) in &policy.guard.counters {
+                        rows.push(format!("{k}: {n}"));
+                    }
                     for &i in &policy.trusted {
                         rows.push(format!("Trusted {}", s.kernel.ports[i as usize].name));
                     }
@@ -1126,7 +1157,7 @@ impl CliSession {
                             p.vlans.insert(v);
                         } else {
                             p.vlans.remove(&v);
-                            p.clear();
+                            p.remove_vlan(v);
                         }
                     } else if let Mode::IfConfig(i) = self.mode {
                         if on {
@@ -2645,8 +2676,12 @@ impl CliSession {
                 let changed = with_switch(host, |s| {
                     if let Some(p) = s.kernel.ports.get_mut(port as usize) {
                         if !up {
+                            s.kernel.snooping.forget(port);
                             p.reset_dtp();
                             p.bpdu_disabled = None;
+                            if let Some(storm) = &mut p.storm {
+                                storm.reset();
+                            }
                             if let Some(sec) = &mut p.security {
                                 sec.disabled = false;
                                 sec.reset_dynamic();

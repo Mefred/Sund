@@ -66,6 +66,7 @@ impl Switch {
                 qinq: false,
                 policy: Default::default(),
                 bpdu_disabled: None,
+                storm: None,
                 security: None,
                 path_cost: None,
                 counters: Default::default(),
@@ -153,6 +154,12 @@ impl Switch {
             }
         }
         let policy = &self.kernel.snooping;
+        if policy.guard.option82 {
+            lines.push("ip dhcp snooping information option".into());
+        }
+        for v in &policy.guard.dai {
+            lines.push(format!("ip arp inspection vlan {v}"));
+        }
         if policy.enabled {
             lines.push("ip dhcp snooping".into());
         }
@@ -160,6 +167,12 @@ impl Switch {
             lines.push(format!("ip dhcp snooping vlan {v}"));
         }
         for p in &self.kernel.ports {
+            let guards = policy.guard.port_config(p.index);
+            if !guards.is_empty() {
+                lines.push(format!("interface {}", p.name));
+                lines.extend(guards);
+                lines.push("exit".into());
+            }
             if policy.trusted.contains(&p.index) {
                 lines.extend([
                     format!("interface {}", p.name),
@@ -249,6 +262,19 @@ impl Switch {
 }
 
 impl Device for Switch {
+    fn cable_changed(&mut self, i: u16, connected: bool) {
+        if connected {
+            return;
+        }
+        self.kernel.snooping.forget(i);
+        if let Some(sec) = &mut self.kernel.ports[i as usize].security {
+            sec.reset_dynamic();
+        }
+        self.kernel
+            .mac_table
+            .retain(|_, e| e.port != i || e.entry_type == "STATIC");
+        self.kernel.sync_secure(i, Default::default());
+    }
     fn is_bridge(&self) -> bool {
         true
     }

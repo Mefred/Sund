@@ -1742,6 +1742,13 @@ impl IpStack {
         };
 
         reply.giaddr = msg.giaddr;
+        if let Some(info) = msg
+            .options
+            .iter()
+            .find(|o| matches!(o, DhcpOption::Unknown { code: 82, .. }))
+        {
+            reply.options.push(info.clone());
+        }
         let bytes = reply.encode();
         let result = if msg.giaddr.is_unspecified() {
             self.send_broadcast_udp(ctx, port, DHCP_SERVER_PORT, DHCP_CLIENT_PORT, bytes)

@@ -21,7 +21,9 @@ pub fn convert(k: &mut SwitchKernel, i: u16, route: bool) -> Result<(), String> 
         return Err("Remove static MAC entries first".into());
     }
     if route {
-        if p.security.is_some()
+        if !k.snooping.guard.port_config(i).is_empty()
+            || p.storm.is_some()
+            || p.security.is_some()
             || p.policy != Default::default()
             || p.dtp.dynamic.is_some()
             || p.tunnel
@@ -267,6 +269,7 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
             }
         }
         if p.mode != next {
+            k.snooping.forget(i);
             p.mode = next.clone();
             if let Some(sec) = &mut p.security {
                 sec.reset_dynamic();

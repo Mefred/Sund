@@ -126,3 +126,110 @@ fn static_entry_blocks_moves_and_does_not_flood_when_down() {
     send(&mut s, 0, 1, ALL);
     assert_eq!(sw(&s).mac_table[&(1, mac(1))].port, 0);
 }
+
+#[test]
+fn storm_windows_are_per_class_and_shutdown_is_recoverable() {
+    let mut s = lab();
+    config(
+        &mut s,
+        &[
+            "int fa0/1",
+            "storm-control broadcast level pps 1",
+            "storm-control multicast level pps 1",
+            "storm-control unicast level pps 1",
+        ],
+    );
+    let mut s = Studio::open("storm.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    command(&mut s, "enable");
+    let burst = |s: &mut Studio, dst| {
+        for n in 1..=3 {
+            s.net.transmit_as(
+                NodeId(3),
+                0,
+                Frame::new(dst, mac(n), EtherType::Other(0x9000), vec![0; 64]),
+            );
+        }
+    };
+    for dst in [ALL, MacAddr([1, 0, 94, 1, 2, 3]), mac(90)] {
+        burst(&mut s, dst);
+    }
+    run(&mut s, 2);
+    let storm = sw(&s).ports[0].storm.as_ref().unwrap();
+    assert_eq!(storm.dropped, [2, 2, 2]);
+    assert!(!storm.disabled);
+    assert!(!sw(&s).mac_table.contains_key(&(1, mac(3))));
+    send(&mut s, 0, 3, ALL);
+    assert!(sw(&s).mac_table.contains_key(&(1, mac(3))));
+    config(&mut s, &["int fa0/1", "storm-control action shutdown"]);
+    burst(&mut s, ALL);
+    run(&mut s, 2);
+    assert!(!sw(&s).ports[0].is_forwarding());
+    assert!(
+        command(&mut s, "show interfaces status err-disabled")
+            .contains("err-disabled storm-control")
+    );
+    config(
+        &mut s,
+        &[
+            "int fa0/1",
+            "shutdown",
+            "no storm-control action shutdown",
+            "no shutdown",
+        ],
+    );
+    assert!(sw(&s).ports[0].is_forwarding());
+}
+#[test]
+fn dhcp_rate_and_untrusted_option_are_checked_before_learning() {
+    use sund_packet::{
+        dhcp::{DhcpMessage, DhcpOption},
+        ipv4::{Ipv4Packet, Ipv4Protocol},
+        udp::UdpDatagram,
+    };
+    let mut s = lab();
+    config(
+        &mut s,
+        &[
+            "ip dhcp snooping",
+            "ip dhcp snooping vlan 1",
+            "ip dhcp snooping information option",
+            "int fa0/1",
+            "ip dhcp snooping limit rate 2",
+        ],
+    );
+    let offer = |s: &mut Studio, n, spoof| {
+        let mut msg = DhcpMessage::discover(1, mac(n).0, None);
+        if spoof {
+            msg.options.push(DhcpOption::Unknown {
+                code: 82,
+                data: vec![1, 1, 7],
+            });
+        }
+        let udp = UdpDatagram::new(68, 67, msg.encode());
+        let pkt = Ipv4Packet::new(
+            std::net::Ipv4Addr::UNSPECIFIED,
+            std::net::Ipv4Addr::BROADCAST,
+            Ipv4Protocol::Udp,
+            udp.encode(),
+        );
+        s.net.transmit_as(
+            NodeId(3),
+            0,
+            Frame::new(ALL, mac(n), EtherType::Ipv4, pkt.encode()),
+        );
+    };
+    offer(&mut s, 1, true);
+    offer(&mut s, 2, false);
+    offer(&mut s, 3, false);
+    run(&mut s, 3);
+    let k = sw(&s);
+    assert_eq!(k.snooping.guard.counters["DHCP rate limit"], 1);
+    assert_eq!(k.snooping.guard.counters["untrusted Option 82"], 1);
+    assert!(!k.mac_table.contains_key(&(1, mac(1))));
+    assert!(!k.mac_table.contains_key(&(1, mac(3))));
+    offer(&mut s, 3, false);
+    run(&mut s, 1);
+    assert!(sw(&s).mac_table.contains_key(&(1, mac(3))));
+}

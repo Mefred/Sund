@@ -15,6 +15,7 @@ mod bridge;
 mod channel;
 pub mod commands;
 mod diagnostics;
+mod inspection;
 mod ipv6;
 mod mst;
 mod nat;

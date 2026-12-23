@@ -13,14 +13,19 @@ use sund_packet::{
 
 #[derive(Clone, Debug, Default)]
 pub struct Snooping {
+    pub guard: crate::inspection::Inspection,
     pub enabled: bool,
     pub vlans: BTreeSet<u16>,
     pub trusted: BTreeSet<u16>,
     pub drops: u64,
-    pending: BTreeMap<(u16, [u8; 6]), (u32, u16, Duration)>,
+    pub(crate) pending: BTreeMap<(u16, [u8; 6]), (u32, u16, Duration)>,
     pub bindings: BTreeMap<(u16, [u8; 6]), (Ipv4Addr, u16, Duration)>,
 }
 impl Snooping {
+    pub fn remove_vlan(&mut self, v: u16) {
+        self.bindings.retain(|(id, _), _| *id != v);
+        self.pending.retain(|(id, _), _| *id != v);
+    }
     pub fn clear(&mut self) {
         self.pending.clear();
         self.bindings.clear();
@@ -31,7 +36,7 @@ impl Snooping {
     }
     pub fn inspect(
         &mut self,
-        frame: &Frame,
+        frame: &mut Frame,
         port: u16,
         vlan: u16,
         now: Duration,
@@ -44,11 +49,11 @@ impl Snooping {
             return Ok(());
         }
         let trusted = self.trusted.contains(&port);
-        let ip = Ipv4Packet::decode(&frame.payload).map_err(|_| "invalid IP header")?;
+        let mut ip = Ipv4Packet::decode(&frame.payload).map_err(|_| "invalid IP header")?;
         if ip.protocol != Ipv4Protocol::Udp || ip.fragment_offset != 0 {
             return Ok(());
         }
-        let udp = UdpDatagram::decode(&ip.payload).map_err(|_| "invalid UDP")?;
+        let mut udp = UdpDatagram::decode(&ip.payload).map_err(|_| "invalid UDP")?;
         if !matches!(udp.dst_port, 67 | 68) {
             return Ok(());
         }
@@ -58,11 +63,18 @@ impl Snooping {
         if !trusted && (udp.src_port == 67 || udp.dst_port == 68) {
             return Err("server traffic on untrusted port");
         }
-        let msg = DhcpMessage::decode(&udp.payload).map_err(|_| "invalid DHCP")?;
+        self.guard.rate_limit(port, now)?;
+        let mut msg = DhcpMessage::decode(&udp.payload).map_err(|_| "invalid DHCP")?;
         if msg.htype != 1 || msg.hlen != 6 {
             return Err("invalid Ethernet client address");
         }
         let key = (vlan, msg.client_mac());
+        use sund_packet::dhcp::DhcpOption;
+        let is_info = |o: &DhcpOption| matches!(o, DhcpOption::Unknown { code: 82, .. });
+        let has_info = msg.options.iter().any(is_info);
+        if has_info && !trusted {
+            return Err("untrusted Option 82");
+        }
         self.expire(now);
         if !trusted {
             if msg.op != Op::BootRequest
@@ -117,6 +129,28 @@ impl Snooping {
                 _ => {}
             }
         }
+        if self.guard.option82 && (!trusted || has_info && udp.dst_port == 68) {
+            msg.options
+                .retain(|o| !matches!(o, DhcpOption::End | DhcpOption::Pad) && !is_info(o));
+            if !trusted {
+                let mut data = vec![1, 4];
+                data.extend(vlan.to_be_bytes());
+                data.extend(port.to_be_bytes());
+                msg.options.push(DhcpOption::Unknown { code: 82, data });
+            }
+            udp.payload = msg.encode();
+            ip.payload = udp.with_checksum(ip.src.into(), ip.dst.into()).encode();
+            frame.payload = ip.encode();
+            *self
+                .guard
+                .counters
+                .entry(if trusted {
+                    "Option 82 stripped"
+                } else {
+                    "Option 82 inserted"
+                })
+                .or_default() += 1;
+        }
         Ok(())
     }
 }
@@ -156,17 +190,17 @@ mod tests {
             )
         };
         let now = Duration::ZERO;
-        assert!(policy.inspect(&req([3; 6]), 1, 10, now).is_err());
-        policy.inspect(&req(client), 1, 10, now).unwrap();
-        policy.inspect(&ack(98), 2, 10, now).unwrap();
+        assert!(policy.inspect(&mut req([3; 6]), 1, 10, now).is_err());
+        policy.inspect(&mut req(client), 1, 10, now).unwrap();
+        policy.inspect(&mut ack(98), 2, 10, now).unwrap();
         assert!(policy.bindings.is_empty());
-        policy.inspect(&ack(99), 2, 10, now).unwrap();
+        policy.inspect(&mut ack(99), 2, 10, now).unwrap();
         assert_eq!(policy.bindings[&(10, client)].0, addr);
         policy.expire(Duration::from_secs(30));
         assert!(policy.bindings.is_empty());
-        policy.inspect(&req(client), 1, 10, now).unwrap();
+        policy.inspect(&mut req(client), 1, 10, now).unwrap();
         policy
-            .inspect(&ack(99), 2, 10, Duration::from_secs(31))
+            .inspect(&mut ack(99), 2, 10, Duration::from_secs(31))
             .unwrap();
         assert!(policy.bindings.is_empty());
     }

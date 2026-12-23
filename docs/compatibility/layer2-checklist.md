@@ -51,12 +51,13 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] Static and sticky secure MAC persistence
 - [x] Protect, restrict and shutdown violations
 - [x] Absolute and inactivity aging of dynamic secure addresses
-- [ ] DHCP snooping Option 82 and rate limits
-- [ ] Binding expiry, release and interface lifecycle
-- [ ] Dynamic ARP Inspection
-- [ ] IP Source Guard
-- [ ] IPv6 RA Guard
-- [ ] Storm control thresholds and actions
+- [x] DHCP snooping Option 82 and rate limits
+- [x] Binding expiry and cable removal
+- [ ] Release and renewal across all interface transitions
+- [x] Dynamic ARP Inspection
+- [x] IP Source Guard
+- [x] IPv6 RA Guard
+- [x] Storm control PPS thresholds, filter, shutdown and recovery
 
 ## Ethernet and discovery
 

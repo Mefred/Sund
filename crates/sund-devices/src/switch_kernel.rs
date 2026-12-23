@@ -117,6 +117,7 @@ pub struct SwitchPort {
     pub qinq: bool,
     pub policy: crate::stp::Policy,
     pub bpdu_disabled: Option<Duration>,
+    pub storm: Option<Box<crate::inspection::Storm>>,
     pub security: Option<PortSecurity>,
     pub path_cost: Option<u32>,
     /// Traffic counters.
@@ -128,6 +129,7 @@ impl SwitchPort {
     pub fn is_forwarding(&self) -> bool {
         self.admin_up
             && self.bpdu_disabled.is_none()
+            && !self.storm.as_ref().is_some_and(|s| s.disabled)
             && !self.security.as_ref().is_some_and(|s| s.disabled)
     }
 
@@ -196,6 +198,9 @@ impl SwitchPort {
             lines.push(format!(" switchport voice vlan {v}"));
         }
         self.policy.config(&mut lines);
+        if let Some(s) = &self.storm {
+            s.config(&mut lines);
+        }
         if let Some(cost) = self.path_cost {
             lines.push(format!(" spanning-tree cost {cost}"));
         }
@@ -425,6 +430,46 @@ impl SwitchKernel {
             ctx.log(LogKind::FrameDrop, Some(port), "invalid source MAC");
             return;
         }
+        if let Some(storm) = &mut ingress.storm {
+            let known = self
+                .mac_table
+                .get(&(ingress_vlan, frame.dst))
+                .is_some_and(|e| {
+                    e.entry_type != "DYNAMIC"
+                        || now.as_duration().saturating_sub(e.last_seen) < self.aging_time
+                });
+            if !storm.admit(&frame, known, now.as_duration()) {
+                if storm.disabled {
+                    self.mac_table
+                        .retain(|_, e| e.port != port || e.entry_type != "DYNAMIC");
+                    self.snooping.forget(port);
+                    self.tree.invalidate(port);
+                    self.channels.invalidate(port);
+                }
+                ctx.log(
+                    LogKind::FrameDrop,
+                    Some(port),
+                    if storm.disabled {
+                        "storm-control err-disabled"
+                    } else {
+                        "storm-control rate exceeded"
+                    },
+                );
+                return;
+            }
+        }
+        if let Err(reason) =
+            self.snooping
+                .validate_source(&frame, port, ingress_vlan, now.as_duration())
+        {
+            *self.snooping.guard.counters.entry(reason).or_default() += 1;
+            ctx.log(
+                LogKind::FrameDrop,
+                Some(port),
+                format!("VLAN {ingress_vlan} {reason}"),
+            );
+            return;
+        }
         use crate::secure::{Action, Address, Kind};
         let conflict = self
             .mac_table
@@ -469,9 +514,10 @@ impl SwitchKernel {
         if self.tree.allows(logical, ingress_vlan, false)
             && let Err(reason) =
                 self.snooping
-                    .inspect(&frame, port, ingress_vlan, now.as_duration())
+                    .inspect(&mut frame, port, ingress_vlan, now.as_duration())
         {
             self.snooping.drops += 1;
+            *self.snooping.guard.counters.entry(reason).or_default() += 1;
             ctx.log(
                 LogKind::FrameDrop,
                 Some(port),

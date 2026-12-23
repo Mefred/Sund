@@ -195,6 +195,14 @@ pub fn execute(host: &mut dyn CliHost, h: u16, args: &[Arg]) {
             _ => {}
         }
         for p in &k.ports {
+            if h == DISABLED {
+                if p.storm.as_ref().is_some_and(|s| s.disabled) {
+                    rows.push(format!("{} err-disabled storm-control", p.name))
+                }
+                if p.security.as_ref().is_some_and(|s| s.disabled) {
+                    rows.push(format!("{} err-disabled psecure-violation", p.name))
+                }
+            }
             if let Some(at) = p.bpdu_disabled {
                 let remaining = Duration::from_secs(k.recovery_interval.into())
                     .saturating_sub(now.saturating_sub(at));
