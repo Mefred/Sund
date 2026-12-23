@@ -27,9 +27,9 @@ differences are validated by controlled observation where possible (see
 | MAC learning, aging, flooding | ✅ | per-VLAN learning, aging, flooding and static entries |
 | VLANs (access + trunk, native) | ✅ | tagged/untagged classification |
 | Common spanning tree | 🔶 | Point-to-point switch links, BPDU exchange, priority and cost, alternate blocking and timed recovery. [Exercise](../../labs/README.md) |
-| RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. Mixed common-tree boundaries tested on native VLAN 1 |
+| RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. Mixed common-tree boundaries tested on native VLAN 1 with a Linux bridge |
 | STP protection | 🔶 | Interface PortFast, BPDU Guard with manual and timed recovery, BPDU Filter, Root Guard and Loop Guard. Point-to-point simulation. See [checklist](layer2-checklist.md) |
-| MSTP | 🔶 | Region name, revision, VLAN mapping, internal elections and common boundaries. Tests cover three single-switch regions and two redundant three-switch regions with internal and boundary failures. External peering remains unverified |
+| MSTP | 🔶 | Region name, revision, VLAN mapping, internal elections and common boundaries. Tests cover three single-switch regions and two redundant three-switch regions with internal and boundary failures. Legacy boundary elections verified against Linux. Native MST peer unverified |
 | DTP and VTP | 🔶 | Dynamic auto/desirable, nonegotiate and domain revision updates for Ethernet VLANs 1–1005. Optional Sund HMAC profile. TShark decodes VTPv2 summary and subsets. Cisco password compatibility remains unsupported |
 | Voice and provider VLANs | 🔶 | Tagged voice on access ports and explicit QinQ provider trunks. No automatic phone provisioning |
 | EtherChannel | 🔶 | Layer 2 and dual-stack routed Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, source/destination MAC and IP hashing, aggregate STP cost and member failover. No hardware PAgP interoperability claim |

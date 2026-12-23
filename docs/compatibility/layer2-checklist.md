@@ -26,7 +26,8 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] MST revision boundary and return to internal forwarding
 - [x] Three single-switch MST regions, external cost changes and recovery
 - [x] Multiple regions with redundant internal paths
-- [ ] Standards wire interoperability with independent implementations
+- [x] Bidirectional 802.1D root election with a Linux bridge in all five Sund modes
+- [ ] Native rapid, MST region and tagged per-VLAN peering with independent implementations
 
 ## VLANs and aggregation
 

@@ -368,3 +368,15 @@ switch schedules probes by deadline, VLAN and multicast address. Before
 transmitting through the bridge it checks that the VLAN exists, a listener
 is still leaving and no lower-address querier has taken over. Both IPv4
 and IPv6 queries carry Router Alert and use the group's Ethernet address.
+
+### Independent bridge interoperability
+
+On Linux with unprivileged user and network namespaces, Python 3 and
+iproute2, run `cargo test -p sund-app --test linux_bridge -- --ignored`.
+The peer creates a kernel bridge and veth pair in an isolated namespace.
+No physical adapter is connected. For each of STP, RSTP, PVST+, Rapid PVST+
+and MST, the kernel offers an 802.1D BPDU. Sund replies through its regular
+switch and link path. The test checks Linux elected Sund, raises the
+Linux bridge's election preference, then verifies Sund accepts the new
+root and recovers after advertisements stop. The peer exercises classic
+common-tree fallback only.
