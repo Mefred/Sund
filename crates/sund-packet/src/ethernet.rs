@@ -200,6 +200,20 @@ impl Frame {
     /// Human-readable summary for event logs.
     pub fn summary(&self) -> String {
         if self.dst.is_multicast()
+            && let Some(records) = crate::membership::records(self)
+        {
+            return format!(
+                "{} Report {} records, first group {}",
+                if self.ethertype == EtherType::Ipv4 {
+                    "IGMPv3"
+                } else {
+                    "MLDv2"
+                },
+                records.len(),
+                records[0].group
+            );
+        }
+        if self.dst.is_multicast()
             && !self.dst.is_broadcast()
             && let Some((event, group)) = crate::membership::message(self)
         {

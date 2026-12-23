@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::physical::FRAME_MTU|crate::physical::RESET_MTU|crate::span::SOURCE..=crate::span::GROUPS|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::physical::FRAME_MTU|crate::physical::RESET_MTU|crate::span::SOURCE..=crate::span::QUERIER|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -1102,44 +1102,72 @@ impl CliSession {
             crate::discovery::RUN..=crate::discovery::SHOW => {
                 crate::discovery::execute(host, handler, args, self.mode)
             }
-            crate::span::SNOOP | crate::span::GROUPS => {
+            crate::span::SNOOP..=crate::span::QUERIER => {
                 let now = host.network().now().as_duration();
                 let v6 = args.iter().any(|a| a.as_str() == "ipv6");
-                let rows = with_switch(host, |s| {
-                    let k = &mut s.kernel;
-                    let m = &mut k.multicast;
-                    let index = usize::from(v6);
-                    if handler == crate::span::SNOOP {
-                        let on = args[0].as_str() != "no";
-                        m.enabled[index] = on;
-                        if !on {
-                            m.members.retain(|&(_, a, _), _| a.is_ipv6() != v6);
-                            m.routers.retain(|&(_, family, _), _| family != v6);
+                let node = host.node();
+                let rows = host
+                    .network()
+                    .act_on_device(node, |dev, ctx| {
+                        let Some(s) = dev.as_any_mut().downcast_mut::<sund_devices::Switch>()
+                        else {
+                            return vec![];
+                        };
+                        let k = &mut s.kernel;
+                        let m = &mut k.multicast;
+                        let index = usize::from(v6);
+                        if handler == crate::span::QUERIER {
+                            use std::net::IpAddr;
+                            let src = if args[0].as_str() == "no" {
+                                None
+                            } else {
+                                match args[5].as_str().parse::<IpAddr>(){
+Ok(IpAddr::V4(a)) if !v6&&!a.is_unspecified()&&!a.is_multicast()&&!a.is_broadcast()=>Some(a.into()),
+Ok(IpAddr::V6(a)) if v6&&a.is_unicast_link_local()=>Some(a.into()),
+_=>return vec!["% Expected unicast IPv4 or link-local IPv6 address for this family".into()]
+}
+                            };
+                            m.querier[index] = src;
+                            m.restart(ctx, index);
+                            return vec![];
                         }
-                        return vec![];
-                    }
-                    m.expire(now);
-                    let mut rows = vec![format!(
-                        "{} snooping {}",
-                        if v6 { "MLD" } else { "IGMP" },
-                        if m.enabled[index] {
-                            "enabled"
-                        } else {
-                            "disabled"
+                        if handler == crate::span::SNOOP {
+                            let on = args[0].as_str() != "no";
+                            m.enabled[index] = on;
+                            m.restart(ctx, index);
+                            if !on {
+                                m.members.retain(|&(_, a, _, _), _| a.is_ipv6() != v6);
+                                m.routers.retain(|&(_, family, _), _| family != v6);
+                            }
+                            return vec![];
                         }
-                    )];
-                    for (&(v, a, i), &end) in &m.members {
-                        if a.is_ipv6() == v6 {
-                            rows.push(format!(
-                                "VLAN {v} {a} {} {}s",
-                                k.ports[i as usize].name,
-                                (end - now).as_secs()
-                            ))
+                        m.expire(now);
+                        let mut rows = vec![format!(
+                            "{} snooping {}",
+                            if v6 { "MLD" } else { "IGMP" },
+                            if m.enabled[index] {
+                                "enabled"
+                            } else {
+                                "disabled"
+                            }
+                        )];
+                        if let Some(src) = m.querier[index] {
+                            rows.push(format!("Querier address {src}"));
                         }
-                    }
-                    rows
-                })
-                .unwrap_or_default();
+                        for (&(v, a, i, mac), filter) in &m.members {
+                            if a.is_ipv6() == v6 {
+                                rows.push(format!(
+                                    "VLAN {v} {a} {} {}s {mac} {} {:?}",
+                                    k.ports[i as usize].name,
+                                    (filter.end - now).as_secs(),
+                                    if filter.exclude { "EXCLUDE" } else { "INCLUDE" },
+                                    filter.sources
+                                ))
+                            }
+                        }
+                        rows
+                    })
+                    .unwrap_or_default();
                 for row in rows {
                     host.write_line(&row)
                 }

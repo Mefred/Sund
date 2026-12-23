@@ -244,6 +244,9 @@ impl Switch {
             }
         }
         for (i, name) in ["ip igmp", "ipv6 mld"].iter().enumerate() {
+            if let Some(src) = self.kernel.multicast.querier[i] {
+                lines.push(format!("{name} snooping querier address {src}"));
+            }
             if self.kernel.multicast.enabled[i] {
                 lines.push(format!("{name} snooping"));
             }
@@ -375,6 +378,10 @@ impl Device for Switch {
 
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
         self.span(ctx, None);
+        if timer.kind == crate::multicast::QUERY {
+            self.kernel.query_tick(ctx, timer.aux);
+            return;
+        }
         if timer.kind == crate::discovery::TICK {
             self.discovery
                 .tick(ctx, timer.aux, &self.name, &self.ports, false, |i| {

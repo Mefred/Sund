@@ -42,7 +42,7 @@ differences are validated by controlled observation where possible (see
 | Storm control | 🔶 | Broadcast, multicast and unknown unicast PPS thresholds with filter or shutdown. No percentage thresholds |
 | CDP and LLDP | 🔶 | Opt-in CDPv2 and LLDP Ethernet subsets on routers and switches. Identity, port, capabilities, hold time, expiry. No independent hardware validation |
 | SPAN | 🔶 | One local physical source and isolated destination. No remote SPAN |
-| IGMP and MLD snooping | 🔶 | Passive IGMPv1/v2 and MLDv1 learning, query ports, leave and expiry. No active querier, IGMPv3 or MLDv2 |
+| IGMP and MLD snooping | 🔶 | IGMPv1–3 and MLDv1–2 snooping, per-reporter filters, router ports and periodic general queries. No group-specific query generation or per-source expiry |
 | Port security | 🔶 | Dynamic, static and sticky access-port sources. Protect, restrict, shutdown and administrative recovery. Absolute and inactivity timers apply to dynamic entries |
 | ICMP echo/unreachable/TTL-exceeded | 🔶 | IPv4 extended ping, dual-stack echo traceroute, ICMPv6 packet-too-big, unreachable, parameter and hop-limit errors. Limited IPv6 quoting and header support |
 | IPv6 / ND | 🔶 | Multiple SLAAC prefixes with independent DAD, deprecation and expiry. Scoped static routes, SVIs, NUD, router failover and validated on-link and better-router redirects. No OSPFv3 |

@@ -308,8 +308,7 @@ for reproducible examples.
 The topology retains its configured link bandwidth. The live link calculates
 an effective serialization rate from the endpoint capabilities, forced
 settings and link ceiling. A mismatched pair has zero operational rate.
-Half-duplex links alternate queued directions at transmission completion.
-This deterministic shared-medium model omits collision detection and backoff.
+Half-duplex links contend for a shared carrier as described below.
 The lowest explicit switchport MTU applies to the link in both directions.
 An unset MTU leaves the existing protocol and queue limits in effect.
 

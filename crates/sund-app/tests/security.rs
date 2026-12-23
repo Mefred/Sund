@@ -407,6 +407,79 @@ fn multicast_listener_reports_prune_and_expire_per_family() {
         s.net.transmit_as(NodeId(3), 0, report(false));
         run(&mut s, 265);
         expect(&mut s, 1);
+        let filtered = |kind: u8, broken: bool| {
+            let mut body = vec![0, 0, 0, if broken { 2 } else { 1 }, kind, 0, 0, 1];
+            if v6 {
+                body.extend("ff3e::7".parse::<std::net::Ipv6Addr>().unwrap().octets());
+                body.extend(
+                    "2001:db8::1"
+                        .parse::<std::net::Ipv6Addr>()
+                        .unwrap()
+                        .octets(),
+                );
+                let ip = Packet::icmp(
+                    "fe80::1".parse().unwrap(),
+                    "ff02::16".parse().unwrap(),
+                    1,
+                    143,
+                    &body,
+                );
+                Frame::new(
+                    MacAddr([51, 51, 0, 0, 0, 22]),
+                    mac(1),
+                    EtherType::Ipv6,
+                    ip.encode().unwrap(),
+                )
+            } else {
+                body.extend([239, 1, 2, 3, 10, 0, 0, 2]);
+                let mut b = vec![0x22, 0, 0, 0];
+                b.extend(body);
+                let sum = internet_checksum(&b);
+                b[2..4].copy_from_slice(&sum.to_be_bytes());
+                let mut ip = Ipv4Packet::new(
+                    "10.0.0.1".parse().unwrap(),
+                    "224.0.0.22".parse().unwrap(),
+                    Ipv4Protocol::Other(2),
+                    b,
+                );
+                ip.ttl = 1;
+                Frame::new(
+                    MacAddr([1, 0, 94, 0, 0, 22]),
+                    mac(1),
+                    EtherType::Ipv4,
+                    ip.encode(),
+                )
+            }
+        };
+        for (kind, broken, allowed) in [
+            (1, false, true),
+            (2, true, true),
+            (2, false, false),
+            (5, false, true),
+            (6, false, false),
+            (3, false, true),
+            (4, false, false),
+        ] {
+            s.net.transmit_as(NodeId(3), 0, filtered(kind, broken));
+            run(&mut s, 1);
+            let received = |s: &Studio| {
+                s.net
+                    .log()
+                    .entries()
+                    .filter(|e| {
+                        e.node == Some(NodeId(3)) && matches!(e.kind, sund_sim::LogKind::FrameRx)
+                    })
+                    .count()
+            };
+            let n = received(&s);
+            s.net.transmit_as(NodeId(4), 0, data.clone());
+            run(&mut s, 1);
+            assert_eq!(
+                received(&s),
+                n + usize::from(allowed),
+                "v6={v6} kind={kind}"
+            );
+        }
     }
 }
 
@@ -514,4 +587,51 @@ fn lease_does_not_follow_a_port_into_a_bundle() {
     let leases = &sw(&s).snooping.bindings;
     assert!(!leases.contains_key(&key));
     assert!(leases.contains_key(&unrelated));
+}
+#[test]
+fn active_queries_follow_virtual_time_and_survive_reopen() {
+    let mut s = capture_lab();
+    config(
+        &mut s,
+        &[
+            "ip igmp snooping",
+            "ipv6 mld snooping",
+            "ip igmp snooping querier address 10.0.0.5",
+            "ipv6 mld snooping querier address fe80::5",
+        ],
+    );
+    for bytes in [s.doc.to_json().into_bytes(), s.doc.to_sbf().unwrap()] {
+        let mut r = Studio::open("queries.sund", &bytes).unwrap().0;
+        command(&mut r, "enable");
+        let queries = |s: &Studio, p: &str| {
+            s.net
+                .log()
+                .entries()
+                .filter(|e| {
+                    e.node == Some(NodeId(3))
+                        && matches!(e.kind, sund_sim::LogKind::FrameRx)
+                        && e.text.contains(p)
+                })
+                .count()
+        };
+        run(&mut r, 127);
+        for p in ["IGMP Query", "MLD Query"] {
+            assert_eq!(queries(&r, p), 2, "{p}");
+        }
+        let q = sund_packet::membership::query(mac(9), "10.0.0.1".parse().unwrap());
+        r.net.transmit_as(NodeId(4), 0, q);
+        run(&mut r, 130);
+        assert_eq!(queries(&r, "IGMP Query"), 3);
+        assert_eq!(queries(&r, "MLD Query"), 3);
+        config(
+            &mut r,
+            &[
+                "no ip igmp snooping querier",
+                "no ipv6 mld snooping querier",
+            ],
+        );
+        run(&mut r, 260);
+        assert_eq!(queries(&r, "IGMP Query"), 3);
+        assert_eq!(queries(&r, "MLD Query"), 3);
+    }
 }

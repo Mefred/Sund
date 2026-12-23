@@ -11,8 +11,26 @@ const REMOVE: u16 = 632;
 pub const SHOW: u16 = 633;
 pub const SNOOP: u16 = 634;
 pub const GROUPS: u16 = 635;
+pub const QUERIER: u16 = 636;
 pub fn register(g: &mut Node) {
     for (ip, p) in [("ip", "igmp"), ("ipv6", "mld")] {
+        g.add(
+            &[
+                L(ip),
+                L(p),
+                L("snooping"),
+                L("querier"),
+                L("address"),
+                P(Word),
+            ],
+            "Send general queries from this address",
+            QUERIER,
+        );
+        g.add(
+            &[L("no"), L(ip), L(p), L("snooping"), L("querier")],
+            "Stop general queries",
+            QUERIER,
+        );
         g.add(
             &[L(ip), L(p), L("snooping")],
             "Learn multicast listeners",

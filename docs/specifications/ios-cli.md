@@ -376,3 +376,18 @@ The [dual-stack exercise](../../labs/routed-bundle.sund) uses static routes.
 | Global and physical interface | `cdp run`, `lldp run`, `no cdp enable`, `no lldp transmit`, `no lldp receive` | Enable discovery globally, then optionally suppress per port. Inspect `show cdp neighbors detail` and `show lldp neighbors detail`. |
 | Global | `monitor session 1 source interface Fa0/1 both`, `monitor session 1 destination interface Fa0/3` | Local physical mirror. Use `rx`, `tx` or `both`. Inspect `show monitor session 1`. Release the isolated destination with `no monitor session 1`. |
 | Global | `ip igmp snooping`, `ipv6 mld snooping` | Passive listener learning. Inspect `show ip igmp snooping groups` and `show ipv6 mld snooping groups`. |
+
+### Multicast querier
+
+Enable `ip igmp snooping` and set `ip igmp snooping querier address 10.0.0.5`.
+For IPv6 use `ipv6 mld snooping` and `ipv6 mld snooping querier address fe80::5`.
+Remove either querier with `no ip igmp snooping querier` or
+`no ipv6 mld snooping querier`. General queries use the configured source
+across forwarding VLANs every 125 virtual seconds. A lower source suppresses
+local queries in that VLAN and family for 255 seconds.
+
+Use `show ip igmp snooping groups` or `show ipv6 mld snooping groups` for
+reporter MACs, INCLUDE or EXCLUDE sources and remaining lifetimes. Reports
+refresh a 260-second reporter timer. Empty INCLUDE expires after two seconds.
+Unknown groups flood. Each switch tracks up to 8192 memberships and falls
+back to any-source reception above 1024 sources per reporter and group.
