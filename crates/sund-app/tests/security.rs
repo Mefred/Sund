@@ -409,3 +409,81 @@ fn multicast_listener_reports_prune_and_expire_per_family() {
         expect(&mut s, 1);
     }
 }
+
+#[test]
+fn snooping_renewal_release_and_admin_reset() {
+    use sund_packet::{
+        dhcp::{DhcpMessage, DhcpOption, MessageType, Op},
+        ipv4::{Ipv4Packet, Ipv4Protocol},
+        udp::UdpDatagram,
+    };
+    let mut s = lab();
+    config(
+        &mut s,
+        &[
+            "ip dhcp snooping",
+            "ip dhcp snooping vlan 1",
+            "int fa0/2",
+            "ip dhcp snooping trust",
+        ],
+    );
+    let addr = "192.0.2.11".parse().unwrap();
+    let server = "192.0.2.1".parse().unwrap();
+    let client = mac(1).0;
+    let transmit = |s: &mut Studio, msg: DhcpMessage, from_server: bool| {
+        let (id, src, port) = if from_server {
+            (4, server, 67)
+        } else {
+            (3, msg.ciaddr, 68)
+        };
+        let udp = UdpDatagram::new(port, 135 - port, msg.encode());
+        let ip = Ipv4Packet::new(
+            src,
+            std::net::Ipv4Addr::BROADCAST,
+            Ipv4Protocol::Udp,
+            udp.encode(),
+        );
+        s.net.transmit_as(
+            NodeId(id),
+            0,
+            Frame::new(
+                ALL,
+                if from_server { mac(2) } else { mac(1) },
+                EtherType::Ipv4,
+                ip.encode(),
+            ),
+        );
+        run(s, 1);
+    };
+    let lease = |s: &mut Studio, xid, renew| {
+        let mut request = DhcpMessage::request(xid, client, addr, server);
+        if renew {
+            request.ciaddr = addr;
+        }
+        transmit(s, request, false);
+        let ack = DhcpMessage::reply(Op::BootReply, MessageType::Ack, xid, client, addr, server)
+            .with_option(DhcpOption::LeaseTime(30));
+        transmit(s, ack, true);
+    };
+    lease(&mut s, 11, false);
+    let expiry = sw(&s).snooping.bindings[&(1, client)].2;
+    run(&mut s, 15);
+    lease(&mut s, 12, true);
+    assert!(sw(&s).snooping.bindings[&(1, client)].2 > expiry);
+    run(&mut s, 16);
+    let mut release = DhcpMessage::new(Op::BootRequest, 13, client)
+        .with_option(DhcpOption::MessageType(MessageType::Release));
+    release.ciaddr = server;
+    transmit(&mut s, release.clone(), false);
+    assert!(sw(&s).snooping.bindings.contains_key(&(1, client)));
+    release.ciaddr = addr;
+    transmit(&mut s, release, false);
+    assert!(sw(&s).snooping.bindings.is_empty());
+    lease(&mut s, 14, false);
+    assert!(!sw(&s).snooping.bindings.is_empty());
+    config(&mut s, &["int fa0/1", "shutdown", "no shutdown"]);
+    assert!(sw(&s).snooping.bindings.is_empty());
+    lease(&mut s, 15, false);
+    config(&mut s, &["int fa0/1", "switchport access vlan 22"]);
+    assert!(sw(&s).snooping.bindings.is_empty());
+}

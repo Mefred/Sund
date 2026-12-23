@@ -115,8 +115,8 @@ configured DNS server, or `SERVER` can override it.
 ## 6. Known deviations from IOS (deliberate, phase 1)
 
 * No `do`-less config EXEC, no pager, no `--More--`.
-* `speed`/`duplex` update interface records; link rate is set per link in
-  the topology (auto-negotiation modeling is future work).
+* Ethernet negotiation uses the configured cable rate as a ceiling.
+  Duplex disagreement disables delivery. Collision backoff is not modeled.
 * Interface name abbreviation accepts the common forms (`fa0/1`, `gi0/1`,
   `g0/0`, `s0/0/0`); exotic forms are not resolved.
 * Layer 2 profiles omit SVI configuration. Multilayer profiles list configured VLAN interfaces.
@@ -350,3 +350,29 @@ for one interface overload rule per router. Each accepts its corresponding
 Inspect mappings with `show ip nat translations` and roles and counters
 with `show ip nat statistics`. Privileged `clear ip nat translation *`
 clears dynamic entries. See the [worked lab](../../labs/README.md).
+
+### Routed campus ports
+
+On multilayer switches, use `no switchport` on each physical port before
+assigning IPv4 and IPv6 addresses. To form a routed bundle, join unnumbered
+routed members to one channel group, then assign the addresses to the
+Port-channel. Remove addresses before converting back with `switchport`
+or removing the final member. Use `show ip interface brief`, `show ipv6
+interface brief`, `show interfaces Po1` and `show etherchannel summary`.
+The [dual-stack exercise](../../labs/routed-bundle.sund) uses static routes.
+
+### Ethernet, monitoring and access controls
+
+| Context | Commands | Observed behavior |
+|---|---|---|
+| Ethernet interface | `speed auto`, `speed 10`, `speed 100`, `speed 1000`, `duplex auto`, `duplex full`, `duplex half` | Hardware and link rate cap serialization. Conflicting forced settings suppress traffic. Half-duplex queues share transmission time. |
+| Switch interface | `mtu 9000`, `no mtu` | Explicit 1500–9216 byte Ethernet payload limit. Unset preserves existing labs with larger payloads. |
+| Access interface | `switchport port-security mac-address 0200.0000.0001`, `switchport port-security mac-address sticky` | Fixed authorization or persistent source learning. Check `show port-security address`. |
+| Secured interface | `switchport port-security violation protect`, `switchport port-security aging time 5`, `switchport port-security aging type inactivity` | Protect drops without counting violations. Restrict counts. Shutdown disables. Time is in minutes and applies to dynamic secure addresses. Default aging type is absolute. |
+| Global | `mac address-table static 0200.0000.0001 vlan 1 interface Fa0/1` | Pin unicast forwarding. Repeat with `no` to release. |
+| Global | `ip dhcp snooping information option`, `ip arp inspection vlan 1` | Opt into Option 82 insertion and DAI. Configure DHCP snooping globally and per VLAN first. |
+| Switch interface | `ip dhcp snooping limit rate 10`, `ip arp inspection trust`, `ip verify source`, `ipv6 nd raguard` | DHCP packets per second, ARP trust, binding validation and RA filtering. Inspect with `show ip dhcp snooping binding`, `show ip arp inspection`, `show ip verify source`, `show ipv6 nd raguard`. |
+| Switch interface | `storm-control broadcast level pps 100`, `storm-control action shutdown` | Independent broadcast, multicast and unknown unicast buckets per virtual second. Use `unicast` for unknown unicast. Default action filters excess. Cycle shutdown for manual recovery. Inspect with `show storm-control`. |
+| Global and physical interface | `cdp run`, `lldp run`, `no cdp enable`, `no lldp transmit`, `no lldp receive` | Enable discovery globally, then optionally suppress per port. Inspect `show cdp neighbors detail` and `show lldp neighbors detail`. |
+| Global | `monitor session 1 source interface Fa0/1 both`, `monitor session 1 destination interface Fa0/3` | Local physical mirror. Use `rx`, `tx` or `both`. Inspect `show monitor session 1`. Release the isolated destination with `no monitor session 1`. |
+| Global | `ip igmp snooping`, `ipv6 mld snooping` | Passive listener learning. Inspect `show ip igmp snooping groups` and `show ipv6 mld snooping groups`. |

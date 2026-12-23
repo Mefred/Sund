@@ -75,7 +75,7 @@ Active ports initiate one-second LACP exchanges. Passive ports answer an
 active peer. Selection checks echoed actor identity, peer system and key,
 local VLAN mode and speed. Missing information expires after three seconds.
 One representative per group participates in spanning tree and flooding.
-MAC-pair hashing chooses a physical member. STP uses the selected capacity.
+By default MAC-pair hashing chooses a physical member. STP uses the selected capacity.
 Two 100 Mb/s members have automatic cost 12, dropping to one member
 raises the cost to 19. Two 1 Gb/s members have cost 3. Configured costs
 override those defaults. A static group selects connected compatible
@@ -95,7 +95,12 @@ On selected VLANs, snooping rejects server replies on untrusted ports and
 checks client Ethernet identity. Requests correlate to trusted ACKs by
 VLAN, client MAC and transaction ID. Pending requests expire after 30
 seconds and bindings expire with the advertised lease. Both tables have a
-4096 entry limit. Option 82, IP source guard and ARP inspection are open.
+4096 entry limit. Option 82 uses a circuit ID with two big-endian
+16-bit fields for VLAN and zero-based ingress port. The simulated server
+echoes the option and the inserting switch removes it on trusted replies
+bound for clients. IP Source Guard and Dynamic ARP Inspection consult
+unexpired bindings. DAI permits ARP probes with unspecified sender IP.
+Untrusted DHCP clients cannot supply their own Option 82.
 
 ## 3. ARP (RFC 826)
 
@@ -321,7 +326,8 @@ precede SVI delivery. The stack consumes frames addressed to its local MAC
 and receives a copy of broadcasts and RIP multicast. Locally emitted frames
 return to the VLAN forwarding database, trunk policy and deferred egress
 queue. This supports IPv4 echo, connected and static routes, RIPv2, DHCP
-relay and numbered ACLs. Routed physical switch ports remain open.
+relay and numbered ACLs. Routed physical ports and bundles share this stack
+and bypass VLAN classification. See the [forwarding architecture](../architecture/overview.md#physical-and-routed-forwarding).
 
 ## IPv6 subset
 

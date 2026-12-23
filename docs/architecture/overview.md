@@ -302,3 +302,38 @@ A saved exercise can therefore test convergence again after import.
 See the [validation checklist](../compatibility/layer2-checklist.md) for
 scope and the [switching exercises](../../labs/README.md#switching-control-plane)
 for reproducible examples.
+
+### Physical and routed forwarding
+
+The topology retains its configured link bandwidth. The live link calculates
+an effective serialization rate from the endpoint capabilities, forced
+settings and link ceiling. A mismatched pair has zero operational rate.
+Half-duplex links alternate queued directions at transmission completion.
+This deterministic shared-medium model omits collision detection and backoff.
+The lowest explicit switchport MTU applies to the link in both directions.
+An unset MTU leaves the existing protocol and queue limits in effect.
+
+Multilayer switches allocate stable IP interface indices across SVIs,
+routed ports and logical bundles. A routed frame bypasses MAC learning and
+STP. The IP stack resolves the next hop on the logical interface before the
+channel hash chooses an active member. Link loss changes operability without
+renumbering the bundle or replacing its MAC address.
+
+### Ingress protection and observation
+
+A physical monitor destination cannot originate switched traffic. Local SPAN
+copies received frames before classification and successful transmit enqueues
+to the analyzer link. The analyzer has its own queue and serialization time.
+Discovery agents consume their own Ethernet multicast frames on routers and
+switches. CDP refreshes every 60 seconds with a 180-second lifetime. LLDP
+uses 30 and 120 seconds. Both are opt-in. Neighbor state expires on the
+virtual clock and clears when a cable is removed.
+
+Per-port storm policing precedes MAC learning. DHCP binding checks use
+VLAN, client MAC, ingress port, address and lease deadline. Invalid sources
+cannot update the forwarding table. Sticky authorization enters the saved
+configuration through the shared Studio snapshot. Dynamic secure addresses,
+discovery neighbors, rate counters and learned multicast listeners remain
+runtime state. Multicast snooping learns query ports for 255 seconds and
+listeners for 260 seconds. A leave reduces membership to two seconds unless
+refreshed. Unknown groups and link-local control traffic continue to flood.

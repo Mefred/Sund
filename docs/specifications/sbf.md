@@ -87,6 +87,8 @@ and compressor version. Readers reject unknown versions and trailing data.
 | 19 VTP learned VLAN | Domain string and VLAN varint (up to 1005) |
 | 20 voice VLAN | Port and VLAN varint |
 | 21 tunnel service VLAN | Port and VLAN varint |
+| 22 guarded access | Port and VLAN varint. Requires a live secure DHCP binding, ARP inspection, IPv4 source verification and RA Guard |
+| 23 discovery neighbor | Local switch port, protocol byte (0 CDP, 1 LLDP), advertised system name string |
 | 12 installed OSPF route | IPv4 destination and IPv4 gateway, four network-order bytes each. The winning route must be learned by OSPF |
 | 13 EtherChannel | Group varint (1–4096), mode byte (0 active, 1 passive, 2 on, 3 auto, 4 desirable), positive minimum bundled member count as varint |
 | 14 DHCPv6 lease | Server device name string. Match the PC address, client MAC and server identity against a live binding |

@@ -455,3 +455,34 @@ Advance simulation, inspect `show etherchannel summary` and `show ip route`,
 then grade. Disconnect one member and ping 10.2.0.10 and 2001:db8:2::10 from PC0.
 Both should remain reachable. Removing the second link withdraws the connected
 uplink network. Restore both links before grading for full membership credit.
+
+### Guarded classroom
+
+Open [Guarded classroom](guarded.sund). R0 already relays DHCP requests
+and advertises LLDP. On SW0 enter the following commands.
+
+```text
+enable
+configure terminal
+lldp run
+ip dhcp snooping
+ip dhcp snooping vlan 1
+ip arp inspection vlan 1
+interface Gi0/1
+ ip dhcp snooping trust
+ ip arp inspection trust
+exit
+interface Fa0/1
+ switchport port-security
+ ip verify source
+ ipv6 nd raguard
+end
+```
+
+Request `ipconfig /dhcp` on PC0, then ping 192.0.2.2. On SW0 compare
+`show port-security address` with `show ip dhcp snooping binding` and
+inspect `show lldp neighbors detail`. Grade the lab. Disable RA Guard
+on Fa0/1 and grade again. The PC can still ping, but the missing protection
+costs four points. Re-enable it and remove DHCP trust from the uplink to
+see why a fresh lease fails. The grader runs probes on a separate simulation
+snapshot, so its packets do not fill the live tables.

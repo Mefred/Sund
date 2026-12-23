@@ -53,7 +53,8 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] Absolute and inactivity aging of dynamic secure addresses
 - [x] DHCP snooping Option 82 and rate limits
 - [x] Binding expiry and cable removal
-- [ ] Release and renewal across all interface transitions
+- [x] Renewal ACK, mismatched and valid release, port shutdown and access VLAN reassignment
+- [ ] Binding revalidation after aggregate membership and VTP changes
 - [x] Dynamic ARP Inspection
 - [x] IP Source Guard
 - [x] IPv6 RA Guard
@@ -72,3 +73,19 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] Passive IGMPv1 and v2 snooping
 - [x] Passive MLDv1 snooping
 - [ ] IGMPv3, MLDv2, source filters and active queries
+
+## Reproduce the switching labs
+
+Run the focused integration suites with the following command.
+
+```sh
+cargo test --locked -p sund-app --test tree --test vlan_control --test routed \
+  --test security --test relay --test physical --test discovery
+```
+
+The [routed campus](../../labs/routed-bundle.sund) and
+[guarded classroom](../../labs/guarded.sund) exercises also run in
+`web/test.cjs`. The browser test configures the devices through their
+terminals and verifies grading. The security test injects multicast
+membership reports directly into the virtual network. There is no end-user
+host multicast subscription command yet.

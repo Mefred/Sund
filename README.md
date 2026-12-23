@@ -8,6 +8,10 @@ performant, extensible, and maintainable.
 
 ## Switching labs
 
+Start with [Routed campus uplinks](labs/routed-bundle.sund) for dual-stack
+EtherChannel or [Guarded classroom](labs/guarded.sund) for LLDP, DHCP
+snooping and access-port protection. Both labs are in the native and browser menus.
+
 Try [Root Guard and PortFast](labs/guards.sund), [MST path sharing](labs/mst.sund)
 and [DTP and VTP](labs/trunk.sund). Each includes graded objectives. See the
 [walkthroughs](labs/README.md#switching-control-plane) and

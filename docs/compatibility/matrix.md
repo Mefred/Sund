@@ -37,6 +37,12 @@ differences are validated by controlled observation where possible (see
 | IPv4 forwarding, longest-prefix | 🔶 | Configurable egress MTU, fragmentation, bounded reassembly and quoted PMTU feedback. Fragmentation of packets with options remains unsupported |
 | Floating static routes | 🔶 | Recursive IPv4 next hops, static ECMP by address pair, administrative failover and physical interface tracking. No IP SLA tracking |
 | Router-on-a-stick | 🔶 | IPv4 and IPv6 over tagged and native Ethernet subinterfaces. No QinQ |
+| Physical Ethernet | 🔶 | Speed and duplex selection, shared half-duplex scheduling, serial compatibility checks and explicit switch MTUs. No collision backoff or electrical model |
+| DHCP snooping and ingress protection | 🔶 | Circuit-ID Option 82, fixed-window rate limits, binding-backed DAI and source validation, RA Guard. No static source bindings or remote-ID policy. RA Guard conservatively drops IPv6 fragments |
+| Storm control | 🔶 | Broadcast, multicast and unknown unicast PPS thresholds with filter or shutdown. No percentage thresholds |
+| CDP and LLDP | 🔶 | Opt-in CDPv2 and LLDP Ethernet subsets on routers and switches. Identity, port, capabilities, hold time, expiry. No independent hardware validation |
+| SPAN | 🔶 | One local physical source and isolated destination. No remote SPAN |
+| IGMP and MLD snooping | 🔶 | Passive IGMPv1/v2 and MLDv1 learning, query ports, leave and expiry. No active querier, IGMPv3 or MLDv2 |
 | Port security | 🔶 | Dynamic, static and sticky access-port sources. Protect, restrict, shutdown and administrative recovery. Absolute and inactivity timers apply to dynamic entries |
 | ICMP echo/unreachable/TTL-exceeded | 🔶 | IPv4 extended ping, dual-stack echo traceroute, ICMPv6 packet-too-big, unreachable, parameter and hop-limit errors. Limited IPv6 quoting and header support |
 | IPv6 / ND | 🔶 | Multiple SLAAC prefixes with independent DAD, deprecation and expiry. Scoped static routes, SVIs, NUD, router failover and validated on-link and better-router redirects. No OSPFv3 |
@@ -58,7 +64,7 @@ differences are validated by controlled observation where possible (see
 | PC (end host) | ✅ | console with ipconfig/ping/arp |
 | Switch (2960-style L2) | ✅ | 8 FE + 1 GE default, 24 FE + 2 GE available |
 | Router (2911-style) | ✅ | GE + serial ports, static routing |
-| L3 switch | 🔶 | 3560, 3650 and generic profiles with dual-stack SVIs, static routes, RIPv2, ACLs and DHCP relay |
+| L3 switch | 🔶 | 3560, 3650 and generic profiles with dual-stack SVIs, routed ports and bundles, static routes, RIPv2, ACLs and DHCP relay |
 | Server (HTTP/DHCP/DNS) | 📋 | DHCP/DNS server capability is currently on router IPv4 stacks |
 | Access point / wireless | 📋 | |
 | IoT devices | 📋 | |
