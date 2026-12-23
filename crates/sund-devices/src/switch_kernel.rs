@@ -110,6 +110,7 @@ pub struct SwitchPort {
     pub bandwidth_bps: u64,
     /// Description.
     pub description: String,
+    pub monitor: bool,
     pub routed: bool,
     pub dtp: crate::vlan_control::Negotiation,
     pub voice: Option<u16>,
@@ -127,7 +128,8 @@ pub struct SwitchPort {
 impl SwitchPort {
     /// `true` when the port forwards frames.
     pub fn is_forwarding(&self) -> bool {
-        self.admin_up
+        !self.monitor
+            && self.admin_up
             && self.bpdu_disabled.is_none()
             && !self.storm.as_ref().is_some_and(|s| s.disabled)
             && !self.security.as_ref().is_some_and(|s| s.disabled)
@@ -243,9 +245,31 @@ struct PendingForward {
     vlan: u16,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Span {
+    pub source: Option<u16>,
+    pub dest: Option<u16>,
+    pub tx: bool,
+    pub rx: bool,
+}
+impl Span {
+    pub fn direction(&self) -> &'static str {
+        match (self.rx, self.tx) {
+            (true, true) => "both",
+            (true, false) => "rx",
+            _ => "tx",
+        }
+    }
+    pub fn active(&self, ports: &[SwitchPort]) -> bool {
+        self.source
+            .is_some_and(|i| ports[i as usize].is_forwarding())
+            && self.dest.is_some_and(|i| ports[i as usize].admin_up)
+    }
+}
 /// The Layer-2 kernel.
 #[derive(Clone, Debug)]
 pub struct SwitchKernel {
+    pub span: Span,
     pub svis: Option<Box<crate::svi::Svis>>,
     pub channels: crate::lacp::Channels,
     pub snooping: crate::snooping::Snooping,
@@ -275,6 +299,7 @@ impl SwitchKernel {
         let mut vlans = BTreeMap::new();
         vlans.insert(1, "default".to_string());
         SwitchKernel {
+            span: Default::default(),
             vtp: Default::default(),
             bpdu_recovery: false,
             recovery_interval: 300,

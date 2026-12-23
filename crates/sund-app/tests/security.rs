@@ -233,3 +233,52 @@ fn dhcp_rate_and_untrusted_option_are_checked_before_learning() {
     run(&mut s, 1);
     assert!(sw(&s).mac_table.contains_key(&(1, mac(3))));
 }
+
+fn capture_lab() -> Studio {
+    let mut d = lab().doc;
+    let mut n = d.nodes[4].clone();
+    n.name = "Analyzer".into();
+    n.config.clear();
+    d.nodes.push(n);
+    let mut l = d.links[0].clone();
+    l.a.node = "Analyzer".into();
+    l.b.port = "Fa0/3".into();
+    d.links.push(l);
+    let mut s = Studio::new(d).unwrap();
+    command(&mut s, "enable");
+    s
+}
+fn observed(s: &Studio) -> usize {
+    s.net
+        .log()
+        .entries()
+        .filter(|e| e.node == Some(NodeId(5)) && matches!(e.kind, sund_sim::LogKind::FrameRx))
+        .count()
+}
+#[test]
+fn mirror_directions_and_destination_isolation() {
+    for (direction, rx, tx) in [("both", 1, 1), ("rx", 1, 0), ("tx", 0, 1)] {
+        let mut s = capture_lab();
+        config(
+            &mut s,
+            &[
+                &format!("monitor session 1 source interface Fa0/1 {direction}"),
+                "monitor session 1 destination interface Fa0/3",
+            ],
+        );
+        let mut s = Studio::open("span.sbf", &s.doc.to_sbf().unwrap())
+            .unwrap()
+            .0;
+        command(&mut s, "enable");
+        assert!(command(&mut s, "show monitor session 1").contains("active"));
+        send(&mut s, 0, 1, ALL);
+        assert_eq!(observed(&s), rx);
+        send(&mut s, 1, 2, mac(1));
+        assert_eq!(observed(&s), rx + tx);
+        send(&mut s, 2, 3, ALL);
+        assert!(!sw(&s).mac_table.contains_key(&(1, mac(3))));
+        config(&mut s, &["no monitor session 1"]);
+        send(&mut s, 2, 3, ALL);
+        assert!(sw(&s).mac_table.contains_key(&(1, mac(3))));
+    }
+}

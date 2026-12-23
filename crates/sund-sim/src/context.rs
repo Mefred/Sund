@@ -15,6 +15,7 @@ use sund_packet::Frame;
 /// event. A `NetCtx` can schedule its own timers, transmit frames out of
 /// its ports, and write to the log — nothing else.
 pub struct NetCtx<'a> {
+    mirror: Option<(u16, u16)>,
     node: NodeId,
     now: SimTime,
     links: &'a mut Vec<crate::link::Link>,
@@ -39,6 +40,7 @@ impl<'a> NetCtx<'a> {
         stats: &'a mut RunStats,
     ) -> Self {
         NetCtx {
+            mirror: None,
             node,
             now,
             links,
@@ -87,12 +89,29 @@ impl<'a> NetCtx<'a> {
         self.scheduler.cancel(handle)
     }
 
+    /// Copy successfully queued frames to a second physical egress for this event.
+    pub fn mirror_egress(&mut self, source: u16, destination: u16) {
+        self.mirror = Some((source, destination));
+    }
     /// Transmits `frame` out of this node's `port`.
     ///
     /// The frame is queued on the attached link; if the link direction is
     /// idle, transmission starts immediately. Returns the outcome so the
     /// device can react to drops.
     pub fn transmit(&mut self, port: u16, frame: Frame) -> TransmitOutcome {
+        let copy = self
+            .mirror
+            .filter(|(src, _)| *src == port)
+            .map(|(_, dst)| (dst, frame.clone()));
+        let result = self.enqueue(port, frame);
+        if matches!(result, TransmitOutcome::Queued)
+            && let Some((dst, copy)) = copy
+        {
+            self.enqueue(dst, copy);
+        }
+        result
+    }
+    fn enqueue(&mut self, port: u16, frame: Frame) -> TransmitOutcome {
         enqueue_and_start(
             self.links,
             self.port_links,

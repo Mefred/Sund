@@ -28,6 +28,9 @@ impl Studio {
     pub fn tree_label(&self, id: NodeId, port: u16) -> Option<String> {
         let k = &self.net.device_as::<sund_devices::Switch>(id)?.kernel;
         let physical = k.ports.get(port as usize)?;
+        if physical.monitor {
+            return Some("SPAN destination".into());
+        }
         if physical.routed {
             return Some(k.channels.config.get(&port).map_or_else(
                 || "Routed".into(),

@@ -34,6 +34,22 @@ pub struct Switch {
 }
 
 impl Switch {
+    fn span(&self, ctx: &mut NetCtx, rx: Option<(u16, &Frame)>) {
+        let span = self.kernel.span;
+        if let (Some(src), Some(dst)) = (span.source, span.dest)
+            && span.active(&self.kernel.ports)
+        {
+            if span.tx {
+                ctx.mirror_egress(src, dst);
+            }
+            if span.rx
+                && let Some((i, f)) = rx
+                && i == src
+            {
+                ctx.transmit(dst, f.clone());
+            }
+        }
+    }
     /// Renames the device.
     pub fn set_name(&mut self, name: String) {
         self.name = name;
@@ -60,6 +76,7 @@ impl Switch {
                 mode: PortMode::Access(1),
                 bandwidth_bps: p.default_bandwidth_bps,
                 description: String::new(),
+                monitor: false,
                 routed: false,
                 dtp: Default::default(),
                 voice: None,
@@ -221,6 +238,20 @@ impl Switch {
                 ));
             }
         }
+        let span = self.kernel.span;
+        if let Some(i) = span.source {
+            lines.push(format!(
+                "monitor session 1 source interface {} {}",
+                self.ports[i as usize].name,
+                span.direction()
+            ));
+        }
+        if let Some(i) = span.dest {
+            lines.push(format!(
+                "monitor session 1 destination interface {}",
+                self.ports[i as usize].name
+            ));
+        }
         self.kernel.vtp.config(&mut lines);
         let balance = self.kernel.channels.balance;
         if balance != crate::lacp::Balance::default() {
@@ -309,7 +340,7 @@ impl Device for Switch {
 
     fn port_state(&self, port: u16) -> PortState {
         match self.kernel.ports.get(port as usize) {
-            Some(p) if p.is_forwarding() => PortState::Up,
+            Some(p) if p.is_forwarding() || p.monitor && p.admin_up => PortState::Up,
             Some(p) if p.admin_up => PortState::Down,
             Some(_) => PortState::AdminDown,
             None => PortState::Down,
@@ -317,6 +348,10 @@ impl Device for Switch {
     }
 
     fn handle_frame(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
+        if self.kernel.span.dest == Some(port) {
+            return;
+        }
+        self.span(ctx, Some((port, &frame)));
         if self.port_state(port) == PortState::Up && self.discovery.receive(ctx, port, &frame) {
             return;
         }
@@ -324,6 +359,7 @@ impl Device for Switch {
     }
 
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
+        self.span(ctx, None);
         if timer.kind == crate::discovery::TICK {
             self.discovery
                 .tick(ctx, timer.aux, &self.name, &self.ports, false, |i| {

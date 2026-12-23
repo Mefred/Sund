@@ -152,7 +152,8 @@ pub fn execute(
             k.mac_table.remove(&key);
         } else {
             let p = &k.ports[port as usize];
-            if !k.vlans.contains_key(&vlan)
+            if p.monitor
+                || !k.vlans.contains_key(&vlan)
                 || !p.carries(vlan)
                 || p.security.is_some()
                 || p.dtp.dynamic.is_some()

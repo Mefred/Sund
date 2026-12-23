@@ -746,6 +746,7 @@ pub fn build_tables() -> ModeTables {
         crate::channel::BRIDGED,
     );
     crate::secure::register(&mut global, &mut iface);
+    crate::span::register(&mut global);
     crate::inspection::register(&mut global, &mut iface);
     let mut channel_config = iface.clone();
     channel_config.add(
@@ -778,6 +779,7 @@ pub fn build_tables() -> ModeTables {
 
 fn add_switch_show(t: &mut Node) {
     crate::secure::show(t);
+    crate::span::show(t);
     crate::inspection::show(t);
     for (name, h) in [("lacp", SHOW_LACP_NEIGHBOR), ("pagp", SHOW_PAGP_NEIGHBOR)] {
         t.add(

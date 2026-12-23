@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::span::SOURCE..=crate::span::SHOW|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -702,6 +702,13 @@ impl CliSession {
         if matches!(self.mode, Mode::Channel(_) | Mode::IfConfig(_))
             && device_kind(host) == DeviceKind::Switch
         {
+            if let Mode::IfConfig(i) = self.mode
+                && switch_only(handler)
+                && with_switch(host, |s| s.kernel.span.dest == Some(i)) == Some(true)
+            {
+                host.write_line("% Remove monitor session before changing destination policy");
+                return;
+            }
             let key = match self.mode {
                 Mode::Channel(g) => Routed::Bundle(g),
                 Mode::IfConfig(i) => Routed::Physical(i),
@@ -1087,6 +1094,20 @@ impl CliSession {
             }
             crate::discovery::RUN..=crate::discovery::SHOW => {
                 crate::discovery::execute(host, handler, args, self.mode)
+            }
+            crate::span::SOURCE..=crate::span::SHOW => {
+                if let Some(result) =
+                    with_switch(host, |s| crate::span::execute(&mut s.kernel, handler, args))
+                {
+                    match result {
+                        Ok(rows) => {
+                            for line in rows {
+                                host.write_line(&line)
+                            }
+                        }
+                        Err(e) => host.write_line(&format!("% {e}")),
+                    }
+                }
             }
             SHOW_SNOOP => {
                 let now = host.network().now().as_duration();

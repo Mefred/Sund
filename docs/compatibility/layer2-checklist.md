@@ -67,6 +67,6 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [ ] Media compatibility and switchport jumbo MTUs
 - [x] CDP advertisements, neighbor table and expiration
 - [x] LLDP advertisements, neighbor table and expiration
-- [ ] SPAN ingress and egress mirroring
+- [x] SPAN ingress and egress mirroring
 - [ ] IGMP snooping
 - [ ] MLD snooping

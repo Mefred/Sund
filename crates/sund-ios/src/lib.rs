@@ -24,6 +24,7 @@ mod ospf;
 pub mod parser;
 mod secure;
 pub mod session;
+mod span;
 mod vlan;
 
 pub use parser::{Arg, Match, Node, ParamKind, Token};
