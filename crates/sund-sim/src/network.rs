@@ -808,22 +808,36 @@ impl Network {
             .map(|d| !d.is_busy() && !d.queue.is_empty() && (!link.half || d.ready < now));
         if link.half && contenders == [true, true] {
             link.collisions += 1;
-            let mut drops = 0;
-            for d in &mut link.directions {
+            let mut excessive = 0;
+            let mut late = 0;
+            let delay = link.config.latency;
+            let start = now.saturating_sub(delay);
+            let starts = link.directions.each_ref().map(|d| d.ready.max(start));
+            let slot = Duration::from_nanos(512_000_000_000u64.div_ceil(link.rate));
+            for (i, d) in link.directions.iter_mut().enumerate() {
+                // Each transmitter detects its peer at a different instant.
+                let detection = starts[1 - i].saturating_add(delay);
+                let too_late = detection.saturating_sub(starts[i]) > slot;
                 d.attempts += 1;
-                if d.attempts == 16 {
+                if too_late || d.attempts == 16 {
+                    if too_late {
+                        link.late_drops[i] += 1;
+                        late += 1;
+                    } else {
+                        excessive += 1;
+                    }
                     let frame = d.queue.pop_front().unwrap();
                     d.queued_bytes -= frame.wire_len() as u64;
                     d.attempts = 0;
-                    drops += 1;
                 }
                 let slots = self.rng.next_u64() % (1u64 << d.attempts.min(10));
                 let bits = 32 + link.config.interframe_gap_bits + slots * 512;
-                d.ready = now.saturating_add(Duration::from_nanos(
+                d.ready = detection.max(now).saturating_add(Duration::from_nanos(
                     (bits * 1_000_000_000).div_ceil(link.rate),
                 ));
             }
-            link.excessive_drops += drops;
+            link.excessive_drops += excessive;
+            let drops = late + excessive;
             self.stats.frames_dropped += drops;
             self.log.push(LogEntry {
                 flight: None,
@@ -836,7 +850,7 @@ impl Network {
                 node: None,
                 port: None,
                 text: format!(
-                    "Half-duplex collision on {}, backoff, {drops} excessive collision drops",
+                    "Half-duplex collision on {}, backoff, {late} late and {excessive} excessive collision drops",
                     link.summary()
                 ),
             });
@@ -977,7 +991,7 @@ pub(crate) fn enqueue_and_start(
 }
 
 // Reserve a short carrier-sensing interval before committing a delivery.
-// Bound one-way propagation by half a slot even on long virtual links.
+// Use actual propagation so an overlength segment can exceed the slot time.
 fn sense(link: &mut Link, time: SimTime, scheduler: &mut Scheduler<SimEvent>) {
     if link.rate == 0 || link.directions.iter().any(|d| d.is_busy()) {
         return;
@@ -991,11 +1005,7 @@ fn sense(link: &mut Link, time: SimTime, scheduler: &mut Scheduler<SimEvent>) {
     else {
         return;
     };
-    let window = link
-        .config
-        .latency
-        .min(Duration::from_nanos(256_000_000_000 / link.rate))
-        .max(Duration::from_nanos(1));
+    let window = link.config.latency.max(Duration::from_nanos(1));
     let deadline = first.max(time.as_duration()).saturating_add(window);
     if link.arbitration.is_none_or(|old| deadline < old) {
         link.arbitration = Some(deadline);
@@ -1284,6 +1294,41 @@ mod tests {
         assert_eq!(b_dev.received.len(), 1);
         assert_eq!(net.stats().frames_tx, 1);
         assert_eq!(net.stats().frames_rx, 1);
+    }
+
+    #[test]
+    fn collision_slot_boundary_is_per_transmitter() {
+        for (delay, offset, late) in [(5120, 0, [0, 0]), (5121, 0, [1, 1]), (4000, 2000, [1, 0])] {
+            let mut net = Network::new();
+            let [a, b] = ["a", "b"].map(|n| {
+                net.add_node(n, |node, name| {
+                    Box::new(Echo {
+                        node,
+                        name,
+                        received: vec![],
+                    })
+                })
+                .unwrap()
+            });
+            let mut cfg = LinkConfig::ethernet(100_000_000);
+            cfg.latency = Duration::from_nanos(delay);
+            net.connect((a, 0), (b, 0), cfg).unwrap();
+            net.links[0].half = true;
+            let f = Frame::new(
+                sund_packet::MacAddr([2; 6]),
+                sund_packet::MacAddr([4; 6]),
+                sund_packet::EtherType::Other(0x9000),
+                vec![0; 1400],
+            );
+            net.transmit_as(a, 0, f.clone());
+            net.schedule_device_timer(a, Duration::from_nanos(offset), DeviceTimerId::new(0, 0));
+            net.step();
+            net.transmit_as(b, 0, f);
+            assert!(net.run_quiescent(200));
+            assert_eq!(net.links[0].late_drops, late);
+            assert_eq!(net.stats().frames_dropped, late.iter().sum::<u64>());
+            assert_eq!(net.stats().frames_rx, 2 - net.stats().frames_dropped);
+        }
     }
 
     #[test]

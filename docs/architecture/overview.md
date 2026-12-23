@@ -339,7 +339,7 @@ refreshed. Unknown groups and link-local control traffic continue to flood.
 
 ### Half-duplex Ethernet
 
-A shared link waits one sensing window before committing a transmission. This adds the configured one-way latency capped at 256 bit times, with a one-nanosecond minimum. Competing heads remain queued on collision. Each station draws from the simulation RNG using a 512-bit slot, a window doubling through attempt ten, a 32-bit jam and the configured gap. The sixteenth collision drops that head. Link counters appear on both endpoints in `show interfaces`. This model covers two endpoints. Shared repeater domains and late collisions remain outside its scope.
+A shared link waits one sensing window before committing a transmission. This adds the configured one-way latency, with a one-nanosecond minimum. Competing heads remain queued on collision. Each station draws from the simulation RNG using a 512-bit slot, a window doubling through attempt ten, a 32-bit jam and the configured gap. The sixteenth collision drops that head. Link counters appear on both endpoints in `show interfaces`. A station detecting its peer more than 512 bit times after starting drops the frame without retry. Detection time is computed separately at each endpoint.
 
 ### VTP laboratory authentication
 

@@ -165,6 +165,7 @@ pub struct Link {
     pub half: bool,
     pub collisions: u64,
     pub excessive_drops: u64,
+    pub late_drops: [u64; 2],
     pub(crate) arbitration: Option<std::time::Duration>,
     pub mtu: usize,
     /// Per-direction runtime state. Index 0 = A→B, 1 = B→A.
@@ -182,6 +183,7 @@ impl Link {
             half: false,
             collisions: 0,
             excessive_drops: 0,
+            late_drops: [0; 2],
             arbitration: None,
             mtu: usize::MAX,
             config,

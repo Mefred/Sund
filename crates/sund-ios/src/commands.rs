@@ -1515,10 +1515,15 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
     };
 
     let node = host.node();
-    let physical = host
-        .network()
-        .physical_link(node, port)
-        .map(|l| (l.rate, l.half, l.collisions, l.excessive_drops));
+    let physical = host.network().physical_link(node, port).map(|l| {
+        (
+            l.rate,
+            l.half,
+            l.collisions,
+            l.excessive_drops,
+            l.late_drops[usize::from(l.b == (node.0, port))],
+        )
+    });
     let state = if state.0 == "up" && physical.is_some_and(|(rate, ..)| rate == 0) {
         ("down", "down")
     } else {
@@ -1529,9 +1534,9 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
         format!("  {} protocol is {}", ptype.short_name(), state.1),
     ];
 
-    if let Some((_, _, collisions, drops)) = physical {
+    if let Some((_, _, collisions, drops, late)) = physical {
         lines.push(format!(
-            "  {collisions} collisions, {drops} excessive collision drops"
+            "  {collisions} collisions, {drops} excessive collision drops, {late} late collisions"
         ));
     }
     if let Some((rate, half, ..)) = physical

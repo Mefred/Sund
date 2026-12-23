@@ -69,6 +69,7 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] MAC moves and stale forwarding prevention
 - [x] Speed and duplex negotiation, forced mismatch, shared half-duplex serialization
 - [x] Two-endpoint half-duplex collision detection and backoff
+- [x] Per-transmitter late collision detection and drops at the 512-bit slot boundary
 - [x] Serial versus Ethernet compatibility and explicit switchport jumbo MTUs
 - [x] CDP advertisements, neighbor table and expiration
 - [x] LLDP advertisements, neighbor table and expiration
