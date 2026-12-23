@@ -142,6 +142,8 @@ pub struct Network {
     next_link_id: u32,
 }
 
+#[path = "repeater.rs"]
+mod repeater;
 impl Network {
     /// Creates an empty network.
     pub fn new() -> Self {
@@ -212,7 +214,11 @@ impl Network {
         use crate::device::PortType;
         let ta = self.nodes[a.0.0 as usize].ports()[a.1 as usize].port_type;
         let tb = self.nodes[b.0.0 as usize].ports()[b.1 as usize].port_type;
-        if ta == PortType::Console
+        let ha = self.nodes[a.0.0 as usize].is_repeater();
+        let hb = self.nodes[b.0.0 as usize].is_repeater();
+        if ha && hb
+            || (ha || hb) && config.bandwidth_bps < 100_000_000
+            || ta == PortType::Console
             || tb == PortType::Console
             || (ta == PortType::Serial) != (tb == PortType::Serial)
             || a == b
@@ -224,7 +230,10 @@ impl Network {
         }
         let id = LinkId(self.next_link_id);
         self.next_link_id += 1;
-        let link = Link::new(id, (a.0.0, a.1), (b.0.0, b.1), config);
+        let mut link = Link::new(id, (a.0.0, a.1), (b.0.0, b.1), config);
+        if ha || hb {
+            link.repeater = Some(u8::from(hb));
+        }
         self.links.push(link);
         let link_id = id;
         self.port_links.attach(a.0.0, a.1, link_id);
@@ -333,7 +342,10 @@ impl Network {
     }
 
     fn bridge_change(&mut self, a: (NodeId, u16), b: (NodeId, u16), connected: bool) {
-        if self.nodes[a.0.0 as usize].is_bridge() && self.nodes[b.0.0 as usize].is_bridge() {
+        let participates = |n: NodeId| {
+            self.nodes[n.0 as usize].is_bridge() || self.nodes[n.0 as usize].is_repeater()
+        };
+        if participates(a.0) && participates(b.0) {
             for (id, p) in [a, b] {
                 self.with_device_ctx(id, |d, c| d.bridge_link(c, p, connected));
             }
@@ -682,6 +694,10 @@ impl Network {
             text: frame.summary(),
         });
 
+        if self.nodes[node_idx].is_repeater() {
+            self.repeat(port, &frame);
+            return;
+        }
         let port_num = port.port();
         self.with_device_ctx(NodeId(port.node()), |device, ctx| {
             device.handle_frame(ctx, port_num, frame);
@@ -770,6 +786,9 @@ impl Network {
         // This event is the completion of the current occupancy window;
         // each window schedules exactly one completion event.
         self.links[idx].directions[end as usize].busy_until = None;
+        if self.links[idx].repeater.is_some() {
+            self.links[idx].directions[end as usize].ready = time.as_duration();
+        }
         if self.links[idx].half {
             sense(&mut self.links[idx], time, &mut self.scheduler);
             return;
@@ -802,6 +821,11 @@ impl Network {
         if link.rate == 0 {
             return;
         }
+        if let Some(end) = link.repeater {
+            let hub = link.tx_port(end).0;
+            self.resolve_segment(hub, time);
+            return;
+        }
         let contenders = link
             .directions
             .each_ref()
@@ -814,29 +838,17 @@ impl Network {
             let start = now.saturating_sub(delay);
             let starts = link.directions.each_ref().map(|d| d.ready.max(start));
             let slot = Duration::from_nanos(512_000_000_000u64.div_ceil(link.rate));
-            for (i, d) in link.directions.iter_mut().enumerate() {
-                // Each transmitter detects its peer at a different instant.
+            for i in 0..2 {
                 let detection = starts[1 - i].saturating_add(delay);
                 let too_late = detection.saturating_sub(starts[i]) > slot;
-                d.attempts += 1;
-                if too_late || d.attempts == 16 {
+                if repeater::backoff(link, i, too_late, detection.max(now), &mut self.rng) {
                     if too_late {
-                        link.late_drops[i] += 1;
                         late += 1;
                     } else {
                         excessive += 1;
                     }
-                    let frame = d.queue.pop_front().unwrap();
-                    d.queued_bytes -= frame.wire_len() as u64;
-                    d.attempts = 0;
                 }
-                let slots = self.rng.next_u64() % (1u64 << d.attempts.min(10));
-                let bits = 32 + link.config.interframe_gap_bits + slots * 512;
-                d.ready = detection.max(now).saturating_add(Duration::from_nanos(
-                    (bits * 1_000_000_000).div_ceil(link.rate),
-                ));
             }
-            link.excessive_drops += excessive;
             let drops = late + excessive;
             self.stats.frames_dropped += drops;
             self.log.push(LogEntry {
@@ -924,6 +936,9 @@ pub(crate) fn enqueue_and_start(
     };
 
     let link = &links[link_idx];
+    if link.repeater == Some(end) {
+        return TransmitOutcome::Dropped(DropReason::Incompatible);
+    }
     if link.rate == 0 || frame.payload.len() > link.mtu {
         let reason = if link.rate == 0 {
             DropReason::Incompatible
@@ -1005,7 +1020,11 @@ fn sense(link: &mut Link, time: SimTime, scheduler: &mut Scheduler<SimEvent>) {
     else {
         return;
     };
-    let window = link.config.latency.max(Duration::from_nanos(1));
+    let window = link
+        .config
+        .latency
+        .saturating_mul(if link.repeater.is_some() { 2 } else { 1 })
+        .max(Duration::from_nanos(1));
     let deadline = first.max(time.as_duration()).saturating_add(window);
     if link.arbitration.is_none_or(|old| deadline < old) {
         link.arbitration = Some(deadline);
@@ -1055,8 +1074,13 @@ pub(crate) fn start_tx(
     };
 
     let bytes = frame.wire_len();
+    let occupied = if links[link_idx].half {
+        bytes.max(64)
+    } else {
+        bytes
+    };
     let ser = Duration::from_nanos(
-        ((bytes as u128 * 8) * 1_000_000_000u128 / bandwidth.max(1) as u128) as u64,
+        ((occupied as u128 * 8) * 1_000_000_000u128 / bandwidth.max(1) as u128) as u64,
     );
     let ifg_time = Duration::from_nanos(
         ((ifg_bits as u128 * 1_000_000_000u128) / bandwidth.max(1) as u128) as u64,

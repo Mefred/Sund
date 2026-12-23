@@ -497,3 +497,12 @@ mode enter `vtp password coral`. After 35 seconds the client should have
 learned Blue, earning six points. Assign Fa0/3 to access VLAN 25 and check
 PC0 can ping 192.0.2.2 for the remaining four points. The checks grade live
 learning and connectivity. They do not enforce a specific password.
+
+### Shared Ethernet
+
+Open [hub.sund](hub.sund) and ping 192.0.2.2 from PC0. Select an ICMP
+echo request in the event log. Follow the two copies from H0 to PC1 and
+PC2. Only PC1 should answer. The activity grades delivery to PC1. To
+reproduce simultaneous traffic, run
+`cargo test -p sund-app --test physical hub_` for the three-sender
+contention, burst, replay and invalid-cabling cases.

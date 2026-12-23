@@ -61,7 +61,7 @@ worker.onmessage = ({ data: r }) => {
         .filter(Boolean)
         .join(" / ");
       models.push([
-        { pc: "Endpoints", switch: "Switches", router: "Routers" }[p.kind],
+        { pc: "Endpoints", switch: "Switches", hub: "Repeaters", router: "Routers" }[p.kind],
         p.key,
         p.name,
         info,
@@ -279,7 +279,7 @@ function library() {
     b.title = "Drag to canvas or click then place. Ethernet connections only.";
     b.innerHTML =
       icon(
-        cat === "Endpoints" ? "pc" : cat === "Switches" ? "switch" : "router",
+        cat === "Repeaters" ? "hub" : cat === "Endpoints" ? "pc" : cat === "Switches" ? "switch" : "router",
       ) +
       "<span>" +
       name +
@@ -496,7 +496,7 @@ function render() {
         (selected.includes(name) ? " selected" : "") +
         '"><title>' +
         esc(name) +
-        ' · Double click for terminal</title><rect x="-44" y="-36" width="88" height="90" rx="10"/><use x="-32" y="-27" width="64" height="54" href="#' +
+        (kind === "hub" ? " · Unmanaged repeater" : " · Double click for terminal") + '</title><rect x="-44" y="-36" width="88" height="90" rx="10"/><use x="-32" y="-27" width="64" height="54" href="#' +
         esc(kind) +
         '"/><text y="43">' +
         esc(name) +
@@ -703,7 +703,9 @@ function inspect() {
     esc(n.model || n.kind) +
     " · " +
     selected.length +
-    ' selected</small></span></div><button id="console" class="active">Open terminal ↘</button>' +
+    ' selected</small></span></div>' +
+    (n.kind === "hub" ? "<small>Unmanaged · shared 100 Mb/s half-duplex</small>" :
+      '<button id="console" class="active">Open terminal ↘</button>') +
     (n.kind === "pc"
       ? "<h4>IP configuration</h4>" +
         [
@@ -746,7 +748,7 @@ function inspect() {
           "</small></div>",
       )
       .join("");
-  on("console", focusShell);
+  if (n.kind !== "hub") on("console", focusShell);
   if (n.kind === "pc") {
     on("cache", () => run("ipconfig /displaydns"));
     on("flush", () => run("ipconfig /flushdns"));
@@ -781,13 +783,14 @@ function updateTerminal(t) {
   if (t.completion != null) $("line").value = t.completion;
 }
 function session() {
-  const name = current()?.name;
+  const hub = current()?.kind === "hub";
+  const name = hub ? null : current()?.name;
   if (active === name && name) return;
   active = name;
   $("line").value = "";
   $("line").disabled = !active;
   $("prompt").textContent = "";
-  $("output").textContent = name ? "" : "Select a device to start a terminal.";
+  $("output").textContent = hub ? "Unmanaged hub · no console" : name ? "" : "Select a device to start a terminal.";
   historyLines = [];
   index = 0;
   if (active) send("terminal", { name: active, line: "" });

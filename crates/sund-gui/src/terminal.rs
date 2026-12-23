@@ -269,6 +269,17 @@ impl SundApp {
 }
 impl SundApp {
     pub(super) fn open_console(&mut self, node: NodeId) {
+        if self
+            .studio
+            .net
+            .device(node)
+            .is_some_and(|d| d.is_repeater())
+        {
+            self.console_device = None;
+            self.console_focus = false;
+            self.notice("Unmanaged hub has no console".into());
+            return;
+        }
         self.console_device = Some(node);
         self.console_focus = true;
         self.console_input.clear();

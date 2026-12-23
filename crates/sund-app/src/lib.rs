@@ -88,7 +88,7 @@ fn build(doc: &TopologySpec) -> Result<Network, String> {
     if let Some(n) = doc
         .nodes
         .iter()
-        .find(|n| !matches!(n.kind.as_str(), "pc" | "router" | "switch"))
+        .find(|n| !matches!(n.kind.as_str(), "pc" | "router" | "switch" | "hub"))
     {
         return Err(format!("Unsupported device kind: {}", n.kind));
     }
@@ -216,6 +216,7 @@ impl Studio {
                     .find(|p| p.key == model)
                     .ok_or("Unsupported hardware")?;
                 let prefix = match profile.kind {
+                    "hub" => "H",
                     "pc" => "PC",
                     "router" => "R",
                     _ => "SW",
@@ -410,6 +411,9 @@ impl Studio {
             .iter()
             .position(|n| n.name == name)
             .ok_or("Unknown device")?;
+        if self.doc.nodes[idx].kind == "hub" {
+            return Err("Unmanaged hub has no console".into());
+        }
         let node = NodeId(idx as u32);
         let mut host = Host {
             net: &mut self.net,

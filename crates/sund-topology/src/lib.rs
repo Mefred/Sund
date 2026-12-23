@@ -267,6 +267,7 @@ impl TopologySpec {
                     serial_ports,
                 },
                 None => match kind {
+                    DeviceKind::Hub => DeviceModel::Hub,
                     DeviceKind::Switch => DeviceModel::Switch2960 {
                         fast_ports: 8,
                         gig_uplinks: 1,
@@ -279,6 +280,15 @@ impl TopologySpec {
                 },
             };
             let count = match (kind, &model) {
+                (DeviceKind::Hub, DeviceModel::Hub) => {
+                    if !node.config.is_empty() {
+                        return Err(BuildError::Format(format!(
+                            "{} is an unmanaged hub",
+                            node.name
+                        )));
+                    }
+                    8
+                }
                 (DeviceKind::Pc, DeviceModel::Pc) => 1,
                 (
                     DeviceKind::Switch,
@@ -356,6 +366,13 @@ impl TopologySpec {
             }
             if let Some(us) = link.latency_us {
                 config.latency = std::time::Duration::from_micros(us);
+            } else if [node_a, node_b]
+                .iter()
+                .any(|&id| net.device(id).is_some_and(|d| d.is_repeater()))
+            {
+                // Split the default cable delay across the two spokes. Four
+                // microseconds round trip stays inside a 100 Mb/s slot.
+                config.latency = std::time::Duration::from_micros(1);
             }
             if let Some(bytes) = link.queue_capacity_bytes {
                 config.queue_capacity_bytes = bytes;

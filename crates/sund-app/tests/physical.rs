@@ -156,3 +156,93 @@ fn duplex_upgrade_releases_reverse_queue() {
             .all(|d| !d.is_busy() && d.queue_len() == 0)
     );
 }
+
+#[test]
+fn hub_contends_repeats_and_replays_without_learning() {
+    let mut doc = sund_app::demo_spec();
+    doc.nodes[1].kind = "hub".into();
+    doc.nodes[1].model = Some(sund_topology::ModelSpec::Profile { id: 30 });
+    let mut third = doc.nodes[0].clone();
+    third.name = "Analyzer".into();
+    third.config.clear();
+    doc.nodes.push(third);
+    let mut arm = doc.links[0].clone();
+    arm.a.node = "Analyzer".into();
+    arm.b.port = "Fa0/3".into();
+    doc.links.push(arm);
+    let mut trials = vec![];
+    for bytes in [doc.to_json().into_bytes(), doc.to_sbf().unwrap()] {
+        let mut s = Studio::open("hub.sund", &bytes).unwrap().0;
+        assert!(s.terminal("SW0", "enable", false).is_err());
+        assert!(
+            s.net
+                .links()
+                .iter()
+                .all(|l| l.half && l.rate == 100_000_000)
+        );
+        for n in [0, 2, 3] {
+            let frame = Frame::new(
+                MacAddr([2, 0, 0, 0, 0, 99]),
+                MacAddr([2, 0, 0, 0, 0, n]),
+                EtherType::Other(0x9000),
+                vec![0; 128],
+            );
+            s.net.transmit_as(NodeId(n as u32), 0, frame);
+        }
+        assert!(s.net.run_bounded(std::time::Duration::from_secs(1), 500));
+        assert!(s.net.links().iter().all(|l| l.collisions > 0));
+        let rx = s
+            .net
+            .log()
+            .entries()
+            .filter(|e| matches!(e.kind, sund_sim::LogKind::FrameRx) && e.node != Some(NodeId(1)))
+            .map(|e| (e.node, e.time, e.text.clone()))
+            .collect::<Vec<_>>();
+        for n in [0, 2, 3] {
+            assert_eq!(
+                rx.iter()
+                    .filter(|(id, _, _)| *id == Some(NodeId(n)))
+                    .count(),
+                2,
+                "{rx:?}"
+            );
+        }
+        trials.push(rx);
+        assert!(command(&mut s, "PC0", "ping 192.168.1.2").contains("Lost = 0 (0% loss)"));
+    }
+    assert_eq!(trials[0], trials[1]);
+}
+
+#[test]
+fn hub_bursts_serialize_and_invalid_connections_fail() {
+    let bytes = include_bytes!("../../../labs/hub.sund");
+    let mut s = Studio::open("hub.sund", bytes).unwrap().0;
+    assert!(s.grade().unwrap().contains("Score 10/10"));
+    for _ in 0..8 {
+        for n in 1..=3 {
+            send(&mut s, n, 200);
+        }
+    }
+    assert!(s.net.run_bounded(std::time::Duration::from_secs(1), 2000));
+    for id in 1..=3 {
+        let received = s
+            .net
+            .log()
+            .entries()
+            .filter(|e| {
+                e.node == Some(NodeId(id))
+                    && matches!(e.kind, sund_sim::LogKind::FrameRx)
+                    && e.text.contains("0x9000")
+            })
+            .count();
+        assert_eq!(received, 16);
+    }
+    let mut bad = s.doc.clone();
+    bad.nodes[1].kind = "hub".into();
+    bad.nodes[1].config.clear();
+    bad.links[0].a.port = "Fa0/1".into();
+    assert!(Studio::new(bad).is_err());
+    let mut bad = s.doc.clone();
+    bad.nodes[0].config.push("hostname Managed".into());
+    assert!(Studio::new(bad).is_err());
+}

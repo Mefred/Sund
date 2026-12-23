@@ -37,7 +37,7 @@ differences are validated by controlled observation where possible (see
 | IPv4 forwarding, longest-prefix | 🔶 | Configurable egress MTU, fragmentation, bounded reassembly and quoted PMTU feedback. Fragmentation of packets with options remains unsupported |
 | Floating static routes | 🔶 | Recursive IPv4 next hops, static ECMP by address pair, administrative failover and physical interface tracking. No IP SLA tracking |
 | Router-on-a-stick | 🔶 | IPv4 and IPv6 over tagged and native Ethernet subinterfaces. No QinQ |
-| Physical Ethernet | 🔶 | Speed and duplex selection, half-duplex carrier sensing and seeded binary exponential backoff, serial compatibility checks and explicit switch MTUs. Point-to-point only, no electrical model |
+| Physical Ethernet | 🔶 | Speed and duplex selection, half-duplex carrier sensing and seeded binary exponential backoff, serial compatibility checks and explicit switch MTUs. Per-station late drops and a shared eight-port hub. No cascaded repeaters or electrical model |
 | DHCP snooping and ingress protection | 🔶 | Circuit-ID Option 82, fixed-window rate limits, binding-backed DAI and source validation, RA Guard. No static source bindings or remote-ID policy. RA Guard conservatively drops IPv6 fragments |
 | Storm control | 🔶 | Broadcast, multicast and unknown unicast PPS thresholds with filter or shutdown. No percentage thresholds |
 | CDP and LLDP | 🔶 | Opt-in CDPv2 and LLDP Ethernet subsets on routers and switches. Identity, port, capabilities, hold time, expiry. No independent hardware validation |

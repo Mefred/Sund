@@ -44,7 +44,7 @@ impl SundApp {
                 let d = self.studio.net.device(*id);
                 let kind_color = match d.map(|d| d.kind_name()) {
                     Some("Router") => theme::ROUTER,
-                    Some("Switch") => theme::SWITCH,
+                    Some("Switch" | "Hub") => theme::SWITCH,
                     _ => theme::PC,
                 };
                 (
@@ -210,6 +210,15 @@ impl SundApp {
                                 Default::default(),
                             ));
                             match *kind {
+                                "Hub" => {
+                                    window.paint_quad(fill(rect(-24., -7., 48., 2.), *color));
+                                    for col in 0..8 {
+                                        window.paint_quad(fill(
+                                            rect(-24. + col as f32 * 6., 0., 4., 6.),
+                                            *color,
+                                        ));
+                                    }
+                                }
                                 "Switch" => {
                                     for col in 0..6 {
                                         for row in 0..2 {

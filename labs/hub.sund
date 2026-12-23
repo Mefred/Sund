@@ -1,0 +1,97 @@
+{
+  "format": "sund",
+  "format_version": 1,
+  "name": "Shared Ethernet",
+  "positions": {
+    "H0": [
+      430,
+      310
+    ],
+    "PC0": [
+      170,
+      310
+    ],
+    "PC1": [
+      690,
+      310
+    ],
+    "PC2": [
+      430,
+      130
+    ]
+  },
+  "nodes": [
+    {
+      "name": "H0",
+      "kind": "hub"
+    },
+    {
+      "name": "PC0",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.1 255.255.255.0"
+      ]
+    },
+    {
+      "name": "PC1",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.2 255.255.255.0"
+      ]
+    },
+    {
+      "name": "PC2",
+      "kind": "pc",
+      "config": [
+        "ipconfig /ip 192.0.2.3 255.255.255.0"
+      ]
+    }
+  ],
+  "links": [
+    {
+      "a": {
+        "node": "PC0",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "H0",
+        "port": "Fa0/1"
+      }
+    },
+    {
+      "a": {
+        "node": "PC1",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "H0",
+        "port": "Fa0/2"
+      }
+    },
+    {
+      "a": {
+        "node": "PC2",
+        "port": "Fa0"
+      },
+      "b": {
+        "node": "H0",
+        "port": "Fa0/3"
+      }
+    }
+  ],
+  "activity": {
+    "instructions": "Ping PC1 from PC0. Inspect the event log at PC2. The hub repeats even known unicast traffic to the third station.",
+    "objectives": [
+      {
+        "title": "Reach PC1 through the hub",
+        "points": 10,
+        "check": {
+          "type": "connectivity",
+          "to": "192.0.2.2",
+          "min_success_pct": 100,
+          "from": "PC0"
+        }
+      }
+    ]
+  }
+}

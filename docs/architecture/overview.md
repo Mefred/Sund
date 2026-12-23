@@ -380,3 +380,15 @@ switch and link path. The test checks Linux elected Sund, raises the
 Linux bridge's election preference, then verifies Sund accepts the new
 root and recovers after advertisements stop. The peer exercises classic
 common-tree fallback only.
+
+### Repeater domains
+
+A cable to an unmanaged hub stores which end is the repeater. When the
+carrier timer fires, the network examines the hub's attached ports in
+port order. A busy sender defers other stations. Simultaneous contenders
+snapshot signal arrival times before any station chooses a retry slot.
+The same backoff function handles shared and direct Ethernet. Successful
+frames fan out after ingress serialization, with egress propagation,
+media loss and MTU checks per spoke. The hub never learns addresses.
+The topology builder defaults to one microsecond per spoke. Hubs are
+fixed at 100 Mb/s half-duplex and cannot be cascaded.

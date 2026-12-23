@@ -12,6 +12,8 @@ Start with [Routed campus uplinks](labs/routed-bundle.sund) for dual-stack
 EtherChannel or [Guarded classroom](labs/guarded.sund) for LLDP, DHCP
 snooping and access-port protection. Both labs are in the native and browser menus.
 
+Try [Shared Ethernet](labs/hub.sund) to trace unicast repetition across a hub.
+
 Try [Root Guard and PortFast](labs/guards.sund), [MST path sharing](labs/mst.sund)
 and [DTP and VTP](labs/trunk.sund). Diagnose a [VTP password fault](labs/vtp-auth.sund)
 for a graded troubleshooting exercise. See the

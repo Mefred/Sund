@@ -522,3 +522,15 @@ drops selected packets with a trace reason. Idle limits in virtual seconds
 are 60 for ICMP, 120 for UDP and 300 for TCP. TCP translation operates
 on segments without connection tracking. No address pools, port forwarding,
 hairpinning, fragment translation or translation of ICMP error quotations.
+
+### Shared Ethernet lab
+
+The [hub lab](../../labs/hub.sund) connects three PCs to profile 30, an
+unmanaged eight-port 100 Mb/s half-duplex repeater. It participates in
+one collision domain. The scheduler compares waiting transmitters before
+committing delivery, backs off colliding stations and repeats a successful
+frame to every other compatible port without consulting the destination MAC.
+An egress spoke adds propagation delay without another serialization delay.
+A hub has no terminal or configuration. Cascading hubs is unsupported.
+Spokes default to one microsecond each. Use equal cable delays for contention experiments. Each spoke estimates
+the sensing window as twice its own delay.

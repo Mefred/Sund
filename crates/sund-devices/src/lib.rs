@@ -16,6 +16,7 @@ pub mod acl;
 mod datagram;
 pub mod diagnostics;
 pub mod discovery;
+mod hub;
 pub mod inspection;
 pub mod ip_stack;
 pub mod ipv6;
@@ -49,6 +50,7 @@ pub use switch_kernel::{PortMode, SwitchKernel, SwitchPort};
 /// The class of a device.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DeviceKind {
+    Hub,
     /// End host (desktop PC).
     Pc,
     /// Layer 2 switch.
@@ -67,6 +69,7 @@ impl DeviceKind {
     /// Parses a kind from a lowercase name, as used in topology files.
     pub fn parse(s: &str) -> Option<DeviceKind> {
         match s.to_ascii_lowercase().as_str() {
+            "hub" => Some(DeviceKind::Hub),
             "pc" | "desktop" | "laptop" => Some(DeviceKind::Pc),
             "switch" | "l2-switch" => Some(DeviceKind::Switch),
             "router" => Some(DeviceKind::Router),
@@ -80,6 +83,7 @@ impl DeviceKind {
     /// Canonical lowercase name.
     pub const fn as_str(self) -> &'static str {
         match self {
+            DeviceKind::Hub => "hub",
             DeviceKind::Pc => "pc",
             DeviceKind::Switch => "switch",
             DeviceKind::Router => "router",
@@ -93,6 +97,7 @@ impl DeviceKind {
 /// Model parameters used when instantiating a device.
 #[derive(Clone, Debug)]
 pub enum DeviceModel {
+    Hub,
     /// Generic PC with one FastEthernet port.
     Pc,
     Multilayer {
@@ -137,6 +142,7 @@ pub fn create_device(
     name: String,
 ) -> Box<dyn Device> {
     match (kind, model) {
+        (DeviceKind::Hub, DeviceModel::Hub) => Box::new(hub::Hub::new(node, name)),
         (DeviceKind::Pc, _) => Box::new(Pc::new(node, name)),
         (
             DeviceKind::Switch | DeviceKind::L3Switch,

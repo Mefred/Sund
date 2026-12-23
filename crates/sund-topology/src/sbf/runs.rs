@@ -16,7 +16,8 @@ pub(super) fn candidate(raw: &[u8], offsets: &[usize]) -> Option<Vec<u8>> {
         let (code, len) = match kind {
             0 => (0, 1),
             1 => (1, 2),
-            _ => (3, 2),
+            2 => (3, 2),
+            _ => return None, // The legacy prefix code has no hub symbol.
         };
         let flags = (raw[i] >> 2) | (u8::from(raw[i + 1] == 1) << 3);
         let tag = code | (flags << len);

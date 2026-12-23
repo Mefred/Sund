@@ -130,7 +130,7 @@ function activityPanel() {
       const source = field("source");
       source.replaceChildren();
       for (const n of view.nodes.filter((n) =>
-        kind ? n.kind === kind : n.kind !== "switch",
+        kind ? n.kind === kind : n.kind !== "switch" && n.kind !== "hub",
       ))
         source.add(
           new Option(n.name, n.name, false, n.name === (c.device || c.from)),

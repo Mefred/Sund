@@ -29,13 +29,13 @@ and compressor version. Readers reject unknown versions and trailing data.
 
 1. **Title and count.** Write the title string and total device count.
 2. **Device runs.** Repeat until the total is reached. A tag byte has kind
-   0 PC, 1 switch or 2 router in bits 0–1, model in bits 2–3 and custom names
+   0 PC, 1 switch, 2 router or 3 hub in bits 0–1, model in bits 2–3 and custom names
    in bit 4. Remaining bits are zero. Write positive run length then model.
    Model 0 uses defaults. Model 1 uses two little-endian u16 counts for switch
    Fast Ethernet and Gigabit, or router Gigabit and serial. Model 2 uses three
    such router counts for Fast Ethernet, Gigabit and serial. Model 3 uses one
    [stable profile ID](../../crates/sund-topology/src/catalog.rs). Names default
-   to PC, SW or R plus the per-kind ordinal starting at 0, including renamed
+   to PC, SW, R or H plus the per-kind ordinal starting at 0, including renamed
    devices in the count. If bit 4 is set, write override count then pairs of
    run-local index and name string.
    With flag bit 2, write the run count and then a single packed column of
@@ -156,3 +156,9 @@ authentication, confidentiality or tamper resistance. Local scores are editable.
 A future private grader could accept a lab revision ID and submitted configuration,
 rebuild a trusted initial lab with server-held rules, and return a signed result.
 This would be an optional service separate from offline practice.
+
+The unmanaged eight-port repeater uses the previously reserved kind 3,
+with model 0 or catalog profile 30. Its name prefix is H. The optional
+three-symbol Huffman column cannot represent a hub, so files containing
+one use regular runs. Existing PC, switch and router codes are unchanged.
+Readers predating kind 3 reject files containing a hub.

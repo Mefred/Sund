@@ -38,6 +38,7 @@ impl Profile {
     }
     pub fn hardware(&self) -> DeviceModel {
         match self.kind {
+            "hub" => DeviceModel::Hub,
             "pc" => DeviceModel::Pc,
             "switch" if self.multilayer => DeviceModel::Multilayer {
                 fast_ports: self.fast,
@@ -67,6 +68,7 @@ pub static PROFILES: &[Profile] = &[
     Profile::new(16, "3560", "3560 Multilayer", "switch", (24, 2, 0)).routed(),
     Profile::new(17, "3650", "3650 Multilayer", "switch", (0, 24, 0)).routed(),
     Profile::new(18, "l3", "Gigabit L3", "switch", (0, 8, 0)).routed(),
+    Profile::new(30, "hub", "100BASE-TX Hub 8", "hub", (8, 0, 0)),
     Profile::new(20, "router", "2911 Router", "router", (0, 2, 2)),
     Profile::new(21, "1841", "1841 Router", "router", (2, 0, 0)),
     Profile::new(22, "1941", "1941 Router", "router", (0, 2, 0)),

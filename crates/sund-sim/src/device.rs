@@ -110,6 +110,9 @@ impl PortType {
 /// timers fires. All interaction with the rest of the simulation goes
 /// through [`NetCtx`].
 pub trait Device {
+    fn is_repeater(&self) -> bool {
+        false
+    }
     /// Whether this endpoint participates in bridge control on point-to-point links.
     fn is_bridge(&self) -> bool {
         false

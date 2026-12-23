@@ -163,6 +163,7 @@ pub struct Link {
     /// Effective bit rate, or zero when forced endpoint settings conflict.
     pub rate: u64,
     pub half: bool,
+    pub(crate) repeater: Option<u8>,
     pub collisions: u64,
     pub excessive_drops: u64,
     pub late_drops: [u64; 2],
@@ -181,6 +182,7 @@ impl Link {
             b,
             rate: config.bandwidth_bps,
             half: false,
+            repeater: None,
             collisions: 0,
             excessive_drops: 0,
             late_drops: [0; 2],

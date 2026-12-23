@@ -10,8 +10,8 @@ const LIMIT: usize = 16 * 1024 * 1024;
 const NODES: usize = 65535;
 const LINKS: usize = 262144;
 const LINES: usize = 262144;
-const PREFIXES: [&str; 3] = ["PC", "SW", "R"];
-const KINDS: [&str; 3] = ["pc", "switch", "router"];
+const PREFIXES: [&str; 4] = ["PC", "SW", "R", "H"];
+const KINDS: [&str; 4] = ["pc", "switch", "router", "hub"];
 const OPS: [&str; 10] = [
     "exit",
     "no shutdown",
@@ -257,7 +257,7 @@ fn raw(doc: &TopologySpec, offsets: &mut Vec<usize>) -> Result<(Vec<u8>, Sizes)>
     };
     let mut ids = HashMap::new();
     let mut i = 0;
-    let mut seq = [0usize; 3];
+    let mut seq = [0usize; 4];
     while i < doc.nodes.len() {
         let n = &doc.nodes[i];
         let kind = KINDS
@@ -425,7 +425,7 @@ fn decode_raw(data: &[u8], flags: u8) -> Result<TopologySpec> {
         None
     };
     let has_activity = flags & 2 != 0;
-    let mut seq = [0; 3];
+    let mut seq = [0; 4];
     let mut total_ports = 0usize;
     while doc.nodes.len() < count {
         let (tag, singleton) = match &mut column {
@@ -433,7 +433,7 @@ fn decode_raw(data: &[u8], flags: u8) -> Result<TopologySpec> {
             None => (r.byte()?, false),
         };
         let kind = (tag & 3) as usize;
-        if tag > 31 || kind >= 3 {
+        if tag > 31 {
             return Err("unknown hardware");
         }
         let n = if singleton {
@@ -446,7 +446,7 @@ fn decode_raw(data: &[u8], flags: u8) -> Result<TopologySpec> {
         }
         let mut port = || -> Result<u16> { Ok(u16::from_le_bytes(r.take(2)?.try_into().unwrap())) };
         let (m, num) = match (kind, tag >> 2 & 3) {
-            (_, 0) => (None, [1, 9, 4][kind]),
+            (_, 0) => (None, [1, 9, 4, 8][kind]),
             (_, 3) => {
                 let id = r.count(65535)? as u16;
                 let p = catalog::by_id(id)

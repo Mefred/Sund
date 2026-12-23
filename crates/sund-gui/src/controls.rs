@@ -143,7 +143,7 @@ impl SundApp {
                 p.key,
                 match p.kind {
                     "pc" => theme::PC,
-                    "switch" => theme::SWITCH,
+                    "switch" | "hub" => theme::SWITCH,
                     _ => theme::ROUTER,
                 },
             )
@@ -390,17 +390,20 @@ impl SundApp {
         }
         if let Some(id) = self.selection {
             if let Some(device) = self.studio.net.device(id) {
-                panel = panel
-                    .child(SharedString::from(format!(
-                        "{} · {}",
-                        device.name(),
-                        device.kind_name()
-                    )))
-                    .child(self.tool_button(cx, "Console", move |a, c| {
+                panel = panel.child(SharedString::from(format!(
+                    "{} · {}",
+                    device.name(),
+                    device.kind_name()
+                )));
+                if device.is_repeater() {
+                    panel = panel.child("Shared 100 Mb/s · half-duplex");
+                } else {
+                    panel = panel.child(self.tool_button(cx, "Console", move |a, c| {
                         a.bottom = true;
                         a.open_console(id);
                         c.notify()
                     }));
+                }
                 if device.kind_name() == "PC" {
                     for (label, cmd) in [
                         ("IP address", "ipconfig /ip "),
