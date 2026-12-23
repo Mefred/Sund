@@ -22,6 +22,12 @@ pub struct Snooping {
     pub bindings: BTreeMap<(u16, [u8; 6]), (Ipv4Addr, u16, Duration)>,
 }
 impl Snooping {
+    /// Both pending requests and leases are scoped to the attachment that
+    /// authorized them. A late ACK must not revive a detached client.
+    pub fn revalidate(&mut self, valid: impl Fn(u16, u16) -> bool) {
+        self.pending.retain(|&(v, _), b| valid(v, b.1));
+        self.bindings.retain(|&(v, _), b| valid(v, b.1));
+    }
     pub fn remove_vlan(&mut self, v: u16) {
         self.bindings.retain(|(id, _), _| *id != v);
         self.pending.retain(|(id, _), _| *id != v);
@@ -96,6 +102,7 @@ impl Snooping {
                     .get(&key)
                     .is_some_and(|b| b.1 == port && b.0 == msg.ciaddr)
             {
+                self.pending.remove(&key);
                 self.bindings.remove(&key);
             }
         } else if msg.op == Op::BootReply

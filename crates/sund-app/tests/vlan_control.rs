@@ -129,8 +129,24 @@ fn vtp_domain_revision_deletion_and_trunk_forwarding() {
             .contains("read-only")
     );
     cmd(&mut s, "SW2", "end");
+    let table = &mut s
+        .net
+        .device_as_mut::<Switch>(NodeId(2))
+        .unwrap()
+        .kernel
+        .snooping
+        .bindings;
+    for (v, i) in [(25, 2), (1, 0)] {
+        table.insert(
+            (v, [2; 6]),
+            ("192.0.2.2".parse().unwrap(), i, Duration::from_secs(500)),
+        );
+    }
     config(&mut s, "SW1", &["no vlan 25"]);
     run(&mut s, 4);
+    let table = &sw(&s, 2).snooping.bindings;
+    assert!(!table.contains_key(&(25, [2; 6])));
+    assert!(table.contains_key(&(1, [2; 6])));
     assert!(!sw(&s, 2).vlans.contains_key(&25));
     assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 0"));
 }

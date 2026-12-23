@@ -1010,7 +1010,10 @@ impl CliSession {
                             key == g && matches!(m, ChannelMode::Active | ChannelMode::Passive)
                         })
                     });
+                    k.snooping.forget(i);
                     k.channels.invalidate(i);
+                    k.snooping
+                        .revalidate(|_, j| k.channels.logical(j).is_some());
                     k.tree.invalidate(i);
                     k.topology_change();
                     None
@@ -1231,6 +1234,7 @@ impl CliSession {
                         }
                     } else if let Mode::IfConfig(i) = self.mode {
                         if on {
+                            p.forget(i);
                             p.trusted.insert(i);
                         } else {
                             p.trusted.remove(&i);
@@ -2215,6 +2219,7 @@ impl CliSession {
                     Some(1) => host.write_line("% Default VLAN 1 may not be deleted"),
                     Some(id @ 2..=4094) => {
                         with_switch(host, |s| {
+                            s.kernel.snooping.remove_vlan(id);
                             if s.kernel.vlans.remove(&id).is_some() {
                                 s.kernel.vtp.edited();
                             }

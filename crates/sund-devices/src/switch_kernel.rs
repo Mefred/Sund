@@ -321,7 +321,8 @@ impl SwitchKernel {
 
     pub fn flush_tree_changes(&mut self) {
         let tree = &self.tree;
-        let changed = |v| tree.instance(v).is_none_or(|t| t.flush);
+        // Every MST instance depends on the common tree at a region boundary.
+        let changed = |v| (tree.mst && tree.flush) || tree.instance(v).is_none_or(|t| t.flush);
         self.mac_table
             .retain(|(v, _), e| e.entry_type != "DYNAMIC" || !changed(*v));
         self.pending.retain(|p| !changed(p.vlan));

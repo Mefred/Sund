@@ -1177,3 +1177,69 @@ fn three_regions_compare_external_cost_and_recover() {
         assert!(cmd(&mut s, "PC0", "ping 192.0.2.2").contains("Received = 4"));
     }
 }
+
+#[test]
+fn redundant_mst_regions_reconverge_after_internal_and_external_failures() {
+    let mut d = mst_lab().doc;
+    let old = d.links[..3].to_vec();
+    for i in 0..3 {
+        let mut sw = d.nodes[i].clone();
+        sw.name = format!("East{i}");
+        sw.config.extend([
+            "spanning-tree mst configuration".into(),
+            "name East".into(),
+            "exit".into(),
+        ]);
+        d.nodes.push(sw);
+    }
+    for mut l in old {
+        for e in [&mut l.a, &mut l.b] {
+            e.node = e.node.replace("SW", "East");
+        }
+        d.links.push(l);
+    }
+    d.links[4].b.node = "East2".into();
+    for i in 0..2 {
+        let mut l = d.links[0].clone();
+        l.a = sund_topology::Endpoint::new(&format!("SW{i}"), "Fa0/4");
+        l.b = sund_topology::Endpoint::new(&format!("East{i}"), "Fa0/4");
+        d.links.push(l);
+        for j in [i, 5 + i] {
+            d.nodes[j].config.extend([
+                "interface Fa0/4".into(),
+                "switchport mode trunk".into(),
+                "exit".into(),
+            ]);
+        }
+    }
+    let mut s = Studio::open("regions.sbf", &d.to_sbf().unwrap()).unwrap().0;
+    for failure in [None, Some((5, 0)), Some((0, 3)), Some((2, 1))] {
+        if let Some((n, i)) = failure {
+            s.net.disconnect(NodeId(n), i).unwrap();
+        }
+        run(&mut s, 55);
+        let tree = |n| &s.net.device_as::<Switch>(NodeId(n)).unwrap().kernel.tree;
+        for i in [0, 1, 2, 5, 6, 7] {
+            assert_eq!(tree(i).root, tree(0).root, "{failure:?} node {i}");
+            for vlan in [10, 20] {
+                let local = if i < 5 { 0 } else { 5 };
+                assert_eq!(
+                    tree(i).instance(vlan).unwrap().root,
+                    tree(local).instance(vlan).unwrap().root
+                );
+                assert_ne!(
+                    tree(0).instance(vlan).unwrap().root,
+                    tree(5).instance(vlan).unwrap().root
+                );
+            }
+        }
+        let out = cmd(&mut s, "PC0", "ping 192.0.2.2");
+        assert!(
+            out.lines()
+                .rev()
+                .take(5)
+                .any(|l| l.contains("Received = 4")),
+            "{failure:?} {out}"
+        );
+    }
+}

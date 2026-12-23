@@ -130,6 +130,7 @@ impl SwitchKernel {
             }
         }
         for i in expired {
+            self.snooping.forget(i);
             self.tree.invalidate(i);
             self.vtp.updates.remove(&i);
             self.mac_table
@@ -188,6 +189,7 @@ impl SwitchKernel {
                 } else {
                     PortMode::Access(p.dtp.access)
                 };
+                self.snooping.forget(i);
                 self.tree.invalidate(i);
                 self.vtp.updates.remove(&i);
                 self.topology_change();
@@ -265,6 +267,9 @@ impl SwitchKernel {
                 }
                 self.vlans.retain(|&v, _| v > 1005);
                 self.vlans.append(&mut u.vlans);
+                self.snooping.revalidate(|v, i| {
+                    self.vlans.contains_key(&v) && self.ports[i as usize].carries(v)
+                });
                 v.revision = rev;
                 v.accepted += 1;
                 v.next = Duration::ZERO;

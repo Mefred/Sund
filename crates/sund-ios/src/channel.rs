@@ -44,6 +44,7 @@ pub fn convert(k: &mut SwitchKernel, i: u16, route: bool) -> Result<(), String> 
     }
     p.mode = PortMode::Access(1);
     p.dtp = Default::default();
+    k.snooping.forget(i);
     p.routed = route;
     k.tree.invalidate(i);
     k.topology_change();
@@ -133,6 +134,7 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
                 };
                 if changed {
                     for i in members {
+                        k.snooping.forget(i);
                         k.channels.invalidate(i);
                         k.tree.invalidate(i);
                     }

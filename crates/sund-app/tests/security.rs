@@ -487,3 +487,31 @@ fn snooping_renewal_release_and_admin_reset() {
     config(&mut s, &["int fa0/1", "switchport access vlan 22"]);
     assert!(sw(&s).snooping.bindings.is_empty());
 }
+
+#[test]
+fn lease_does_not_follow_a_port_into_a_bundle() {
+    let mut s = lab();
+    config(&mut s, &["ip dhcp snooping", "ip dhcp snooping vlan 1"]);
+    let key = (1, mac(1).0);
+    let unrelated = (1, mac(2).0);
+    let policy = &mut s
+        .net
+        .device_as_mut::<Switch>(NodeId(0))
+        .unwrap()
+        .kernel
+        .snooping;
+    for (k, i) in [(key, 0), (unrelated, 1)] {
+        policy.bindings.insert(
+            k,
+            (
+                "192.0.2.2".parse().unwrap(),
+                i,
+                std::time::Duration::from_secs(60),
+            ),
+        );
+    }
+    config(&mut s, &["int fa0/1", "channel-group 1 mode on"]);
+    let leases = &sw(&s).snooping.bindings;
+    assert!(!leases.contains_key(&key));
+    assert!(leases.contains_key(&unrelated));
+}

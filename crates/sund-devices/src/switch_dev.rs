@@ -388,6 +388,10 @@ impl Device for Switch {
             crate::stp::TICK => {
                 self.kernel.control_tick(ctx);
                 if self.kernel.channels.tick(ctx, &self.kernel.ports) {
+                    let ch = &self.kernel.channels;
+                    self.kernel
+                        .snooping
+                        .revalidate(|_, i| ch.logical(i).is_some());
                     self.kernel.topology_change();
                     for &i in self.kernel.channels.config.keys() {
                         if self.kernel.channels.logical(i) != Some(i) {

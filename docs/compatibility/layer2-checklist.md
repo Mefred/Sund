@@ -25,7 +25,7 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] MST internal instance elections and mapping
 - [x] MST revision boundary and return to internal forwarding
 - [x] Three single-switch MST regions, external cost changes and recovery
-- [ ] Multiple regions with redundant internal paths
+- [x] Multiple regions with redundant internal paths
 - [ ] Standards wire interoperability with independent implementations
 
 ## VLANs and aggregation
@@ -54,7 +54,7 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] DHCP snooping Option 82 and rate limits
 - [x] Binding expiry and cable removal
 - [x] Renewal ACK, mismatched and valid release, port shutdown and access VLAN reassignment
-- [ ] Binding revalidation after aggregate membership and VTP changes
+- [x] Binding revalidation after aggregate membership and VTP changes
 - [x] Dynamic ARP Inspection
 - [x] IP Source Guard
 - [x] IPv6 RA Guard
