@@ -90,6 +90,8 @@ pub enum TransmitOutcome {
 #[derive(Clone, Debug)]
 pub struct LinkDirection {
     pub(crate) queue: VecDeque<Frame>,
+    pub(crate) attempts: u8,
+    pub(crate) ready: std::time::Duration,
     pub(crate) queued_bytes: u64,
     /// Absolute virtual time until which the medium is occupied.
     pub(crate) busy_until: Option<std::time::Duration>,
@@ -100,6 +102,8 @@ impl LinkDirection {
         LinkDirection {
             queue: VecDeque::new(),
             queued_bytes: 0,
+            attempts: 0,
+            ready: std::time::Duration::ZERO,
             busy_until: None,
         }
     }
@@ -159,6 +163,9 @@ pub struct Link {
     /// Effective bit rate, or zero when forced endpoint settings conflict.
     pub rate: u64,
     pub half: bool,
+    pub collisions: u64,
+    pub excessive_drops: u64,
+    pub(crate) arbitration: Option<std::time::Duration>,
     pub mtu: usize,
     /// Per-direction runtime state. Index 0 = A→B, 1 = B→A.
     pub directions: [LinkDirection; 2],
@@ -173,6 +180,9 @@ impl Link {
             b,
             rate: config.bandwidth_bps,
             half: false,
+            collisions: 0,
+            excessive_drops: 0,
+            arbitration: None,
             mtu: usize::MAX,
             config,
             directions: [LinkDirection::new(), LinkDirection::new()],

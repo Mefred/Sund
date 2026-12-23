@@ -337,3 +337,7 @@ discovery neighbors, rate counters and learned multicast listeners remain
 runtime state. Multicast snooping learns query ports for 255 seconds and
 listeners for 260 seconds. A leave reduces membership to two seconds unless
 refreshed. Unknown groups and link-local control traffic continue to flood.
+
+### Half-duplex Ethernet
+
+A shared link waits one sensing window before committing a transmission. This adds the configured one-way latency capped at 256 bit times, with a one-nanosecond minimum. Competing heads remain queued on collision. Each station draws from the simulation RNG using a 512-bit slot, a window doubling through attempt ten, a 32-bit jam and the configured gap. The sixteenth collision drops that head. Link counters appear on both endpoints in `show interfaces`. This model covers two endpoints. Shared repeater domains and late collisions remain outside its scope.

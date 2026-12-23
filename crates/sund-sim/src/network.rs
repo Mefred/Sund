@@ -283,9 +283,11 @@ impl Network {
             rate.min(link.config.bandwidth_bps)
         };
         if link.rate == 0 {
+            link.arbitration = None;
             for dir in &mut link.directions {
                 self.stats.frames_dropped += dir.queue.len() as u64;
                 dir.queue.clear();
+                dir.attempts = 0;
                 dir.queued_bytes = 0;
             }
         }
@@ -489,6 +491,7 @@ impl Network {
             SimEvent::FrameArrived { link, port, frame } => {
                 self.deliver_frame(LinkId(link), port, frame)
             }
+            SimEvent::Carrier { link } => self.resolve_carrier(link, time),
             SimEvent::LinkTxDone { link, end } => self.on_link_tx_done(link, end, time),
             SimEvent::Timer { node, timer } => self.on_device_timer(node, timer),
         }
@@ -752,15 +755,10 @@ impl Network {
         // This event is the completion of the current occupancy window;
         // each window schedules exactly one completion event.
         self.links[idx].directions[end as usize].busy_until = None;
-        let link = &self.links[idx];
-        if link.half && link.directions[1 - end as usize].is_busy() {
+        if self.links[idx].half {
+            sense(&mut self.links[idx], time, &mut self.scheduler);
             return;
         }
-        let end = if link.half && !link.directions[1 - end as usize].queue.is_empty() {
-            1 - end
-        } else {
-            end
-        };
         if !self.links[idx].directions[end as usize].queue.is_empty() {
             start_tx(
                 &mut self.links,
@@ -772,6 +770,77 @@ impl Network {
                 &mut self.log,
                 &mut self.stats,
             );
+        }
+    }
+
+    fn resolve_carrier(&mut self, id: u32, time: SimTime) {
+        let Some(idx) = crate::link::locate(&self.links, LinkId(id)) else {
+            return;
+        };
+        let link = &mut self.links[idx];
+        let now = time.as_duration();
+        // A new arrival can advance the deadline during another station's backoff.
+        if link.arbitration != Some(now) {
+            return;
+        }
+        link.arbitration = None;
+        if link.rate == 0 {
+            return;
+        }
+        let contenders = link
+            .directions
+            .each_ref()
+            .map(|d| !d.is_busy() && !d.queue.is_empty() && (!link.half || d.ready < now));
+        if link.half && contenders == [true, true] {
+            link.collisions += 1;
+            let mut drops = 0;
+            for d in &mut link.directions {
+                d.attempts += 1;
+                if d.attempts == 16 {
+                    let frame = d.queue.pop_front().unwrap();
+                    d.queued_bytes -= frame.wire_len() as u64;
+                    d.attempts = 0;
+                    drops += 1;
+                }
+                let slots = self.rng.next_u64() % (1u64 << d.attempts.min(10));
+                let bits = 32 + link.config.interframe_gap_bits as u64 + slots * 512;
+                d.ready = now.saturating_add(Duration::from_nanos(
+                    (bits * 1_000_000_000).div_ceil(link.rate),
+                ));
+            }
+            link.excessive_drops += drops;
+            self.stats.frames_dropped += drops;
+            self.log.push(LogEntry {
+                flight: None,
+                time,
+                kind: if drops > 0 {
+                    LogKind::FrameDrop
+                } else {
+                    LogKind::Info
+                },
+                node: None,
+                port: None,
+                text: format!(
+                    "Half-duplex collision on {}, backoff, {drops} excessive collision drops",
+                    link.summary()
+                ),
+            });
+            sense(link, time, &mut self.scheduler);
+            return;
+        }
+        for (end, send) in contenders.into_iter().enumerate() {
+            if send {
+                start_tx(
+                    &mut self.links,
+                    idx,
+                    end as u8,
+                    time,
+                    &mut self.scheduler,
+                    &mut self.rng,
+                    &mut self.log,
+                    &mut self.stats,
+                );
+            }
         }
     }
 
@@ -876,15 +945,50 @@ pub(crate) fn enqueue_and_start(
     }
     {
         let dir = &mut links[link_idx].directions[end as usize];
+        if dir.queue.is_empty() {
+            dir.ready = now.as_duration();
+        }
         dir.queue.push_back(frame);
         dir.queued_bytes += frame_bytes;
     }
 
     // If the direction is idle, start transmission now.
-    if !busy {
+    if links[link_idx].half {
+        sense(&mut links[link_idx], now, scheduler);
+    } else if !busy {
         start_tx(links, link_idx, end, now, scheduler, rng, log, stats);
     }
     TransmitOutcome::Queued
+}
+
+// Reserve a short carrier-sensing interval before committing a delivery.
+// Bound one-way propagation by half a slot even on long virtual links.
+fn sense(link: &mut Link, time: SimTime, scheduler: &mut Scheduler<SimEvent>) {
+    if link.rate == 0 || link.directions.iter().any(|d| d.is_busy()) {
+        return;
+    }
+    let Some(first) = link
+        .directions
+        .iter()
+        .filter(|d| !d.queue.is_empty())
+        .map(|d| d.ready)
+        .min()
+    else {
+        return;
+    };
+    let window = link
+        .config
+        .latency
+        .min(Duration::from_nanos(256_000_000_000 / link.rate))
+        .max(Duration::from_nanos(1));
+    let deadline = first.max(time.as_duration()).saturating_add(window);
+    if link.arbitration.is_none_or(|old| deadline < old) {
+        link.arbitration = Some(deadline);
+        scheduler.schedule_at(
+            SimTime::from_duration(deadline),
+            SimEvent::Carrier { link: link.id.0 },
+        );
+    }
 }
 
 /// Begins transmission on a link direction if a frame is queued.
@@ -911,6 +1015,7 @@ pub(crate) fn start_tx(
             dir.busy_until = None;
             return;
         };
+        dir.attempts = 0;
         dir.queued_bytes = dir.queued_bytes.saturating_sub(frame.wire_len() as u64);
         (
             frame,

@@ -1518,8 +1518,8 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
     let physical = host
         .network()
         .physical_link(node, port)
-        .map(|l| (l.rate, l.half));
-    let state = if state.0 == "up" && physical.is_some_and(|(rate, _)| rate == 0) {
+        .map(|l| (l.rate, l.half, l.collisions, l.excessive_drops));
+    let state = if state.0 == "up" && physical.is_some_and(|(rate, ..)| rate == 0) {
         ("down", "down")
     } else {
         state
@@ -1529,7 +1529,12 @@ pub fn interface_detail(host: &mut dyn CliHost, port: u16) -> Vec<String> {
         format!("  {} protocol is {}", ptype.short_name(), state.1),
     ];
 
-    if let Some((rate, half)) = physical
+    if let Some((_, _, collisions, drops)) = physical {
+        lines.push(format!(
+            "  {collisions} collisions, {drops} excessive collision drops"
+        ));
+    }
+    if let Some((rate, half, ..)) = physical
         && matches!(
             ptype,
             sund_sim::device::PortType::Ethernet | sund_sim::device::PortType::GigabitEthernet

@@ -29,7 +29,7 @@ differences are validated by controlled observation where possible (see
 | Common spanning tree | 🔶 | Point-to-point switch links, BPDU exchange, priority and cost, alternate blocking and timed recovery. [Exercise](../../labs/README.md) |
 | RSTP, PVST+, Rapid PVST+ | 🔶 | Point-to-point proposals and agreements, separate VLAN roots, tagging and pruning. Mixed common-tree boundaries tested on native VLAN 1 |
 | STP protection | 🔶 | Interface PortFast, BPDU Guard with manual and timed recovery, BPDU Filter, Root Guard and Loop Guard. Point-to-point simulation. See [checklist](layer2-checklist.md) |
-| MSTP | 🔶 | Region name, revision, VLAN mapping, internal elections and common boundaries. Three single-switch regions tested. Redundant internal paths across regions and external wire compatibility need further validation |
+| MSTP | 🔶 | Region name, revision, VLAN mapping, internal elections and common boundaries. Tests cover three single-switch regions and two redundant three-switch regions with internal and boundary failures. External peering remains unverified |
 | DTP and VTP | 🔶 | Dynamic auto/desirable, nonegotiate and domain revision updates for Ethernet VLANs 1–1005. Unauthenticated VTPv2 subset with no digest validation. No hardware interoperability claim |
 | Voice and provider VLANs | 🔶 | Tagged voice on access ports and explicit QinQ provider trunks. No automatic phone provisioning |
 | EtherChannel | 🔶 | Layer 2 and dual-stack routed Port-channel CLI, LACP active/passive, simulated PAgP desirable/auto, static on, source/destination MAC and IP hashing, aggregate STP cost and member failover. No hardware PAgP interoperability claim |
@@ -37,7 +37,7 @@ differences are validated by controlled observation where possible (see
 | IPv4 forwarding, longest-prefix | 🔶 | Configurable egress MTU, fragmentation, bounded reassembly and quoted PMTU feedback. Fragmentation of packets with options remains unsupported |
 | Floating static routes | 🔶 | Recursive IPv4 next hops, static ECMP by address pair, administrative failover and physical interface tracking. No IP SLA tracking |
 | Router-on-a-stick | 🔶 | IPv4 and IPv6 over tagged and native Ethernet subinterfaces. No QinQ |
-| Physical Ethernet | 🔶 | Speed and duplex selection, shared half-duplex scheduling, serial compatibility checks and explicit switch MTUs. No collision backoff or electrical model |
+| Physical Ethernet | 🔶 | Speed and duplex selection, half-duplex carrier sensing and seeded binary exponential backoff, serial compatibility checks and explicit switch MTUs. Point-to-point only, no electrical model |
 | DHCP snooping and ingress protection | 🔶 | Circuit-ID Option 82, fixed-window rate limits, binding-backed DAI and source validation, RA Guard. No static source bindings or remote-ID policy. RA Guard conservatively drops IPv6 fragments |
 | Storm control | 🔶 | Broadcast, multicast and unknown unicast PPS thresholds with filter or shutdown. No percentage thresholds |
 | CDP and LLDP | 🔶 | Opt-in CDPv2 and LLDP Ethernet subsets on routers and switches. Identity, port, capabilities, hold time, expiry. No independent hardware validation |

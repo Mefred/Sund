@@ -61,10 +61,12 @@ fn speed_mismatch_shared_medium_mtu_and_replay() {
         assert_eq!(send(&mut r, 0, 8000), TransmitOutcome::Queued);
         assert_eq!(send(&mut r, 1, 8000), TransmitOutcome::Queued);
         let l = r.net.physical_link(NodeId(0), 0).unwrap();
-        assert_eq!(l.directions.iter().filter(|d| d.is_busy()).count(), 1);
-        assert_eq!(l.directions.iter().map(|d| d.queue_len()).sum::<usize>(), 1);
+
+        assert_eq!(l.directions.iter().map(|d| d.queue_len()).sum::<usize>(), 2);
         assert!(r.net.run_bounded(std::time::Duration::from_millis(30), 500));
         let l = r.net.physical_link(NodeId(0), 0).unwrap();
+        assert!(l.collisions > 0);
+        assert_eq!(l.excessive_drops, 0);
         assert!(
             l.directions
                 .iter()
@@ -85,4 +87,48 @@ fn serial_and_ethernet_cannot_share_a_link() {
     let cfg = || sund_sim::link::LinkConfig::ethernet(100_000_000);
     assert!(net.connect((NodeId(0), 0), (NodeId(1), 1), cfg()).is_err());
     assert!(net.connect((NodeId(0), 1), (NodeId(1), 1), cfg()).is_ok());
+}
+
+#[test]
+fn carrier_contention_replays_without_duplicate_delivery() {
+    use std::time::Duration;
+    let trial = |stagger| {
+        let mut s = Studio::triangle().unwrap();
+        command(&mut s, "SW0", "enable");
+        set(&mut s, "SW0", &["duplex half"]);
+        assert!(s.net.run_bounded(Duration::from_millis(100), 500));
+        let base = s.net.physical_link(NodeId(0), 0).unwrap().collisions;
+        send(&mut s, 0, 1400);
+        if stagger {
+            while !s.net.physical_link(NodeId(0), 0).unwrap().directions[0].is_busy() {
+                assert!(s.net.step().is_some());
+            }
+        }
+        send(&mut s, 1, 1400);
+        assert!(s.net.run_bounded(Duration::from_millis(5), 500));
+        let link = s.net.physical_link(NodeId(0), 0).unwrap();
+        assert_eq!(link.collisions > base, !stagger);
+        let count = link.collisions;
+        let arrivals = s
+            .net
+            .log()
+            .entries()
+            .filter(|e| {
+                matches!(e.kind, sund_sim::LogKind::FrameRx)
+                    && e.text.contains("9000")
+                    && e.port == Some(0)
+                    && matches!(e.node, Some(NodeId(0 | 1)))
+            })
+            .map(|e| (e.time, e.node))
+            .collect::<Vec<_>>();
+        assert_eq!(arrivals.len(), 2, "{arrivals:?}");
+        assert_ne!(arrivals[0].1, arrivals[1].1);
+        assert!(
+            command(&mut s, "SW0", "show interfaces fa0/1")
+                .contains(&format!("{count} collisions"))
+        );
+        arrivals
+    };
+    assert_eq!(trial(false), trial(false));
+    trial(true);
 }

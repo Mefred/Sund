@@ -39,6 +39,8 @@ pub enum SimEvent {
     /// Internal: a link direction finished serializing and may start the
     /// next queued frame.
     LinkTxDone { link: u32, end: u8 },
+    /// Resolve competing transmissions after the carrier sensing window.
+    Carrier { link: u32 },
     /// A device timer fired.
     Timer { node: NodeId, timer: DeviceTimerId },
 }
