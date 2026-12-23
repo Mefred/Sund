@@ -269,6 +269,7 @@ pub fn configure(k: &mut SwitchKernel, mode: Mode, h: u16, args: &[Arg]) -> Resu
             }
         }
         if p.mode != next {
+            k.multicast.forget(i);
             k.snooping.forget(i);
             p.mode = next.clone();
             if let Some(sec) = &mut p.security {

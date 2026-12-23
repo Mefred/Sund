@@ -238,6 +238,11 @@ impl Switch {
                 ));
             }
         }
+        for (i, name) in ["ip igmp", "ipv6 mld"].iter().enumerate() {
+            if self.kernel.multicast.enabled[i] {
+                lines.push(format!("{name} snooping"));
+            }
+        }
         let span = self.kernel.span;
         if let Some(i) = span.source {
             lines.push(format!(
@@ -304,6 +309,7 @@ impl Device for Switch {
         if connected {
             return;
         }
+        self.kernel.multicast.forget(i);
         self.kernel.snooping.forget(i);
         if let Some(sec) = &mut self.kernel.ports[i as usize].security {
             sec.reset_dynamic();

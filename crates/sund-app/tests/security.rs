@@ -282,3 +282,130 @@ fn mirror_directions_and_destination_isolation() {
         assert!(sw(&s).mac_table.contains_key(&(1, mac(3))));
     }
 }
+
+#[test]
+fn multicast_listener_reports_prune_and_expire_per_family() {
+    use sund_packet::{
+        checksum::internet_checksum,
+        ipv4::{Ipv4Packet, Ipv4Protocol},
+        ipv6::Packet,
+    };
+    let mut s = capture_lab();
+    config(&mut s, &["ip igmp snooping", "ipv6 mld snooping"]);
+    let mut s = Studio::open("groups.sbf", &s.doc.to_sbf().unwrap())
+        .unwrap()
+        .0;
+    command(&mut s, "enable");
+    for v6 in [false, true] {
+        let report = |leave: bool| {
+            if v6 {
+                let group = "ff3e::7".parse::<std::net::Ipv6Addr>().unwrap();
+                let mut body = vec![0; 4];
+                body.extend(group.octets());
+                let ip = Packet::icmp(
+                    "fe80::1".parse().unwrap(),
+                    if leave {
+                        "ff02::2".parse().unwrap()
+                    } else {
+                        group
+                    },
+                    1,
+                    if leave { 132 } else { 131 },
+                    &body,
+                );
+                Frame::new(
+                    MacAddr([51, 51, 0, 0, 0, if leave { 2 } else { 7 }]),
+                    mac(1),
+                    EtherType::Ipv6,
+                    ip.encode().unwrap(),
+                )
+            } else {
+                let mut b = vec![if leave { 0x17 } else { 0x16 }, 0, 0, 0, 239, 1, 2, 3];
+                let sum = internet_checksum(&b);
+                b[2..4].copy_from_slice(&sum.to_be_bytes());
+                let mut ip = Ipv4Packet::new(
+                    "10.0.0.1".parse().unwrap(),
+                    if leave { "224.0.0.2" } else { "239.1.2.3" }
+                        .parse()
+                        .unwrap(),
+                    Ipv4Protocol::Other(2),
+                    b,
+                );
+                ip.ttl = 1;
+                Frame::new(
+                    MacAddr([1, 0, 94, 1, 2, 3]),
+                    mac(1),
+                    EtherType::Ipv4,
+                    ip.encode(),
+                )
+            }
+        };
+        let data = if v6 {
+            let ip = Packet::icmp(
+                "2001:db8::1".parse().unwrap(),
+                "ff3e::7".parse().unwrap(),
+                20,
+                128,
+                &[0; 12],
+            );
+            Frame::new(
+                MacAddr([51, 51, 0, 0, 0, 7]),
+                mac(2),
+                EtherType::Ipv6,
+                ip.encode().unwrap(),
+            )
+        } else {
+            let ip = Ipv4Packet::new(
+                "10.0.0.2".parse().unwrap(),
+                "239.1.2.3".parse().unwrap(),
+                Ipv4Protocol::Udp,
+                vec![0; 20],
+            );
+            Frame::new(
+                MacAddr([1, 0, 94, 1, 2, 3]),
+                mac(2),
+                EtherType::Ipv4,
+                ip.encode(),
+            )
+        };
+        let expect = |s: &mut Studio, n| {
+            let before = observed(s);
+            let receiver = |s: &Studio| {
+                s.net
+                    .log()
+                    .entries()
+                    .filter(|e| {
+                        e.node == Some(NodeId(3)) && matches!(e.kind, sund_sim::LogKind::FrameRx)
+                    })
+                    .count()
+            };
+            let p = receiver(s);
+            s.net.transmit_as(NodeId(4), 0, data.clone());
+            run(s, 1);
+            assert_eq!(receiver(s), p + 1);
+            assert_eq!(observed(s), before + n);
+        };
+        expect(&mut s, 1);
+        s.net.transmit_as(NodeId(3), 0, report(false));
+        run(&mut s, 1);
+        let table = command(
+            &mut s,
+            if v6 {
+                "show ipv6 mld snooping groups"
+            } else {
+                "show ip igmp snooping groups"
+            },
+        );
+        assert!(
+            table.contains(if v6 { "ff3e::7" } else { "239.1.2.3" }),
+            "{table}"
+        );
+        expect(&mut s, 0);
+        s.net.transmit_as(NodeId(3), 0, report(true));
+        run(&mut s, 4);
+        expect(&mut s, 1);
+        s.net.transmit_as(NodeId(3), 0, report(false));
+        run(&mut s, 265);
+        expect(&mut s, 1);
+    }
+}

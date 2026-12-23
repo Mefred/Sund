@@ -199,6 +199,15 @@ impl Frame {
 
     /// Human-readable summary for event logs.
     pub fn summary(&self) -> String {
+        if self.dst.is_multicast()
+            && !self.dst.is_broadcast()
+            && let Some((event, group)) = crate::membership::message(self)
+        {
+            return format!(
+                "{} {event:?} group {group}",
+                if group.is_ipv4() { "IGMP" } else { "MLD" }
+            );
+        }
         if let Some(p) = crate::discovery::Protocol::classify(self)
             && let Some(a) = crate::discovery::Advertisement::parse(self)
         {

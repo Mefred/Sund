@@ -26,6 +26,7 @@ pub mod icmp;
 pub mod ipv4;
 pub mod ipv6;
 pub mod mac;
+pub mod membership;
 pub mod nat;
 pub mod ospf;
 pub mod pagp;

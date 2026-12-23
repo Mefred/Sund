@@ -40,7 +40,7 @@ static TABLES: OnceLock<crate::commands::ModeTables> = OnceLock::new();
 fn switch_only(handler: u16) -> bool {
     matches!(
         handler,
-        crate::span::SOURCE..=crate::span::SHOW|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
+        crate::span::SOURCE..=crate::span::GROUPS|crate::inspection::OPTION..=crate::inspection::SHOW|crate::secure::STICKY..=crate::secure::DELETE|crate::channel::ROUTED|crate::channel::BRIDGED|crate::vlan::DYNAMIC..=crate::vlan::SHOW_BALANCE|crate::mst::ENTER..=crate::mst::SHOW|crate::bridge::EDGE..=crate::bridge::SHOW|IP_ROUTING|NO_ROUTING|SVI|PORT_CHANNEL|SHOW_LACP_NEIGHBOR|SHOW_PAGP_NEIGHBOR|SW_MODE
             | SW_ACCESS_VLAN
             | SW_TRUNK_ALLOWED
             | SW_TRUNK_NATIVE
@@ -1094,6 +1094,48 @@ impl CliSession {
             }
             crate::discovery::RUN..=crate::discovery::SHOW => {
                 crate::discovery::execute(host, handler, args, self.mode)
+            }
+            crate::span::SNOOP | crate::span::GROUPS => {
+                let now = host.network().now().as_duration();
+                let v6 = args.iter().any(|a| a.as_str() == "ipv6");
+                let rows = with_switch(host, |s| {
+                    let k = &mut s.kernel;
+                    let m = &mut k.multicast;
+                    let index = usize::from(v6);
+                    if handler == crate::span::SNOOP {
+                        let on = args[0].as_str() != "no";
+                        m.enabled[index] = on;
+                        if !on {
+                            m.members.retain(|&(_, a, _), _| a.is_ipv6() != v6);
+                            m.routers.retain(|&(_, family, _), _| family != v6);
+                        }
+                        return vec![];
+                    }
+                    m.expire(now);
+                    let mut rows = vec![format!(
+                        "{} snooping {}",
+                        if v6 { "MLD" } else { "IGMP" },
+                        if m.enabled[index] {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        }
+                    )];
+                    for (&(v, a, i), &end) in &m.members {
+                        if a.is_ipv6() == v6 {
+                            rows.push(format!(
+                                "VLAN {v} {a} {} {}s",
+                                k.ports[i as usize].name,
+                                (end - now).as_secs()
+                            ))
+                        }
+                    }
+                    rows
+                })
+                .unwrap_or_default();
+                for row in rows {
+                    host.write_line(&row)
+                }
             }
             crate::span::SOURCE..=crate::span::SHOW => {
                 if let Some(result) =
@@ -2700,6 +2742,7 @@ impl CliSession {
                 let changed = with_switch(host, |s| {
                     if let Some(p) = s.kernel.ports.get_mut(port as usize) {
                         if !up {
+                            s.kernel.multicast.forget(port);
                             s.kernel.snooping.forget(port);
                             p.reset_dtp();
                             p.bpdu_disabled = None;

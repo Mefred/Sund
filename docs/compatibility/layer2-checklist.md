@@ -68,5 +68,6 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] CDP advertisements, neighbor table and expiration
 - [x] LLDP advertisements, neighbor table and expiration
 - [x] SPAN ingress and egress mirroring
-- [ ] IGMP snooping
-- [ ] MLD snooping
+- [x] Passive IGMPv1 and v2 snooping
+- [x] Passive MLDv1 snooping
+- [ ] IGMPv3, MLDv2, source filters and active queries

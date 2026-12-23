@@ -20,6 +20,7 @@ pub mod inspection;
 pub mod ip_stack;
 pub mod ipv6;
 pub mod lacp;
+pub mod multicast;
 pub mod naming;
 pub mod nat;
 pub mod ospf;

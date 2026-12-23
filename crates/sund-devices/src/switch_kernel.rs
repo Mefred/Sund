@@ -269,6 +269,7 @@ impl Span {
 /// The Layer-2 kernel.
 #[derive(Clone, Debug)]
 pub struct SwitchKernel {
+    pub multicast: crate::multicast::Listeners,
     pub span: Span,
     pub svis: Option<Box<crate::svi::Svis>>,
     pub channels: crate::lacp::Channels,
@@ -299,6 +300,7 @@ impl SwitchKernel {
         let mut vlans = BTreeMap::new();
         vlans.insert(1, "default".to_string());
         SwitchKernel {
+            multicast: Default::default(),
             span: Default::default(),
             vtp: Default::default(),
             bpdu_recovery: false,
@@ -592,7 +594,7 @@ impl SwitchKernel {
                 && (entry.entry_type != "DYNAMIC"
                     || now.as_duration().saturating_sub(entry.last_seen) < self.aging_time)
         });
-        let ports = match known {
+        let mut ports = match known {
             Some(entry) if entry.port == logical => return,
             Some(entry) => vec![entry.port],
             None if self
@@ -607,6 +609,8 @@ impl SwitchKernel {
                 self.flood_ports(ingress_vlan, logical)
             }
         };
+        self.multicast
+            .prune(&frame, ingress_vlan, logical, &mut ports, now.as_duration());
         for out in ports {
             self.enqueue_forward(ctx, out, ingress_vlan, frame.clone());
         }
@@ -742,6 +746,7 @@ impl SwitchKernel {
 
     /// Handles the aging timer.
     pub fn aging_tick(&mut self, ctx: &mut NetCtx) {
+        self.multicast.expire(ctx.now().as_duration());
         let removed = self.age_out(ctx.now().as_duration());
         if removed > 0 {
             ctx.log(

@@ -17,7 +17,8 @@ impl SundApp {
             .collect();
         let filters = [
             "All", "ARP", "ICMP", "UDP", "DNS", "DHCP", "DHCPv6", "STP", "DTP", "VTP", "CDP",
-            "LLDP", "QinQ", "ACL", "DROP", "NDP", "ICMPv6", "LACP", "PAgP", "RIP", "OSPF", "NAT",
+            "LLDP", "IGMP", "MLD", "QinQ", "ACL", "DROP", "NDP", "ICMPv6", "LACP", "PAgP", "RIP",
+            "OSPF", "NAT",
         ];
         let filter = filters[self.filter];
         let log = self.studio.net.log();
