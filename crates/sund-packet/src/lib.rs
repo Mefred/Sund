@@ -19,6 +19,7 @@ pub mod arp;
 pub mod checksum;
 pub mod dhcp;
 pub mod dhcp6;
+pub mod discovery;
 pub mod dns;
 pub mod ethernet;
 pub mod icmp;

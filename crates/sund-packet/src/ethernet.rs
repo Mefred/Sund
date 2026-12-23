@@ -199,6 +199,11 @@ impl Frame {
 
     /// Human-readable summary for event logs.
     pub fn summary(&self) -> String {
+        if let Some(p) = crate::discovery::Protocol::classify(self)
+            && let Some(a) = crate::discovery::Advertisement::parse(self)
+        {
+            return format!("{} {} port {} TTL {}s", p.name(), a.system, a.port, a.ttl);
+        }
         if let Some(message) = crate::vlan::Message::parse(self) {
             return message.summary();
         }

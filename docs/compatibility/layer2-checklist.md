@@ -65,8 +65,8 @@ for scope. Run `cargo test -p sund-app --test tree` for the baseline.
 - [x] MAC moves and stale forwarding prevention
 - [ ] Speed and duplex negotiation
 - [ ] Media compatibility and switchport jumbo MTUs
-- [ ] CDP advertisements, neighbor table and expiration
-- [ ] LLDP advertisements, neighbor table and expiration
+- [x] CDP advertisements, neighbor table and expiration
+- [x] LLDP advertisements, neighbor table and expiration
 - [ ] SPAN ingress and egress mirroring
 - [ ] IGMP snooping
 - [ ] MLD snooping

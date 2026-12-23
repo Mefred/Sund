@@ -1085,6 +1085,9 @@ impl CliSession {
                     }
                 }
             }
+            crate::discovery::RUN..=crate::discovery::SHOW => {
+                crate::discovery::execute(host, handler, args, self.mode)
+            }
             SHOW_SNOOP => {
                 let now = host.network().now().as_duration();
                 let rows = with_switch(host, |s| {

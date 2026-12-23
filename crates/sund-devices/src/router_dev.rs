@@ -20,6 +20,7 @@ use crate::naming;
 /// A simulated router.
 #[derive(Clone, Debug)]
 pub struct Router {
+    pub discovery: crate::discovery::Discovery,
     node: NodeId,
     name: String,
     ports: Vec<PortDesc>,
@@ -84,6 +85,7 @@ impl Router {
             });
         }
         Router {
+            discovery: Default::default(),
             node,
             name,
             ports,
@@ -98,6 +100,7 @@ impl Router {
     pub fn running_config(&self) -> Vec<String> {
         let mut lines = Vec::new();
         lines.push(format!("hostname {}", self.name));
+        self.discovery.config(&self.ports, &mut lines);
         if let Some(secret) = &self.enable_secret {
             // v1 note: secrets are stored as entered; hashed secrets are
             // tracked in docs/specifications/ios-cli.md.
@@ -208,6 +211,7 @@ impl Router {
 
     /// Resets the router to factory state (used by `reload`).
     pub fn reset_to_defaults(&mut self) {
+        self.discovery.reset();
         let name = self.name.clone();
         let ports = self.ports.clone();
         let mut stack = IpStack::new(name.clone(), ports.len() as u16, true);
@@ -277,6 +281,9 @@ impl IpStack {
 
 impl Device for Router {
     fn cable_changed(&mut self, port: u16, connected: bool) {
+        if !connected {
+            self.discovery.forget(port);
+        }
         if connected {
             self.stack.carrier.insert(port);
         } else {
@@ -320,10 +327,20 @@ impl Device for Router {
     }
 
     fn handle_frame(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
+        if self.port_state(port) == PortState::Up && self.discovery.receive(ctx, port, &frame) {
+            return;
+        }
         self.stack.receive_frame(ctx, port, frame);
     }
 
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
+        if timer.kind == crate::discovery::TICK {
+            self.discovery
+                .tick(ctx, timer.aux, &self.name, &self.ports, true, |i| {
+                    self.stack.interface(i).is_some_and(|p| p.admin_up)
+                });
+            return;
+        }
         self.stack.handle_timer(ctx, timer);
     }
 

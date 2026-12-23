@@ -18,6 +18,7 @@ use crate::switch_kernel::{
 /// A simulated access switch.
 #[derive(Clone, Debug)]
 pub struct Switch {
+    pub discovery: crate::discovery::Discovery,
     node: NodeId,
     name: String,
     ports: Vec<PortDesc>,
@@ -73,6 +74,7 @@ impl Switch {
             })
             .collect();
         Switch {
+            discovery: Default::default(),
             node,
             name,
             ports,
@@ -106,6 +108,7 @@ impl Switch {
     pub fn running_config(&self) -> Vec<String> {
         let mut lines = Vec::new();
         lines.push(format!("hostname {}", self.name));
+        self.discovery.config(&self.ports, &mut lines);
         if let Some(secret) = &self.enable_secret {
             lines.push(format!("enable secret {secret}"));
         } else if let Some(pw) = &self.enable_password {
@@ -228,6 +231,7 @@ impl Switch {
 
     /// Resets the switch to factory state (used by `reload`).
     pub fn reset_to_defaults(&mut self) {
+        self.discovery.reset();
         let name = self.name.clone();
         let fast = self
             .kernel
@@ -263,6 +267,9 @@ impl Switch {
 
 impl Device for Switch {
     fn cable_changed(&mut self, i: u16, connected: bool) {
+        if !connected {
+            self.discovery.forget(i);
+        }
         if connected {
             return;
         }
@@ -310,10 +317,20 @@ impl Device for Switch {
     }
 
     fn handle_frame(&mut self, ctx: &mut NetCtx, port: u16, frame: Frame) {
+        if self.port_state(port) == PortState::Up && self.discovery.receive(ctx, port, &frame) {
+            return;
+        }
         self.kernel.receive_frame(ctx, port, frame);
     }
 
     fn handle_timer(&mut self, ctx: &mut NetCtx, timer: DeviceTimerId) {
+        if timer.kind == crate::discovery::TICK {
+            self.discovery
+                .tick(ctx, timer.aux, &self.name, &self.ports, false, |i| {
+                    self.kernel.ports[i as usize].is_forwarding()
+                });
+            return;
+        }
         match timer.kind {
             crate::secure::AGE => self.kernel.age_secure(ctx, timer.aux as u16),
             crate::stp::RECOVER => self.kernel.recover_bpdu(ctx, timer.aux as u16),
