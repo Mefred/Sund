@@ -341,6 +341,26 @@ const fs = require("node:fs");
     await clickDialog();
     await click("fresh");
     await page.waitForFunction(() => !view.nodes.length);
+    await page.setInputFiles("#file", "labs/vtp-auth.sund");
+    await page.waitForFunction(() => view.title === "VTP authentication fault");
+    await click("skip");
+    await device(1);
+    for (const c of [
+      "enable", "show vtp status", "conf t", "vtp password coral",
+      "ip igmp snooping", "ip igmp snooping querier address 192.0.2.5",
+      "end", "show ip igmp snooping groups",
+    ]) await command(c);
+    assert.match(await page.innerText("#output"), /Querier address 192\.0\.2\.5/);
+    await click("skip");
+    for (const c of ["conf t", "int fa0/3", "switchport access vlan 25", "end"])
+      await command(c);
+    await click("activity");
+    await click("grade");
+    await page.waitForSelector("dialog[open]");
+    assert.match(await page.innerText("dialog[open]"), /Score 10\/10/);
+    await clickDialog();
+    await click("fresh");
+    await page.waitForFunction(() => !view.nodes.length);
     await click("mst");
     await page.waitForFunction(() => view.title === "Regional load sharing");
     for (const i of [1, 2]) {

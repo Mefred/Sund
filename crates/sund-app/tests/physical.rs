@@ -132,3 +132,27 @@ fn carrier_contention_replays_without_duplicate_delivery() {
     assert_eq!(trial(false), trial(false));
     trial(true);
 }
+#[test]
+fn duplex_upgrade_releases_reverse_queue() {
+    let mut s = Studio::triangle().unwrap();
+    command(&mut s, "SW0", "enable");
+    set(&mut s, "SW0", &["duplex half"]);
+    assert!(
+        s.net
+            .run_bounded(std::time::Duration::from_millis(100), 500)
+    );
+    send(&mut s, 0, 1400);
+    while !s.net.physical_link(NodeId(0), 0).unwrap().directions[0].is_busy() {
+        assert!(s.net.step().is_some());
+    }
+    send(&mut s, 1, 1400);
+    set(&mut s, "SW0", &["duplex full"]);
+    assert!(s.net.run_bounded(std::time::Duration::from_millis(5), 500));
+    let l = s.net.physical_link(NodeId(0), 0).unwrap();
+    assert!(!l.half);
+    assert!(
+        l.directions
+            .iter()
+            .all(|d| !d.is_busy() && d.queue_len() == 0)
+    );
+}

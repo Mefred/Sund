@@ -20,7 +20,7 @@ impl Filter {
     fn apply(&mut self, r: membership::Record, now: Duration) {
         match r.kind {
             1..=4 => {
-                self.exclude = r.kind % 2 == 0;
+                self.exclude = r.kind.is_multiple_of(2);
                 self.sources = r.sources.into_iter().collect();
             }
             5 | 6 if (r.kind == 5) != self.exclude => self.sources.extend(r.sources),

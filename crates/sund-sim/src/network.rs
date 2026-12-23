@@ -291,6 +291,21 @@ impl Network {
                 dir.queued_bytes = 0;
             }
         }
+        // Release a deferred reverse queue immediately on a duplex upgrade.
+        // Its peer's completion only drains that peer in full-duplex mode.
+        if link.half
+            && !half
+            && link.rate > 0
+            && link
+                .directions
+                .iter()
+                .any(|d| !d.is_busy() && !d.queue.is_empty())
+        {
+            let now = self.scheduler.now();
+            link.arbitration = Some(now.as_duration());
+            self.scheduler
+                .schedule_at(now, SimEvent::Carrier { link: id.0 });
+        }
         link.half = half;
         link.mtu = a
             .mtu
@@ -803,7 +818,7 @@ impl Network {
                     drops += 1;
                 }
                 let slots = self.rng.next_u64() % (1u64 << d.attempts.min(10));
-                let bits = 32 + link.config.interframe_gap_bits as u64 + slots * 512;
+                let bits = 32 + link.config.interframe_gap_bits + slots * 512;
                 d.ready = now.saturating_add(Duration::from_nanos(
                     (bits * 1_000_000_000).div_ceil(link.rate),
                 ));
